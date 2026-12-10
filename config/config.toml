@@ -239,6 +239,9 @@ binary_path = ""                     # empty → extract the embedded dist/bin i
                                      # neither available = MCP off, agents fall back to plain file tools
 mcp_args = ["serve", "--mcp"]
 request_timeout = 30                 # seconds (≤0 → 30)
+ready_timeout = 120                  # seconds, ONE initialize attempt (≤0 → 120). Kept apart from
+                                     # request_timeout on purpose: a cold index build can take minutes,
+                                     # and a 30s handshake cap turns a healthy server into "failed".
 
 # ── Generic MCP servers (internal/mcp) ──
 # Every [[mcp.servers]] entry is one child process; its tools appear as

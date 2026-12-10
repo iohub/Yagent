@@ -22,8 +22,6 @@ const (
 	defaultStartupTimeout = 30 * time.Second
 	defaultMaxReconnects  = 3
 	defaultMaxTools       = 40
-	// 等 initialize 的预算必须很长（codeseek 冷启动在建索引）：用 30s 去等会把健康的 server 判死并重开，而重开意味着索引从头再建。
-	defaultReadyTimeout = 15 * time.Minute
 )
 
 // Manager 自己不读 config、不读环境变量：这些值由装配层算好传进来（与 internal/blueprint 同一个决定）。
@@ -36,6 +34,9 @@ type ServerConfig struct {
 	WorkingDir string
 	// RequestTimeout 是单条 JSON-RPC 请求的 deadline；<=0 由 NewMCPClient 兜底 30s。
 	RequestTimeout time.Duration
+	// ReadyTimeout 是**单次** initialize 握手的 deadline；<=0 用 ManagerOptions.ReadyTimeout
+	// （再缺省 = NewMCPClient 的 120s）。发现阶段的实际等待上界是 client 的 HandshakeBudget。
+	ReadyTimeout time.Duration
 	// Enabled=false 的 server 不进任何面，状态行写明 disabled by config。
 	Enabled bool
 
@@ -105,7 +106,9 @@ type ServerTool struct {
 type ManagerOptions struct {
 	// StartupTimeout 是发现阶段（tools/list）的上界，不是启动阻塞时间：Start 只 spawn，发现在后台。
 	StartupTimeout time.Duration
-	// ReadyTimeout 是等 initialize 完成的预算（默认 15 分钟，见 defaultReadyTimeout）。
+	// ReadyTimeout 是**单次** initialize 握手的预算（默认 120s，见 defaultMCPReadyTimeout）：
+	// 它被传给每个没单独配置的 server，而发现阶段等的上界是 client 的 HandshakeBudget
+	// （attempts × 本值 + 退避），所以两者不会互相错配。
 	ReadyTimeout     time.Duration
 	ReconnectBackoff time.Duration
 	MaxReconnects    int
@@ -122,7 +125,9 @@ func (o ManagerOptions) withDefaults() ManagerOptions {
 		o.StartupTimeout = defaultStartupTimeout
 	}
 	if o.ReadyTimeout <= 0 {
-		o.ReadyTimeout = defaultReadyTimeout
+		// 单次握手的预算归 client 所有（同一个常量），Manager 只负责把它传给
+		// 每个没单独配置的 server，并等满 client 的 HandshakeBudget（含重试）。
+		o.ReadyTimeout = defaultMCPReadyTimeout
 	}
 	if o.ReconnectBackoff <= 0 {
 		o.ReconnectBackoff = reconnectBackoffBase
@@ -240,12 +245,18 @@ func (m *Manager) spawn(name string) bool {
 
 func (m *Manager) newClient(name string) *MCPClient {
 	cfg := m.configOf(name)
+	// 单个 server 可以有自己的握手预算（[codeseek].ready_timeout）；没写就用 Manager 的缺省。
+	readyTimeout := cfg.ReadyTimeout
+	if readyTimeout <= 0 {
+		readyTimeout = m.opts.ReadyTimeout
+	}
 	client := NewMCPClient(MCPClientConfig{
 		BinaryPath:     cfg.Command,
 		Args:           cfg.Args,
 		WorkingDir:     cfg.WorkingDir,
 		Env:            cfg.Env,
 		RequestTimeout: cfg.RequestTimeout,
+		ReadyTimeout:   readyTimeout,
 	})
 	client.SetOnListChanged(func() { m.refreshTools(name, client) })
 	return client
@@ -262,7 +273,10 @@ func (m *Manager) configOf(name string) ServerConfig {
 
 // 三条出口：进程已死 → offline+重连；进程活着但 tools/list 失败 → degraded（不重开：能 tools/call 却不实现 tools/list 的 server 值得保留）；成功 → ready。
 func (m *Manager) discover(name string, client *MCPClient) {
-	readyCtx, cancelReady := context.WithTimeout(m.ctx, m.opts.ReadyTimeout)
+	// 上界必须是 client 自己的握手预算（含原地重试与退避），不是单次 ReadyTimeout：
+	// 等得比它短，就会在重试**进行中**放弃等待 —— 握手最终成功了也没人去调 tools/list，
+	// 状态行从此永久停在 starting。
+	readyCtx, cancelReady := context.WithTimeout(m.ctx, client.HandshakeBudget())
 	defer cancelReady()
 	if err := client.WaitForReady(readyCtx); err != nil {
 		if client.IsAlive() {
@@ -811,7 +825,8 @@ func (m *Manager) tryConnect(name string) bool {
 
 // awaitDiscovery 是 discover 的同步版本（重连循环用）。
 func (m *Manager) awaitDiscovery(name string, client *MCPClient) error {
-	readyCtx, cancelReady := context.WithTimeout(m.ctx, m.opts.ReadyTimeout)
+	// 与 discover 同一个上界来源：client 的握手预算（含重试）。
+	readyCtx, cancelReady := context.WithTimeout(m.ctx, client.HandshakeBudget())
 	defer cancelReady()
 	if err := client.WaitForReady(readyCtx); err != nil {
 		return err

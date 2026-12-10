@@ -2,7 +2,9 @@ package app
 
 import (
 	"testing"
+	"time"
 
+	"yagent/internal/config"
 	"yagent/internal/toolspec"
 )
 
@@ -40,5 +42,27 @@ func TestMCPServerConfigsTranslateEveryField(t *testing.T) {
 	}
 	if cs.WorkingDir != "/tmp/proj" {
 		t.Errorf("WorkingDir = %q, want 项目根", cs.WorkingDir)
+	}
+}
+
+// 两条超时各自翻译到自己的字段：合成一条的后果是"冷启动被判成握手失败"，
+// 而这条路径只有在真实慢启动时才显形（§11 坑 25：配置项存在 ≠ 生效）。
+func TestMCPServerConfigsTranslateCodeSeekTimeouts(t *testing.T) {
+	ca := &Yagent{config: &config.Config{CodeSeek: config.CodeSeekConfig{
+		RequestTimeout: 45,
+		ReadyTimeout:   90,
+	}}}
+	cs := ca.mcpServerConfigs("/usr/bin/codeseek", "/tmp/proj")["codeseek"]
+	if cs.RequestTimeout != 45*time.Second {
+		t.Errorf("RequestTimeout = %v, want 45s", cs.RequestTimeout)
+	}
+	if cs.ReadyTimeout != 90*time.Second {
+		t.Errorf("ReadyTimeout = %v, want 90s（initialize 的预算不能复用 request_timeout）", cs.ReadyTimeout)
+	}
+
+	// 没配（0）时保持 0：兜底归 mcp.NewMCPClient 一处，装配层不许再抄一个数。
+	bare := (&Yagent{}).mcpServerConfigs("/usr/bin/codeseek", "/tmp/proj")["codeseek"]
+	if bare.RequestTimeout != 0 || bare.ReadyTimeout != 0 {
+		t.Errorf("缺省 Timeout = (%v, %v), want 都交给 NewMCPClient 兜底", bare.RequestTimeout, bare.ReadyTimeout)
 	}
 }

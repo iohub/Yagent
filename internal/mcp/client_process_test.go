@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +56,8 @@ func runFakeMCPServer() {
 
 	var pending []fakeRequest // 供 reverse 模式攒批
 	listCalls := 0
+	// initCalls 让"前 N 次不回、之后正常"这类模式能按握手次数分派（B2 的重试闸门）。
+	initCalls := 0
 
 	for in.Scan() {
 		line := in.Bytes()
@@ -70,12 +73,39 @@ func runFakeMCPServer() {
 
 		switch req.Method {
 		case "initialize":
+			initCalls++
 			switch mode {
 			case "no-initialize":
 				continue // 永远不回 initialize：用来钉"慢启动不该被判死并重开"
 			case "slow-initialize":
 				// 像 codeseek 冷启动那样慢：Start 若同步等发现，这条就会把测试拖过阈值
 				time.Sleep(700 * time.Millisecond)
+			case "initialize-drops":
+				// 前 N 次不回包（N 来自 <env>_INIT_DROPS），第 N+1 次正常应答：
+				// 客户端必须能在同一条连接上重试并最终成功。
+				if drops, _ := strconv.Atoi(os.Getenv(fakeServerEnv + "_INIT_DROPS")); initCalls <= drops {
+					continue
+				}
+			case "initialize-late":
+				// 第一次握手**迟到**应答（客户端早已超时）：那条响应只能被当作未知 id 丢弃，
+				// 而后面的一次握手要能成功。延迟走环境变量，让用例自己把它摆到
+				// "第一次已超时、第二次还在等"的窗口里，而不是赌绝对耗时。
+				if initCalls == 1 {
+					delay := 250 * time.Millisecond
+					if ms, err := strconv.Atoi(os.Getenv(fakeServerEnv + "_INIT_DELAY_MS")); err == nil && ms > 0 {
+						delay = time.Duration(ms) * time.Millisecond
+					}
+					time.Sleep(delay)
+				}
+			case "initialize-error":
+				// JSON-RPC 级错误：重发一百次也是同一个答案，客户端不该重试。
+				writeLine(out, JSONRPCResponse{
+					JSONRPC: "2.0", ID: req.ID,
+					Error: &JSONRPCError{Code: -32600, Message: "initialize rejected by fake server"},
+				})
+				continue
+			case "initialize-die":
+				os.Exit(0) // 进程在握手途中消失：只剩 Manager 的重连路径
 			}
 			writeLine(out, JSONRPCResponse{
 				JSONRPC: "2.0",

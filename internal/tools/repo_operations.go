@@ -11,18 +11,29 @@ import (
 	"yagent/internal/mcp"
 )
 
+// toolCaller 是 repo 桥对 MCP 客户端的**全部**需求：判活 + 调一个工具。
+// 抽成接口是为了让"索引构建中"这条契约能被单测钉住（真 MCP 客户端要起子进程）；
+// 生产注入的仍然是 *mcp.MCPClient，与成功路径共用同一个载体。
+type toolCaller interface {
+	IsAlive() bool
+	CallTool(ctx context.Context, toolName string, arguments map[string]interface{}) (*mcp.ToolCallResult, error)
+}
+
 type RepoOperationsTool struct {
-	mcpClient   *mcp.MCPClient // MCP client for codeseek (required, may be nil if not configured)
+	mcpClient   toolCaller // MCP client for codeseek (required, may be nil if not configured)
 	ProjectPath string
 	timeout     int // MCP 请求超时秒数（从配置传入，0=默认30秒）
 }
 
 func NewRepoOperationsTool(mcpClient *mcp.MCPClient, projectPath string, timeout int) *RepoOperationsTool {
-	return &RepoOperationsTool{
-		mcpClient:   mcpClient,
-		ProjectPath: projectPath,
-		timeout:     timeout,
+	t := &RepoOperationsTool{ProjectPath: projectPath, timeout: timeout}
+	// 具体类型指针装进 interface 的那一瞬间就不再等于 nil（根 AGENTS.md §9.2）：
+	// 未配置 MCP 时必须让 mcpClient 保持 nil，否则 ensureClient 的"未配置"分支永远不成立，
+	// 调用会直接拍到空指针上。
+	if mcpClient != nil {
+		t.mcpClient = mcpClient
 	}
+	return t
 }
 
 // ── MCP 结果类型 ──
@@ -70,6 +81,9 @@ type QueryCodeSkeletonResponse struct {
 		} `json:"skeletons"`
 	} `json:"data,omitempty"`
 	Error string `json:"error,omitempty"`
+	// Notice 是降级说明（例如"索引构建中，请改用文件工具"）：数据为空时必须告诉模型
+	// 为什么与怎么绕，而不是把一句中文塞进 data 让它当结构化结果去解析。
+	Notice string `json:"notice,omitempty"`
 }
 
 // QueryCodeSnippetResponse 表示代码片段查询响应
@@ -84,6 +98,8 @@ type QueryCodeSnippetResponse struct {
 		Language     string `json:"language"`
 	} `json:"data,omitempty"`
 	Error string `json:"error,omitempty"`
+	// Notice 与 QueryCodeSkeletonResponse 同义：降级说明，成功路径不出现。
+	Notice string `json:"notice,omitempty"`
 }
 
 // ExecuteSemanticSearch 通过 CodeSeek MCP 执行语义代码搜索
@@ -101,6 +117,17 @@ func (t *RepoOperationsTool) ExecuteSemanticSearch(ctx context.Context, params m
 		"query": query,
 		"limit": limit,
 	})
+	if errors.Is(err, mcp.ErrIndexBuilding) {
+		// 索引还没就绪：返回与成功路径同形的空结果 + 可操作提示。
+		// hits 用 []SearchHit{} 而不是 nil，否则序列化成 null —— 模型分不清
+		// "这次没有结果"与"字段没给"。
+		return map[string]interface{}{
+			"source": "codeseek_mcp",
+			"hits":   []SearchHit{},
+			"count":  0,
+			"notice": mcp.IndexBuildingMessage,
+		}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("语义搜索失败: %w", err)
 	}
@@ -143,11 +170,10 @@ func (t *RepoOperationsTool) callMCPTool(ctx context.Context, toolName string, a
 
 	result, err := t.mcpClient.CallTool(ctx, toolName, arguments)
 	if err != nil {
-		// 索引构建中：返回 fallback 提示文本（不返回 error），让 agent 切换到标准文件工具。
-		// 这样所有 repo 工具行为统一，不会抛 Go error 或走 skeleton/snippet 的降级路径。
-		if errors.Is(err, mcp.ErrIndexBuilding) {
-			return mcp.IndexBuildingMessage, nil
-		}
+		// 索引构建中也是**错误**：%w 保住 mcp.ErrIndexBuilding 哨兵，由各 Execute*
+		// 自己降级成"空结果 + notice"。这里曾经把它换成一段中文提示当成功结果返回，
+		// 六个桥随后把这段中文当 JSON 解析 —— 模型看到的是"无法解析…结果"，
+		// 而请求根本没发出去（工具日志里是 0-1ms 的 9 次调用）。
 		return "", fmt.Errorf("MCP 工具 %q 调用失败: %w", toolName, err)
 	}
 
@@ -171,6 +197,19 @@ func (t *RepoOperationsTool) callMCPTool(ctx context.Context, toolName string, a
 	}
 
 	return strings.Join(texts, "\n"), nil
+}
+
+// rawExcerpt 把原始回执压成一行、最多 200 字符的片段，供解析失败的错误信息使用。
+// 判据：解析失败时必须能从日志一眼看出"到底收到了什么"；而把整段（往往几十 KB）
+// 灌进日志是另一种失明。按 rune 截断，别把中文切成半个字。
+func rawExcerpt(raw string) string {
+	const maxRunes = 200
+	flat := strings.Join(strings.Fields(raw), " ")
+	runes := []rune(flat)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "…"
+	}
+	return flat
 }
 
 // parseCallResult 解析 callers/callees 的 MCP 响应
@@ -225,7 +264,7 @@ func parseCallResult(jsonText string) ([]CallSite, error) {
 		return sites, nil
 	}
 
-	return nil, fmt.Errorf("无法解析调用关系结果")
+	return nil, fmt.Errorf("无法解析调用关系结果（原始回执前 200 字符: %q）", rawExcerpt(jsonText))
 }
 
 // parseSearchResult 解析语义搜索的 MCP 响应
@@ -248,7 +287,7 @@ func parseSearchResult(jsonText string) ([]SearchHit, error) {
 		return wrapper.Hits, nil
 	}
 
-	return nil, fmt.Errorf("无法解析搜索结果")
+	return nil, fmt.Errorf("无法解析搜索结果（原始回执前 200 字符: %q）", rawExcerpt(jsonText))
 }
 
 // parseCallGraphResult 解析调用图的 MCP 响应
@@ -260,7 +299,7 @@ func parseCallGraphResult(jsonText string) (*CallGraphResult, error) {
 		if err2 := json.Unmarshal([]byte(jsonText), &root); err2 == nil {
 			return &CallGraphResult{Root: root, Depth: 1}, nil
 		}
-		return nil, fmt.Errorf("无法解析调用图结果: %w", err)
+		return nil, fmt.Errorf("无法解析调用图结果（原始回执前 200 字符: %q）: %w", rawExcerpt(jsonText), err)
 	}
 	return &result, nil
 }
@@ -283,6 +322,9 @@ func (t *RepoOperationsTool) ExecuteQueryCodeSkeleton(ctx context.Context, param
 	raw, err := t.callMCPTool(ctx, "codeseek_skeleton", map[string]interface{}{
 		"file_paths": filepaths,
 	})
+	if errors.Is(err, mcp.ErrIndexBuilding) {
+		return QueryCodeSkeletonResponse{Notice: mcp.IndexBuildingMessage}, nil
+	}
 	if err != nil {
 		// Graceful degradation: return empty result, not error
 		return QueryCodeSkeletonResponse{
@@ -317,6 +359,9 @@ func (t *RepoOperationsTool) ExecuteQueryCodeSnippet(ctx context.Context, params
 	}
 
 	raw, err := t.callMCPTool(ctx, "codeseek_snippet", args)
+	if errors.Is(err, mcp.ErrIndexBuilding) {
+		return QueryCodeSnippetResponse{Notice: mcp.IndexBuildingMessage}, nil
+	}
 	if err != nil {
 		// Graceful degradation: return empty result, not error
 		return QueryCodeSnippetResponse{
@@ -344,6 +389,16 @@ func (t *RepoOperationsTool) ExecuteFindFunctionCallees(ctx context.Context, par
 	raw, err := t.callMCPTool(ctx, "codeseek_callees", map[string]interface{}{
 		"symbol": functionName,
 	})
+	if errors.Is(err, mcp.ErrIndexBuilding) {
+		// 空切片而不是 nil：序列化后是 []，模型不会把它读成"字段缺失"。
+		return map[string]interface{}{
+			"success":  false,
+			"function": functionName,
+			"callees":  []CallSite{},
+			"count":    0,
+			"notice":   mcp.IndexBuildingMessage,
+		}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("查找被调用函数失败: %w", err)
 	}
@@ -370,6 +425,15 @@ func (t *RepoOperationsTool) ExecuteFindFunctionCallers(ctx context.Context, par
 	raw, err := t.callMCPTool(ctx, "codeseek_callers", map[string]interface{}{
 		"symbol": functionName,
 	})
+	if errors.Is(err, mcp.ErrIndexBuilding) {
+		return map[string]interface{}{
+			"success":  false,
+			"function": functionName,
+			"callers":  []CallSite{},
+			"count":    0,
+			"notice":   mcp.IndexBuildingMessage,
+		}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("查找调用函数失败: %w", err)
 	}
@@ -403,6 +467,14 @@ func (t *RepoOperationsTool) ExecuteCallGraph(ctx context.Context, params map[st
 		"function_name": functionName,
 		"depth":         depth,
 	})
+	if errors.Is(err, mcp.ErrIndexBuilding) {
+		// result 给一个非 nil 的零值：调用方拿它是当结构体用的，null 会让下游多一个分支。
+		return map[string]interface{}{
+			"success": false,
+			"result":  &CallGraphResult{},
+			"notice":  mcp.IndexBuildingMessage,
+		}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("调用图查询失败: %w", err)
 	}

@@ -13,10 +13,12 @@
 
 **1. 传输层只增不改。** `sendJSON`（持 `writeMu`）、`doRequest`（deadline 取调用方 ctx 与
 `RequestTimeout` 的较小值）、`readLoop`（乱序按 ID 配对）、`IsAlive`（只读两个原子位）不许重写。
-`ListTools` 与 `Instructions` 是新增方法，用的仍是同一条 `doRequest`。
+`ListTools` 与 `Instructions` 是新增方法，用的仍是同一条 `doRequest`；`doRequestWithTimeout` 只是
+`doRequest` 的实现体加了一个预算参数（initialize 用 `ReadyTimeout`，其余请求原样走 30s）。
 
-**2. `RequestTimeout <= 0 → 30s` 的兜底只在 `NewMCPClient` 一处。**
-上游（app / Manager / config 模板）都不许再抄一个 30 —— 两处各写一个就是一件事的两种真相。
+**2. 两条超时的兜底都只在 `NewMCPClient` 一处。** `RequestTimeout <= 0 → 30s`、
+`ReadyTimeout <= 0 → 120s`；上游（app / Manager / config 模板）都不许再抄一个数 ——
+两处各写一个就是一件事的两种真相。
 
 **3. hint 用 `*bool`。** `readOnlyHint: false` 与"没声明"在能力判定里走向不同分支（前者明确有副作用，
 后者 fail-safe 按写处理），裸 `bool` 分不清。
@@ -24,9 +26,12 @@
 **4. `Start` 只同步 spawn，绝不等发现。** 分两半是硬约束：`app.Init` 在 `Start` 返回后立刻
 `Client("codeseek")` —— 6 个手写桥在装配期捕获那个指针，客户端晚一步登记就是永久 nil
 （比慢更糟）；而 initialize 可能几分钟（冷索引），等它就是"终端启动卡在 MCP"。
-发现阶段的两条超时各管一件事：`ReadyTimeout`（默认 15 分钟）等 initialize，超时**只留在
-starting**、不杀进程；`StartupTimeout` 管 `tools/list`，失败且进程还活着 ⇒ degraded。
-`WaitForReady` 上界是调用方的 ctx，装配路径不调它。
+发现阶段的两条超时各管一件事：`ReadyTimeout`（默认 120s）是**单次** initialize 的预算，超时会被
+`handshake` 在同一连接上重试（最多 3 次，退避 2s/4s：codeseek 对重复 initialize 幂等，换实例则会让
+那 6 个桥永久悬垂）；重试用尽且进程还活着 ⇒ **只留在 starting**、不杀进程；`StartupTimeout` 管
+`tools/list`，失败且进程还活着 ⇒ degraded。发现阶段等的上界是 `client.HandshakeBudget()`
+（attempts × `ReadyTimeout` + 退避），不是单次预算 —— 等得更短就会在重试期间放弃，握手成功后没人去
+`tools/list`，状态永久停在 starting。`WaitForReady` 上界是调用方的 ctx，装配路径不调它。
 
 **4.1 状态迁移在锁内装配、锁外发通知。** `Call` 绝不持 `m.mu`；`Health()` 返回快照；
 重连 goroutine 一律 `supervise.From/Group.Go("mcp/reconnect-<name>")`。
@@ -69,10 +74,11 @@ readLoop 还抓着 stdout 管道时子进程可能因 stdin 未断而不退出�
 "MCP client shut down"的假话。
 
 **14. 未 initialize 的 `CallTool` 返回 `ErrIndexBuilding` 哨兵 + 整句替代方案**
-（`client.go:20-22,220-222`）。调用方按 `errors.Is` 判定并把文案原样回给模型
-（`internal/tools/repo_operations.go:148-149`）——改文案就是改六个 repo 工具的回执；
-"进程根本不在"必须是另一个错误（`client_process_test.go:577-578`）。这是本包唯一的 codeseek 特例，
-其余代码不认识具体 server。
+（`client.go:20-22,220-222`）。调用方按 `errors.Is` 判定，**不得把哨兵降级成"成功结果"**：
+六个 repo 工具各自返回本函数的成功类型 + `notice`（`mcp.IndexBuildingMessage`）+ 空结果
+（`internal/tools/repo_operations.go`）；以前把文案当成功结果返回，桥随后把它当 JSON 解析，
+模型看到的是"无法解析…结果"。改文案就是改六个工具的回执；"进程根本不在"必须是另一个错误
+（`client_process_test.go:577-578`）。这是本包唯一的 codeseek 特例，其余代码不认识具体 server。
 
 **15. 发现有两个版本：首启异步、重连同步。** `discover`（`manager.go:263-291`）把发现丢后台，
 `awaitDiscovery`（`manager.go:812-827`，由 `tryConnect:785-810` 调）就地等 —— 重连循环需要
@@ -93,7 +99,9 @@ readLoop 还抓着 stdout 管道时子进程可能因 stdin 未断而不退出�
 假服务器 = **重新执行测试二进制**（`TestMain` 认 `YAGENT_TEST_FAKE_MCP_SERVER`，`client_process_test.go`）。
 模式：`plain` / `junk-first` / `reverse` / `slow` / `hang` / `die-on-call` / `tools-list` /
 `tools-list-paged` / `tools-list-endless` / `empty-list` / `list-changed` / `slow-list` /
-`no-initialize`（永不回 initialize，用来钉"慢启动不该被判死"）。
+`no-initialize`（永不回 initialize，用来钉"慢启动不该被判死"）/ `initialize-drops`（前 N 次不回，
+N 走 `<env>_INIT_DROPS`）/ `initialize-late`（首次应答迟到，延迟走 `<env>_INIT_DELAY_MS`）/
+`initialize-error`（回 JSON-RPC 错误）/ `initialize-die`（收到 initialize 就退出）。
 不要改成 `go run` 或外部脚本：那会把编译时间算进单测，`-race` 下也起不了进程。
 
 ## 入口
@@ -109,6 +117,12 @@ readLoop 还抓着 stdout 管道时子进程可能因 stdin 未断而不退出�
 - `TestMCPClient_ListToolsCarriesAnnotations`（`manager_test.go:424`）：`readOnlyHint` 的
   true / false / 没声明 三形必须可区分（钉第 3 条；*bool 退化成 bool 即红）。
 - `TestNewMCPClientDefaults`（`client_process_test.go:621`）：钉第 2 条 —— 兜底只在这一处。
+- `client_handshake_test.go` 五条：`_HandshakeRetriesOnTimeout`（前两次超时后成功）/
+  `_HandshakeGivesUpAfterAllAttempts`（耗时 ≈ attempts × 预算、进程留着、WARN 每次一条）/
+  `_HandshakeNoRetryWhenProcessDies` / `_HandshakeNoRetryOnRPCError`（重试只认超时）/
+  `_HandshakeDiscardsLateInitializeResponse`（迟到响应走 unknown ID，不错配）；
+  `TestHandshakeBudgetCoversAllRetries` 钉第 4 条的上界推导，`TestManager_SlowHandshakeReachesReadyAcrossRetries`
+  钉"发现等满预算"（退回单次 ReadyTimeout 即红）。
 - `TestIsAliveStaysRaceFreeWhileShutdownReapsChild`（`client_process_test.go:498`，`-race`）：
   第 1 条那两个原子位与第 13 条的 join 都在这里。
 - `TestCallToolBeforeReadyIsIndexBuilding`（`client_process_test.go:558`）：哨兵包装链断了、

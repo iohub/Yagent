@@ -942,6 +942,10 @@ type CodeSeekConfig struct {
 	BinaryPath     string   `toml:"binary_path"`
 	MCPArgs        []string `toml:"mcp_args"`
 	RequestTimeout int      `toml:"request_timeout"`
+	// ReadyTimeout 是**单次** initialize 握手的预算（秒，≤0 → mcp 包的 120s 兜底）。
+	// 与 request_timeout 分开：冷启动建索引要几分钟，用请求上限去等会把健康的
+	// server 判成握手失败（那正是"索引构建中却报无法解析结果"的上游原因）。
+	ReadyTimeout int `toml:"ready_timeout"`
 }
 
 // 上游内部 CDP 超时必须覆盖最长 wait（browser_wait 上限 60s），外层单次调用超时又要比它更大，否则抢在内层之前把进程杀掉，模型只看到"命令超时"。

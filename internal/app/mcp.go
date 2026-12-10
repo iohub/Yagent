@@ -45,11 +45,13 @@ func (ca *Yagent) mcpServerConfigs(codeseekBinaryPath, workDir string) map[strin
 	if codeseekBinaryPath != "" {
 		args := []string{"serve", "--mcp"}
 		requestTimeout := 0
+		readyTimeout := 0
 		if ca.config != nil {
 			if len(ca.config.CodeSeek.MCPArgs) > 0 {
 				args = ca.config.CodeSeek.MCPArgs
 			}
 			requestTimeout = ca.config.CodeSeek.RequestTimeout
+			readyTimeout = ca.config.CodeSeek.ReadyTimeout
 		}
 		out["codeseek"] = mcp.ServerConfig{
 			Name:       "codeseek",
@@ -58,9 +60,11 @@ func (ca *Yagent) mcpServerConfigs(codeseekBinaryPath, workDir string) map[strin
 			WorkingDir: workDir,
 			// 兜底只在 mcp.NewMCPClient 一处（<=0 → 30s），这里不再抄一个 30。
 			RequestTimeout: time.Duration(requestTimeout) * time.Second,
-			Enabled:        true,
-			MaxTools:       global.MaxToolsPerServer,
-			Curated:        codeseekCuratedTools,
+			// 同理：initialize 的兜底（<=0 → 120s）也只在新客户端里。
+			ReadyTimeout: time.Duration(readyTimeout) * time.Second,
+			Enabled:      true,
+			MaxTools:     global.MaxToolsPerServer,
+			Curated:      codeseekCuratedTools,
 		}
 	}
 

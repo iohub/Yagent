@@ -37,10 +37,48 @@ type MCPClientConfig struct {
 	// deadline）。子进程不回包时，"永远转圈"的那条 goroutine 会把整个委派挂住。
 	// <=0 → defaultMCPRequestTimeout（两份配置模板承诺的 "≤0 → 30" 就是这一句）。
 	RequestTimeout time.Duration
+
+	// ReadyTimeout 是**单次** initialize 握手的预算，与 RequestTimeout 刻意分开：
+	// codeseek 冷启动要建索引（实测约 9.2s，首次更久），用 30s/60s 去等，
+	// 一次慢启动就被判成"握手失败"，而进程其实健康。<=0 → defaultMCPReadyTimeout。
+	// 与 RequestTimeout 同一条纪律：兜底只在本文件（NewMCPClient）。
+	ReadyTimeout time.Duration
 }
 
 // defaultMCPRequestTimeout 是调用方没给上限时的兜底 deadline。
 const defaultMCPRequestTimeout = 30 * time.Second
+
+// defaultMCPReadyTimeout 是单次 initialize 的兜底预算：够冷启动建索引，又不至于
+// 让一次真正死掉的握手挂住一整个线程（15 分钟那种量级属于"看起来还在等"）。
+const defaultMCPReadyTimeout = 120 * time.Second
+
+// maxInitializeAttempts 是握手总尝试次数（含首次）。重发 initialize 对 codeseek 幂等
+// （实测第二次返回逐字节相同的 result、不重置索引），所以超时值得重试；
+// 但只限超时 —— 进程死了/协议级错误的判据在 handshakeRetryable。
+const maxInitializeAttempts = 3
+
+// initializeRetryBackoffBase 是握手重试的退避起点（第 n 次失败后等 base<<(n-1)：2s、4s）。
+// 包级变量是测试 seam：重试类测试不许 sleep 真实退避（根 AGENTS.md §8.3）。
+var initializeRetryBackoffBase = 2 * time.Second
+
+// handshakeBudgetMargin 是等待方与执行方各自独立计时之间的余量：Manager 从调用 discover
+// 开始计时，而第一次尝试要等后台 goroutine 被调度、请求真的写进管道才开始。没有它，
+// "最后一次尝试刚好成功"会与等待方的 deadline 抢跑。
+const handshakeBudgetMargin = 5 * time.Second
+
+// handshakeBudget 是一次完整握手（含原地重试与退避）的最坏耗时上界（另加一点余量）。
+// Manager 用它给 WaitForReady 定上界：等得比这个短，就会在重试**进行中**放弃等待，
+// 于是一次"最终成功"的慢启动永久停在 starting（没人再去调 tools/list）。
+func handshakeBudget(perAttempt time.Duration) time.Duration {
+	budget := time.Duration(maxInitializeAttempts) * perAttempt
+	for attempt := 1; attempt < maxInitializeAttempts; attempt++ {
+		budget += initializeRetryBackoffBase << (attempt - 1)
+	}
+	return budget + handshakeBudgetMargin
+}
+
+// HandshakeBudget 是本客户端一次完整握手的最坏耗时上界（见 handshakeBudget）。
+func (c *MCPClient) HandshakeBudget() time.Duration { return handshakeBudget(c.cfg.ReadyTimeout) }
 
 type MCPClient struct {
 	cfg    MCPClientConfig
@@ -86,6 +124,9 @@ type MCPClient struct {
 func NewMCPClient(cfg MCPClientConfig) *MCPClient {
 	if cfg.RequestTimeout <= 0 {
 		cfg.RequestTimeout = defaultMCPRequestTimeout
+	}
+	if cfg.ReadyTimeout <= 0 {
+		cfg.ReadyTimeout = defaultMCPReadyTimeout
 	}
 	grp, _ := supervise.New(context.Background(), "mcp")
 	return &MCPClient{
@@ -143,7 +184,9 @@ func (c *MCPClient) Start(ctx context.Context) error {
 		defer cancel()
 		c.logger.Info("MCP client initialization started in background")
 
-		if err := c.performInitialize(initCtx); err != nil {
+		// 握手的重试必须在这里、markReady 之前完成：readyCh 只能关一次，
+		// 而"最终成功"与"彻底放弃"才是它的两种结局。
+		if err := c.handshake(initCtx); err != nil {
 			c.markReady(fmt.Errorf("initialization failed: %w", err))
 		} else {
 			c.markReady(nil)
@@ -153,6 +196,9 @@ func (c *MCPClient) Start(ctx context.Context) error {
 	return nil
 }
 
+// performInitialize 是**一次**握手尝试：initialize 请求 + notifications/initialized。
+// 预算用 ReadyTimeout（不是 RequestTimeout）：冷启动建索引时会超过普通请求的上限。
+// 重试在 handshake 里，本函数保持"试一次"的语义，便于按错误分类决定要不要再来一次。
 func (c *MCPClient) performInitialize(ctx context.Context) error {
 	initReq := JSONRPCRequest{
 		JSONRPC: "2.0",
@@ -168,7 +214,7 @@ func (c *MCPClient) performInitialize(ctx context.Context) error {
 		}),
 	}
 
-	result, err := c.doRequest(ctx, initReq)
+	result, err := c.doRequestWithTimeout(ctx, initReq, c.cfg.ReadyTimeout)
 	if err != nil {
 		return fmt.Errorf("initialize request failed: %w", err)
 	}
@@ -197,6 +243,53 @@ func (c *MCPClient) performInitialize(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// handshake 在**同一条连接**上有界重试 initialize。
+//
+// 为什么不换一个 MCPClient 实例：装配期 app.Init 把 *MCPClient 直接交给 6 个手写桥
+// （internal/tools/repo_operations.go），换实例 = 它们永久悬垂在旧指针上，之后每次调用
+// 都报"客户端未运行"。而"重发 initialize"在协议层是安全的：codeseek 幂等（实测第二次
+// 返回逐字节相同的 result、不重置索引、后续 tools/call 正常），迟到的响应走
+// readLoop 的"unknown request ID"分支被丢弃（id 单调递增，不会撞上下一轮的 id）。
+//
+// 只有"超时 + 进程还活着"才重试：进程死了是 Manager 的 reconnectLoop 的活儿
+// （它才该付重启与重新索引的代价），JSON-RPC 级错误重发一百次也是同一个答案。
+func (c *MCPClient) handshake(ctx context.Context) error {
+	var err error
+	for attempt := 1; attempt <= maxInitializeAttempts; attempt++ {
+		if err = c.performInitialize(ctx); err == nil {
+			return nil
+		}
+		if attempt == maxInitializeAttempts || !c.handshakeRetryable(ctx, err) {
+			return err
+		}
+		backoff := initializeRetryBackoffBase << (attempt - 1)
+		c.logger.Warn("MCP initialize failed; retrying on the same connection",
+			"binary", c.cfg.BinaryPath,
+			"attempt", attempt,
+			"max_attempts", maxInitializeAttempts,
+			"backoff", backoff,
+			"error", err,
+		)
+		timer := time.NewTimer(backoff)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			// 关闭/取消要立刻退出来，否则 Shutdown 的 drain 得等完这段退避。
+			timer.Stop()
+			return err
+		}
+	}
+	return err
+}
+
+// handshakeRetryable 只把"这次尝试超时、进程还活着、整体没被取消"判为可重试。
+func (c *MCPClient) handshakeRetryable(ctx context.Context, err error) bool {
+	if ctx.Err() != nil || !c.IsAlive() {
+		return false
+	}
+	return errors.Is(err, context.DeadlineExceeded)
 }
 
 func (c *MCPClient) markReady(err error) {
@@ -413,13 +506,28 @@ func (c *MCPClient) InitError() error {
 	}
 }
 
+// doRequest 是所有普通请求（tools/call、tools/list、shutdown）的入口：预算来自 RequestTimeout。
+// 它只是 doRequestWithTimeout 的一层薄壳 —— 传输层"只增不改"，普通请求的语义一个字都没动。
 func (c *MCPClient) doRequest(ctx context.Context, req JSONRPCRequest) (*JSONRPCResponse, error) {
-	// 每条请求自己的 deadline（取小：调用方给得更短时听调用方的）。没有这一句的话，
-	// 子进程不回包时这条 select 就只能等调用方那个往往没有 deadline 的 ctx ——
-	// 表现是那条委派永远转圈。
-	if c.cfg.RequestTimeout > 0 {
+	return c.doRequestWithTimeout(ctx, req, c.cfg.RequestTimeout)
+}
+
+// doRequestWithTimeout 是唯一的实现；timeout <= 0 时回落到 RequestTimeout。
+//
+// 拆出这个参数是为了让 initialize 能用自己的预算（ReadyTimeout）：原来它复用 RequestTimeout
+// 那条 deadline，于是 Manager 的"等 initialize 很久"从未生效 —— 60s 的请求上限先把
+// 一次健康的冷启动判成了失败。
+//
+// 每条请求自己的 deadline（取小：调用方给得更短时听调用方的，context.WithTimeout 天然
+// 取更早的那个）。没有这一句的话，子进程不回包时这条 select 就只能等调用方那个往往
+// 没有 deadline 的 ctx —— 表现是那条委派永远转圈。
+func (c *MCPClient) doRequestWithTimeout(ctx context.Context, req JSONRPCRequest, timeout time.Duration) (*JSONRPCResponse, error) {
+	if timeout <= 0 {
+		timeout = c.cfg.RequestTimeout
+	}
+	if timeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, c.cfg.RequestTimeout)
+		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 

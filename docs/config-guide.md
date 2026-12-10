@@ -543,6 +543,7 @@ repo = "balanced"
 | `binary_path` | string | `""` | Empty → extract the embedded `dist/bin` to `~/.yagent/bin/codeseek`. Neither available = MCP off, agents fall back to plain file tools |
 | `mcp_args` | array | `["serve", "--mcp"]` | MCP launch arguments |
 | `request_timeout` | int | `30` | Request timeout, seconds (`≤0` → 30) |
+| `ready_timeout` | int | `120` | Budget for **one** `initialize` handshake, seconds (`≤0` → 120). Deliberately separate from `request_timeout`: a cold index build can take minutes, and the handshake is retried up to 3 times on timeout (`2s`/`4s` backoff), so the worst case is `3 × ready_timeout + 6s` |
 
 `[codeseek.knowledge]` is deleted, not merely inert. The whole knowledge injection/consolidation
 mechanism was removed on 2026-10-22: `internal/knowledge/` (whose `Inject()` had been hardcoded off),

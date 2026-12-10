@@ -363,6 +363,31 @@ func TestManager_SlowInitializeStaysStarting(t *testing.T) {
 	}
 }
 
+// 握手在**重试窗口内**成功时，发现必须还等在那里：这是 B1+B2 的接缝。
+// Manager 的等待上界若还是单次 ReadyTimeout，它会在第二次尝试开始前就放弃，
+// 于是握手最终成功了也没人去 tools/list —— 状态永久停在 starting。
+func TestManager_SlowHandshakeReachesReadyAcrossRetries(t *testing.T) {
+	prev := initializeRetryBackoffBase
+	initializeRetryBackoffBase = 20 * time.Millisecond
+	t.Cleanup(func() { initializeRetryBackoffBase = prev })
+
+	cfg := fakeServerConfig("slow-handshake", "initialize-drops")
+	cfg.Env[fakeServerEnv+"_INIT_DROPS"] = "2"
+	cfg.ReadyTimeout = 80 * time.Millisecond
+	m := NewManager([]ServerConfig{cfg}, ManagerOptions{StartupTimeout: 2 * time.Second})
+	t.Cleanup(m.ForceClose)
+	if err := m.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	if !waitFor(5*time.Second, func() bool { return m.Status("slow-handshake").State == StateReady }) {
+		t.Fatalf("状态 = %+v, want ready（第三次握手成功，发现不能提前放弃）", m.Status("slow-handshake"))
+	}
+	if h := m.Status("slow-handshake"); h.Tools != 3 {
+		t.Errorf("Tools = %d, want 3（握手成功之后必须真的去 tools/list）", h.Tools)
+	}
+}
+
 func TestManager_ListChangedRefreshesTools(t *testing.T) {
 	changed := make(chan struct{}, 4)
 	m := startManager(t, []ServerConfig{fakeServerConfig("hot", "list-changed")}, ManagerOptions{
