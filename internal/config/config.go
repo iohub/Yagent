@@ -100,6 +100,11 @@ type AgentConfig struct {
 	// 与 max_parallel_readonly_tools 同一套约定：1 = 严格串行，≤0 = 没配（取默认 2），>8 钳到 8。
 	MaxParallelDelegations int `toml:"max_parallel_delegations" json:"max_parallel_delegations" yaml:"max_parallel_delegations"`
 
+	// MaxExitPayloadBytes 是 agent_exit 原始参数的字节上限（默认 32768，折叠在
+	// agents.NormalizeMaxExitPayloadBytes 里）。0 = 没配（取默认）；负数在 validate() 里钳成 0。
+	// 没有"关掉"的语义：关掉等于让收尾重新成为唯一没有预算的通道。
+	MaxExitPayloadBytes int `toml:"max_exit_payload_bytes" json:"max_exit_payload_bytes" yaml:"max_exit_payload_bytes"`
+
 	SpeakLang string `toml:"lang"`
 }
 
@@ -662,6 +667,13 @@ func (c *Config) validate() error {
 	}
 	if c.Agent.DelegateTotalTimeout < 0 {
 		c.Agent.DelegateTotalTimeout = 0
+	}
+	// agent_exit 载荷上限：负数按"没配"处理（0 由 agents.NormalizeMaxExitPayloadBytes 折成默认 32 KiB）。
+	// 不做向上钳制：32 KiB 是默认值而不是安全上限，调大是显式选择。
+	if c.Agent.MaxExitPayloadBytes < 0 {
+		slog.Warn("max_exit_payload_bytes 为负，按未配置处理（取默认 32768）",
+			"max_exit_payload_bytes", c.Agent.MaxExitPayloadBytes)
+		c.Agent.MaxExitPayloadBytes = 0
 	}
 	if c.Agent.DelegateIdleTimeout > 0 && c.LLM.Timeout > 0 && c.Agent.DelegateIdleTimeout <= c.LLM.Timeout {
 		slog.Warn("delegate_idle_timeout 不大于 LLM 调用超时，存在正常长推理被误杀的风险，建议 ≥ max(10m, llm_timeout+5m)",

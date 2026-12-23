@@ -118,7 +118,9 @@ type CodingAgentParams struct {
 	MaxSteps int
 	// StepRetries 是步级 LLM 重试次数（[llm] step_retries），与各子 Agent 共用同一语义。
 	StepRetries int
-	Browser     *BrowserAgent
+	// MaxExitPayloadBytes 是 [agent] max_exit_payload_bytes（0 = 没配 → 默认 32 KiB）。
+	MaxExitPayloadBytes int
+	Browser             *BrowserAgent
 
 	// Blueprint 是仓库蓝图的注入视图（nil = 这个项目没有蓝图）。
 	// 常驻骨架让 Coding 在动手前就知道"这片是谁在管、谁依赖它"；
@@ -365,6 +367,7 @@ Output ONLY the commit message text. No explanations, no markdown fences, no com
 	cfg.LLM = a.LLM
 	cfg.MaxSteps = a.maxSteps
 	cfg.StepRetries = a.stepRetries
+	cfg.MaxExitPayloadBytes = NormalizeMaxExitPayloadBytes(a.params.MaxExitPayloadBytes)
 	cfg.Publisher = a.Publisher
 	cfg.AgentName = a.Name()
 	cfg.StopOnFinish = true

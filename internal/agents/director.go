@@ -107,6 +107,10 @@ type DirectorAgent struct {
 
 	maxParallelReadOnlyTools int
 
+	// maxExitPayloadBytes 是 agent_exit 原始参数的字节上限（归一化后恒 > 0）：
+	// 归一化在构造期做一次，planner 与 custom agent 两条路径读同一个值。
+	maxExitPayloadBytes int
+
 	maxParallelDelegations int
 
 	EnhancedCommanderCfg config.EnhancedCommanderConfig
@@ -248,6 +252,8 @@ func NewDirectorAgent(p DirectorAgentParams) *DirectorAgent {
 
 		maxParallelReadOnlyTools: NormalizeMaxParallelReadOnlyTools(p.Config.Agent.MaxParallelReadOnlyTools),
 
+		maxExitPayloadBytes: NormalizeMaxExitPayloadBytes(p.Config.Agent.MaxExitPayloadBytes),
+
 		maxParallelDelegations: NormalizeMaxParallelDelegations(p.Config.Agent.MaxParallelDelegations),
 
 		EnhancedCommanderCfg: p.Config.EnhancedCommander,
@@ -367,6 +373,7 @@ func (a *DirectorAgent) executeCustomAgent(ctx context.Context, ca *CustomAgent,
 
 	cfg := DefaultExecutorConfig()
 	cfg.MaxParallelReadOnlyTools = a.maxParallelReadOnlyTools
+	cfg.MaxExitPayloadBytes = a.maxExitPayloadBytes
 	cfg.SystemPrompt = systemPrompt
 	cfg.UserInput = task
 	cfg.Surface = surface
@@ -975,6 +982,7 @@ func (a *DirectorAgent) run(ctx context.Context, input string, mem *memory.Conve
 
 		MaxParallelReadOnlyTools: a.maxParallelReadOnlyTools,
 		IsParallelizableTool:     a.isToolParallelizable,
+		MaxExitPayloadBytes:      a.maxExitPayloadBytes,
 		BoardID:                  a.boardIDForPlanner(),
 	}
 

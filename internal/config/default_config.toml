@@ -117,6 +117,11 @@ max_parallel_readonly_tools = 4  # read-only tool fan-out: ≤0 → 4, >8 → 8,
 max_parallel_delegations = 2     # concurrent sub-agents per Director turn: ≤0 → 2, >8 → 8, 1 = one at a
                                  # time; nested delegations get their own pool. Env YAGENT_CONCURRENCY=0
                                  # forces both layers serial (kill switch)
+max_exit_payload_bytes = 32768   # hard byte cap on the raw agent_exit arguments (omitted/≤0 → 32768).
+                                 # The deliverable (report / long text / code) belongs in the final
+                                 # assistant message body — oversized agent_exit calls are rejected with
+                                 # a retry hint instead of being executed. Env
+                                 # YAGENT_MAX_EXIT_PAYLOAD_BYTES (positive integer) overrides the limit.
 lang = ""                    # answer language, e.g. "Chinese" / "English"; empty = no instruction injected
 # Delegation watchdog. When omitted, idle threshold = max(10m, [llm] timeout + 5m); it must
 # stay above the longest heartbeat-free step or healthy long reasoning gets killed.

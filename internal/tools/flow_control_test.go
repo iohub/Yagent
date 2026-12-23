@@ -154,6 +154,34 @@ func TestAgentExit_NullArguments_ProduceDiagnosableMessage(t *testing.T) {
 	}
 }
 
+// reason 是收尾信息而不是交付正文：超过上限必须被拒，而且边界按 rune 不按字节
+// （中文 2000 字 = 6000 字节，按字节算的话一半的中文收尾都过不去）。
+func TestFlowControl_ReasonTooLong_Rejected(t *testing.T) {
+	tool := NewFlowControlTool(t.TempDir())
+	if _, err := tool.ExecuteAgentExit(context.Background(), map[string]interface{}{
+		"reason": strings.Repeat("中", maxAgentExitReasonRunes),
+	}); err != nil {
+		t.Fatalf("恰好 %d rune 的 reason 被拒了: %v", maxAgentExitReasonRunes, err)
+	}
+
+	_, err := tool.ExecuteAgentExit(context.Background(), map[string]interface{}{
+		"reason": strings.Repeat("中", maxAgentExitReasonRunes+1),
+	})
+	if err == nil {
+		t.Fatal("超过上限的 reason 却成功了")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "agent_exit") {
+		t.Errorf("错误里看不到真实工具名: %q", msg)
+	}
+	if !strings.Contains(msg, "assistant message") {
+		t.Errorf("错误文案没说正文该放哪: %q", msg)
+	}
+	if strings.Contains(msg, "executeFinish") {
+		t.Errorf("旧方法名标签残留: %q", msg)
+	}
+}
+
 // ask_user_for_help 的标签同样必须是真实工具名。
 func TestAskUserForHelp_UsesRealToolName(t *testing.T) {
 	if _, err := NewFlowControlTool(t.TempDir()).ExecuteAskUserForHelp(context.Background(), map[string]interface{}{}); err == nil {

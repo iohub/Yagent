@@ -26,6 +26,12 @@ func TestScanSelfGolden(t *testing.T) {
 		out += snap.Leaves[i].EdgesOutTotal
 		in += snap.Leaves[i].EdgesInTotal
 	}
+	// 161/161：agent_exit 载荷上限（[agent] max_exit_payload_bytes）的判据在 Director 侧也立了
+	// 一份（director 不能 import 门面包，见 check_no_agents_import），于是
+	// internal/agents/director 首次直接 import internal/toolspec —— ExitToolName 是唯一的
+	// 字面量来源，抄一份字面量等于给改名留第二条要改的地方。用
+	// `go list -f '{{.Imports}}' ./internal/agents/director` 确认过只多这一条边，
+	// toolspec 仍是只依赖标准库的叶子，不成环。
 	// 160/160：模型目录按周自动更新（internal/models/autoupdate.go）让 models 首次
 	// import internal/supervise（后台下载走 supervise.Root().Go —— 裸 go 全仓硬禁）
 	// 与 internal/util（落盘只准走 util.AtomicWrite）；两条都是**新增依赖**，
@@ -54,8 +60,8 @@ func TestScanSelfGolden(t *testing.T) {
 	// 148/148：新增 internal/plasma（P0）带来 plasma→toolspec、plasma→util、agents→util
 	//（`toSnakeCase` 单源化成 `util.SnakeCase`）。更新前用 go list -f '{{.Imports}}' 逐条确认过。
 	// 更早 145/145：求助与授权从弹窗改成 footer 面板，components/user_help_dialog.go 随之删除。
-	if out != 160 || in != 160 {
-		t.Fatalf("模块级边数 out=%d in=%d, golden 是 160/160 —— 形状变了，先确认变化来源", out, in)
+	if out != 161 || in != 161 {
+		t.Fatalf("模块级边数 out=%d in=%d, golden 是 161/161 —— 形状变了，先确认变化来源", out, in)
 	}
 	for i := 1; i < len(snap.Leaves); i++ {
 		if snap.Leaves[i-1].Dir >= snap.Leaves[i].Dir {

@@ -196,6 +196,11 @@ max_parallel_delegations = 2     # concurrent sub-agents per Director turn: ≤0
                                  # time. Nested delegations (Repo → delegate_devops) get their own pool,
                                  # so a parent can never wait on a slot it holds.
                                  # Kill switch for both layers: env YAGENT_CONCURRENCY=0 → everything serial.
+max_exit_payload_bytes = 32768   # hard byte cap on the raw agent_exit arguments (omitted/≤0 → 32768,
+                                 # negative normalises to 0 = "not configured"). The deliverable (report /
+                                 # long text / code) belongs in the final assistant message body; an
+                                 # oversized agent_exit is rejected with a retry hint and never executed.
+                                 # Env YAGENT_MAX_EXIT_PAYLOAD_BYTES (positive integer) overrides the limit.
 lang = ""                     # conversation language (empty = no instruction injected;
                               # e.g. "Chinese" / "English")
 

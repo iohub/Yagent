@@ -56,11 +56,16 @@ type ExecutorConfig struct {
 	Compression       compression.Options
 
 	MaxParallelReadOnlyTools int
+
+	// MaxExitPayloadBytes 是 agent_exit 原始参数的字节上限（见 exit_payload.go）。
+	// 0 = 没配（由 NormalizeMaxExitPayloadBytes 折成默认 32 KiB），不是"关掉检查"。
+	MaxExitPayloadBytes int
 }
 
 func DefaultExecutorConfig() ExecutorConfig {
 	return ExecutorConfig{
 		MaxParallelReadOnlyTools: DefaultMaxParallelReadOnlyTools,
+		MaxExitPayloadBytes:      DefaultMaxExitPayloadBytes,
 		Compression:              compression.DefaultOptions(),
 	}
 }
@@ -171,6 +176,17 @@ func runToolCall(ctx context.Context, cfg *ExecutorConfig, tc llm.ToolCall) (str
 		LogDelegateCall(tc.Function.Name, agentName, tc.Function.Arguments)
 	}
 
+	// agent_exit 的原始参数在**执行之前**卡一道：超限时连工具都不调（省下的正是那条把整份
+	// 正文写进便签 / artifact / rollout 的路径），可执行的错误文本走下面的既有错误通道交回
+	// 模型。execErr != nil 同时让 exitpolicy 不认领这次收尾（失败的那次 agent_exit 不算
+	// 任务完成），模型下一轮看得见错误并自己把正文挪回 assistant 消息。
+	if err := CheckExitPayload(tc.Function.Name, tc.Function.Arguments, cfg.MaxExitPayloadBytes); err != nil {
+		toolResult := fmt.Sprintf("Error: %v", err)
+		logToolCall(tc.Function.Name, cfg.AgentName, tc.Function.Arguments, toolResult, err, startTime)
+		activity.Heartbeat(ctx, "tool:done:"+tc.Function.Name)
+		return toolResult, true, err
+	}
+
 	cancelCtx, cancelCtxCancel := context.WithCancel(ctx)
 	toolCtx := cancelCtx
 	toolCancel := cancelCtxCancel
@@ -247,6 +263,11 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 	}
 
 	cfg.LLM = llm.ResolveTierEngine(ctx, cfg.LLM)
+
+	// agent_exit 的载荷上限在这里归一化一次，覆盖所有装配点（含没接这根线的 plasma
+	// custom agent）：0 折叠成默认 32 KiB，而不是"无上限"。硬约束 18 说的是"没有中心默认、
+	// 漏接就静默少一套行为"——那正是这条归一化要挡的方向。
+	cfg.MaxExitPayloadBytes = NormalizeMaxExitPayloadBytes(cfg.MaxExitPayloadBytes)
 
 	if cfg.Publisher != nil {
 		cfg.Publisher.Publish("model_info", map[string]interface{}{

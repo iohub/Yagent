@@ -386,22 +386,24 @@ func (ca *Yagent) Init(engine llm.Engine, workDir string) {
 			LLM:                  repoEngine,
 			MaxSteps:             repoMaxSteps,
 			StepRetries:          stepRetries,
+			MaxExitPayloadBytes:  ca.config.Agent.MaxExitPayloadBytes,
 		})
 
 		chatAgent := agents.NewChatAgent(agents.ChatAgentParams{
-			Formatter:   &gctx,
-			Publisher:   publisher,
-			Env:         env,
-			Flow:        gctx.FlowOps,
-			Thinker:     gctx.ThinkingTool,
-			DeepThinker: gctx.DeepThinkingTool,
-			MicroAgent:  gctx.MicroAgentTool,
-			Guard:       guard,
-			LLM:         chatEngine,
-			MaxSteps:    chatMaxSteps,
-			StepRetries: stepRetries,
-			Blueprint:   ca.blueprint.viewFor("chat"),
-			External:    agents.ExternalFrom(ca),
+			Formatter:           &gctx,
+			Publisher:           publisher,
+			Env:                 env,
+			Flow:                gctx.FlowOps,
+			Thinker:             gctx.ThinkingTool,
+			DeepThinker:         gctx.DeepThinkingTool,
+			MicroAgent:          gctx.MicroAgentTool,
+			Guard:               guard,
+			LLM:                 chatEngine,
+			MaxSteps:            chatMaxSteps,
+			StepRetries:         stepRetries,
+			MaxExitPayloadBytes: ca.config.Agent.MaxExitPayloadBytes,
+			Blueprint:           ca.blueprint.viewFor("chat"),
+			External:            agents.ExternalFrom(ca),
 		})
 		// 生成式 Agent：可用则装配 trampoline（流式走父进程 publisher），不可用则记下原因。
 		// P10 之后 plasma.pyz 内嵌在 dist/bin 并解到 ~/.yagent/bin，所以不可用只剩三种：
@@ -426,6 +428,7 @@ func (ca *Yagent) Init(engine llm.Engine, workDir string) {
 			LLM:                  devopsEngine,
 			MaxSteps:             devopsMaxSteps,
 			StepRetries:          stepRetries,
+			MaxExitPayloadBytes:  ca.config.Agent.MaxExitPayloadBytes,
 			Blueprint:            ca.blueprint.viewFor("devops"),
 			External:             agents.ExternalFrom(ca),
 		})
@@ -442,6 +445,7 @@ func (ca *Yagent) Init(engine llm.Engine, workDir string) {
 			LLM:                  browserEngine,
 			MaxSteps:             browserMaxSteps,
 			StepRetries:          stepRetries,
+			MaxExitPayloadBytes:  ca.config.Agent.MaxExitPayloadBytes,
 			Blueprint:            ca.blueprint.viewFor("browser"),
 			External:             agents.ExternalFrom(ca),
 		})
@@ -469,6 +473,7 @@ func (ca *Yagent) Init(engine llm.Engine, workDir string) {
 			LLM:                  codingEngine,
 			MaxSteps:             codingMaxSteps,
 			StepRetries:          stepRetries,
+			MaxExitPayloadBytes:  ca.config.Agent.MaxExitPayloadBytes,
 			Browser:              browserAgent,
 		})
 

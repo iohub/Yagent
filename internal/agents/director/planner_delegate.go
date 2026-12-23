@@ -94,6 +94,15 @@ func (p *Planner) finishStepOrDelegate(step *plannerStep, i int, choice llm.Choi
 			return out
 		}
 
+		// agent_exit 的原始参数在这里也卡一道：Director 自己的收尾载荷同样会原样进
+		// 便签 / rollout。超限时**不调用**工具执行，可执行的错误文本走下面的失败回执
+		// 分支 —— out.failed 让 exitpolicy 不认领这次收尾，模型下一轮看得见错误并重试。
+		// 限值由门面层归一化后注入（p.cfg.MaxExitPayloadBytes）；0 = 不检查。
+		if payloadErr := CheckExitPayload(tc.Function.Name, tc.Function.Arguments, p.cfg.MaxExitPayloadBytes); payloadErr != nil {
+			out.result, out.failed = fmt.Sprintf("Error: %v", payloadErr), true
+			return out
+		}
+
 		// 是否可执行由 runner 按注册表判定（未注册 → "Tool x not found"，
 		// 冷工具未取回 → 回吐 schema），这里不再拿一份可能已过时的声明快照当门控。
 		toolResult, err := p.cfg.Tools.Call(callCtx, tc.Function.Name, tc.Function.Arguments, tc.ID)

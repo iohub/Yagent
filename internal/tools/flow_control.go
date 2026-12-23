@@ -4,11 +4,20 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"yagent/internal/protocol"
 	"yagent/internal/toolspec"
 	"yagent/internal/util"
 )
+
+// maxAgentExitReasonRunes 是 agent_exit 的 reason 在工具层的兜底上限（按 rune 计）。
+//
+// schema 里 reason 的 maxLength 是 500（给模型的引导），这里是唯一会真正拒绝的那道关：
+// 500~2000 之间放行、超过 2000 拒收。存在理由是 reason 曾经承载过整份交付正文 ——
+// 那段文本要原样进回执 / 便签 / rollout 各落一遍，是「收尾卡顿」的直接来源。正文本来
+// 就有承载它的地方（最后一条 assistant 消息，framework 自动捕获为 deliverable）。
+const maxAgentExitReasonRunes = 2000
 
 // FlowControlTool 实现流程控制相关工具
 type FlowControlTool struct {
@@ -41,6 +50,12 @@ func (t *FlowControlTool) ExecuteAgentExit(ctx context.Context, params map[strin
 	if !ok {
 		return nil, util.WrapError(ctx,
 			fmt.Errorf(`parameter "reason" must be a string, got %T`, raw), toolspec.ExitToolName)
+	}
+	if n := utf8.RuneCountInString(reason); n > maxAgentExitReasonRunes {
+		return nil, util.WrapError(ctx, fmt.Errorf(
+			"reason is %d runes, over the %d-rune limit: reason is a short closing note (what you did / why you stopped). "+
+				"Put the deliverable (report / long text / code) in the final assistant message body — it is captured automatically",
+			n, maxAgentExitReasonRunes), toolspec.ExitToolName)
 	}
 	result := map[string]interface{}{
 		"finished": true,

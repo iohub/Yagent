@@ -461,6 +461,7 @@ Details in [Anthropic API configuration](./anthropic-config.md).
 | `delegate_idle_timeout` | duration | derived | See below |
 | `delegate_total_timeout` | duration | `0` (= off) | Hard cap per delegation |
 | `max_parallel_readonly_tools` | int | `4` | Parallelism of a read-only tool run: `≤0` → 4, `>8` clamps to 8, **`1` = strictly serial (kill switch)** |
+| `max_exit_payload_bytes` | int | `32768` | Hard byte cap on the raw `agent_exit` arguments: `0`/omitted → 32768, negative clamps to `0` (= default). The deliverable belongs in the final assistant message body; an oversized `agent_exit` is rejected with a retry hint and never executed. `YAGENT_MAX_EXIT_PAYLOAD_BYTES` (positive integer) overrides the limit |
 | `lang` | string | `""` | Conversation language. Empty injects no instruction; e.g. `"Chinese"`, `"English"` |
 
 Step caps: `0` or an omitted key falls back to the code defaults listed above — the same numbers.

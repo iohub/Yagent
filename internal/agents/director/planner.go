@@ -95,6 +95,10 @@ type PlannerConfig struct {
 	MaxParallelReadOnlyTools int
 	IsParallelizableTool     func(name string) bool
 
+	// MaxExitPayloadBytes 是 agent_exit 原始参数的字节上限（0 = 不检查）：门面层
+	// 归一化后注入（NewDirectorAgent 读 [agent] max_exit_payload_bytes）。
+	MaxExitPayloadBytes int
+
 	// BoardID 是本次任务的便签板；空串表示便签板不可用
 	// （YAGENT_BLACKBOARD=0，或 Director 还没装配 board）。见 board_index.go 的不变量。
 	BoardID string

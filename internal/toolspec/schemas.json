@@ -417,13 +417,14 @@
   },
   {
     "name": "agent_exit",
-    "description": "Exit the agent with a reason. Use when done — task completed, failed, needs clarification, or must terminate. Reason must explain WHY. Also fill `handoff`: its conclusion is the only part of your work guaranteed to reach the next agent verbatim.",
+    "description": "Exit the agent with a SHORT closing message. Use when done — task completed, failed, needs clarification, or must terminate. Reason must explain WHY. IMPORTANT: the deliverable itself (report / long text / code) MUST be in the final assistant message body — it is captured automatically. Never put the report, code, or long text into reason/claim/conclusion: agent_exit arguments are tiny (reason <=500 chars, handoff.conclusion <=200, each fact claim <=160, each blueprint claim <=400) and oversized payloads are rejected with a retry hint. Also fill `handoff`: its conclusion is the only part of your work guaranteed to reach the next agent verbatim.",
     "parameters": {
       "type": "object",
       "properties": {
         "reason": {
           "type": "string",
-          "description": "Reason for exiting, e.g., task completed, cannot proceed, blocked by missing info, or must terminate."
+          "maxLength": 500,
+          "description": "Short closing note (<=500 chars): why you are exiting, e.g. task completed, cannot proceed, blocked by missing info. Never put the report / code / long text here — those belong in the final assistant message body."
         },
         "handoff": {
           "type": "object",
@@ -431,6 +432,7 @@
           "properties": {
             "conclusion": {
               "type": "string",
+              "maxLength": 200,
               "description": "One sentence answering the delegated task (<=200 chars). No preamble, no restating the task."
             },
             "facts": {
@@ -442,11 +444,13 @@
                 "properties": {
                   "claim": {
                     "type": "string",
+                    "maxLength": 160,
                     "description": "One verifiable fact (<=160 chars)."
                   },
                   "where": {
                     "type": "string",
-                    "description": "file:line, symbol name, URL, or command backing the claim."
+                    "maxLength": 120,
+                    "description": "file:line, symbol name, URL, or command backing the claim (<=120 chars)."
                   }
                 },
                 "required": [
@@ -511,10 +515,12 @@
               },
               "claim": {
                 "type": "string",
+                "maxLength": 400,
                 "description": "One sentence, English. <= 400 chars."
               },
               "where": {
                 "type": "string",
+                "maxLength": 120,
                 "description": "Evidence anchor: path, path:line, or path:symbol. Omit rather than guess."
               },
               "supersedes": {
