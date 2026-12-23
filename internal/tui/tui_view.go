@@ -17,15 +17,12 @@ const (
 	powerlineLeftSep  = "\ue0b2"
 )
 
-// 滚动条两段的配色是常量，没必要每帧重造样式。
 var (
 	scrollbarThumbStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("62"))
 	scrollbarTrackStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("236"))
 )
 
-// bodyLayout 是正文那几列的唯一口径：视口行高、dashboard 列、滚动条列、内容列宽。
-// View 与所有会改写 viewport 尺寸的路径（resize、切标签页）都必须从这里取值，
-// 否则正文按 A 列渲染、按 B 列拼接，边界只能靠事后重排来擦。
+// bodyLayout 是正文那几列的唯一口径：View 与所有会改写 viewport 尺寸的路径（resize、切标签页）都必须从这里取值。
 type bodyLayout struct {
 	height       int
 	dashWidth    int
@@ -34,16 +31,14 @@ type bodyLayout struct {
 	totalLines   int
 }
 
-// computeBodyLayout 收 totalLines 而不是自己读 m.viewport：每个标签页各有一份内容，
-// 溢不溢出（要不要占那一列滚动条）只有被改尺寸的那个 viewport 自己知道。
+// computeBodyLayout 收 totalLines 而不是读 m.viewport：每个标签页各有一份内容，溢不溢出只有它自己知道。
 func (m *model) computeBodyLayout(totalLines int) bodyLayout {
 	l := bodyLayout{
 		height:     m.termHeight - m.computeFooterHeight() - tabBarHeight,
 		dashWidth:  m.dashboardWidth(),
 		totalLines: totalLines,
 	}
-	// 下限来自整屏预算：ASK 面板借位时正文下限会降到 1（见 ask_budget.go 的头注）。
-	// 写死 3 的话，面板借的那几行不会真的生效 —— 整屏就会超出 termHeight。
+	// 下限来自整屏预算：ASK 面板借位时正文下限降到 1（见 ask_budget.go）；写死 3 会让整屏超出 termHeight。
 	if floor := m.askBodyFloor(); l.height < floor {
 		l.height = floor
 	}
@@ -131,9 +126,7 @@ func (m *model) View() tea.View {
 		m.viewportViewValid = false
 	}
 
-	// 宽度只在这里定一次：其他路径算错了就由这里纠正。正文本来就是按宽度排的
-	//（agent 分隔行、thinking 续行、thought 面板都吃宽度），所以行索引会自己发现
-	// 宽度不一致并重排；这里补的是"纠正之后必须让正文缓存作废"。
+	// 宽度只在这里定一次：其他路径算错了由这里纠正，纠正之后必须让正文缓存作废。
 	if m.viewport.Width() != body.contentWidth {
 		m.viewport.SetWidth(body.contentWidth)
 		m.bodySync()
@@ -144,15 +137,10 @@ func (m *model) View() tea.View {
 		len(m.contentParts) != len(m.logEntries) {
 		structural := body.contentWidth != m.prevViewportWidth ||
 			len(m.contentParts) != len(m.logEntries)
-		// bubbletea 每条消息都会调 View（tea.go 的 Update 后直接 render），而一次 flush 就标
-		// 一次脏：不在这里挡掉，重排次数就等于 flush 次数 —— 而 flush 是按 chunk 数触发的
-		// （见 aiChunkRenderThreshold），不是按时间。虚拟化让单次重排只剩 O(变过的条目 + 窗口)，
-		// 但 transcript 越长、排版块与前缀和的增量维护仍然按次数计费 —— 攒到下一拍再排。
+		// bubbletea 每条消息都会调 View，一次 flush 就标一次脏：不挡掉的话重排次数等于 flush 次数（按 chunk 数触发）。
 		if !structural && m.streamDirtyHeld() {
 			// viewportDirty 保持为真：tick（100ms）会再来问一次
 		} else {
-			// rebuildContentCache 内部会重排行索引并落地可见区间，贴不贴底由
-			// body.scrolledUp 决定，不再需要"先前是不是在底部"的现场快照。
 			m.rebuildContentCache()
 			m.viewportViewValid = false
 			m.lastViewportRepaint = time.Now()
@@ -186,19 +174,15 @@ func (m *model) View() tea.View {
 		b.WriteString(m.dimBehindAsk(joinColumns(m.cachedViewportView, scrollbar, dashboard)))
 	}
 
-	// 时间与行数都只由 timelineFooterRows 一处口径决定（它内部就是这段判断 + 渲染），
-	// 这里只负责拼上去 —— 两处各写一遍就是整屏溢出的来源。
+	// 时间与行数只由 timelineFooterRows 一处口径决定，两处各写一遍就是整屏溢出的来源。
 	if m.timelineFooterRows() > 0 {
 		b.WriteString("\n")
 		b.WriteString(m.dimBehindAsk(m.renderTimelinePanel(m.termWidth)))
 	}
 
-	// footer 由若干区块纵向拼接，每块自身不带首尾空行，块之间恰好一个 "\n"。
-	// computeFooterHeight 按同样的顺序逐块累加行数，两处必须保持一致，
-	// 否则 viewport 高度算错会让整屏在滚动时抖动。
+	// footer 由若干区块纵向拼接，块间恰好一个 "\n"；computeFooterHeight 按同样顺序累加行数，两处必须一致。
 	var blocks []string
-	// ASK/AUTH 面板排在输入面板之前：求助期间输入框就是它的答题区（ANSWER），
-	// 面板在上、答题在下，读起来才是一件事。
+	// ASK/AUTH 面板排在输入面板之前：求助期间输入框就是它的答题区（ANSWER），面板在上、答题在下。
 	askAt := -1
 	if blk := m.askPanelBlock(); blk != "" {
 		askAt = len(blocks)
@@ -225,8 +209,7 @@ func (m *model) View() tea.View {
 	if dash := m.tokenDashboardBlock(); dash != "" {
 		blocks = append(blocks, dash)
 	}
-	// 压暗的是"背景"，而待答面板与紧贴在它下面那块答题区是前景 —— 判据只看位置，
-	// 不再数一遍块的名字：多加一块 footer 时不需要记得去改排除表。
+	// 压暗的是"背景"，待答面板与紧贴其下的答题区是前景 —— 判据只看位置，不加排除表。
 	if askAt >= 0 {
 		for i := range blocks {
 			if i == askAt || i == askAt+1 {
@@ -241,9 +224,7 @@ func (m *model) View() tea.View {
 		statusBar = m.renderAirlineStatusBar()
 	}
 
-	// 两个 "\n\n" 的后一个才真正是空行：视口文本与 blocks 都不以换行结尾，
-	// 单个 "\n" 只会终止上一行。computeFooterHeight 里的 "1 + blocks + 2"
-	// 就是按 空行 / blocks / 空行 / 状态栏 四段算的。
+	// 视口文本与 blocks 都不以换行结尾，"空行"因此来自 "\n\n"；computeFooterHeight 按 空行/blocks/空行/状态栏 四段算。
 	b.WriteString("\n\n")
 	b.WriteString(strings.Join(blocks, "\n"))
 	b.WriteString("\n\n")
@@ -252,10 +233,8 @@ func (m *model) View() tea.View {
 	return tea.View{AltScreen: true, Content: b.String()}
 }
 
-// joinColumns 按行把若干列左右拼接。每一列都已由自己的渲染器补齐到列宽
-// （viewport 的 View 内部就是 lipgloss.Width(w).Height(h)，见 TestViewportViewPadsEveryLine），
-// 所以这里只拼接：再套一次 Width() 就是把同一件事做第二遍，还会把铺满列宽的行再折一道、
-// 整屏多出一倍行数。比最长列短的列，缺的行留空。
+// joinColumns 按行把若干列左右拼接：每列都已由自己的渲染器补齐到列宽（见 TestViewportViewPadsEveryLine），
+// 再套一次 Width() 会把铺满列宽的行再折一道。比最长列短的列，缺的行留空。
 func joinColumns(columns ...string) string {
 	split := make([][]string, 0, len(columns))
 	rows := 0
@@ -276,10 +255,8 @@ func joinColumns(columns ...string) string {
 	return strings.Join(joined, "\n")
 }
 
-// renderSkillSuggestions 渲染斜杠补全面板（分组版）：内置命令在前、技能在后，
-// 空组连组头一起不渲染，末尾固定一行操作提示。
-// 行数 = 组头数 + 条目数 + 1，其中组头数走 m.skillSuggestionHeaderCount() ——
-// editorBlockHeight 用的是同一个函数，两处必须同步，否则 footer 算错、整屏抖动。
+// renderSkillSuggestions 渲染斜杠补全面板（分组版）：内置命令在前、技能在后，空组连组头一起不渲染；
+// 行数 = 组头数 + 条目数 + 1，组头数走 m.skillSuggestionHeaderCount()（editorBlockHeight 同源）。
 func (m *model) renderSkillSuggestions() string {
 	if !m.skillAutoComplete || len(m.skillSuggestions) == 0 {
 		return ""
@@ -336,8 +313,7 @@ func (m *model) renderTimelinePanel(width int) string {
 		return m.timelineCache
 	}
 
-	// 进度动画已由底部 airline 状态栏的 spinner 段表达，
-	// 此折叠模式下的时间线浮层不再重复渲染动画（与右上角 dashboard 面板一致）。
+	// 进度动画已由底部 airline 的 spinner 段表达，此折叠浮层不再重复渲染（与 dashboard 面板一致）。
 	content := RenderTimeline(m.timelineEntries, false, true, width-4, nil)
 	if content == "" {
 		return ""
@@ -376,8 +352,7 @@ func (m *model) renderAirlineStatusBar() string {
 	leftPart := modeSeg + makeRightSep(modeBg, airlineColorInfoBg)
 	rightSegs := m.airlineRightSegments()
 
-	// 右段组放不下时从组头逐个丢弃（丢的是低优先级的搜索/滚动信息，
-	// 保留模型名与 spinner），而不是整组一起消失。
+	// 右段组放不下时从组头逐个丢弃（丢低优先级的搜索/滚动信息，保留模型名与 spinner）。
 	rightPart, rightW := renderAirlineRight(width-lipgloss.Width(leftPart)-2, rightSegs)
 
 	endSep := ""
@@ -388,16 +363,13 @@ func (m *model) renderAirlineStatusBar() string {
 	if fillerW < 0 {
 		fillerW = 0
 	}
-	// 中段只是一条纯色填充带：底部栏不写快捷键说明，它们分别挂在 tab 行
-	// （全局开关）与面板底边框（当前模式的动作）上，这里只留模式与运行时信息。
+	// 中段是纯色填充带：底部栏不写快捷键说明（挂在 tab 行与面板底边框上），这里只留模式与运行时信息。
 	fillerPart := airlineFillerStyle.Width(fillerW).Render("")
 
 	return leftPart + fillerPart + endSep + rightPart
 }
 
-// airlineModeSegment 返回状态栏最左的模式段与其背景色。
-// 语义与输入面板一致：commandMode 就是 vim 的 NORMAL，能打字时是 INSERT
-// —— 旧实现在非 commandMode 也显示 NORMAL，与"正在输入"的实际状态相矛盾。
+// airlineModeSegment 返回状态栏最左的模式段与背景色：commandMode 是 vim 的 NORMAL，能打字时是 INSERT。
 func (m *model) airlineModeSegment() (string, color.Color) {
 	chip := func(bg, fg color.Color) lipgloss.Style {
 		return lipgloss.NewStyle().Background(bg).Foreground(fg).Bold(true).Padding(0, 1)
@@ -413,8 +385,7 @@ func (m *model) airlineModeSegment() (string, color.Color) {
 			airlineColorCancelBg
 
 	case m.taskRunning:
-		// padding 必须加在渐变外层：ApplyBoldForegroundGrad 是逐字着色，
-		// 把带 Padding 的样式传进去会让每个字符各自缩进一次。
+		// padding 必须加在渐变外层：ApplyBoldForegroundGrad 逐字着色，带 Padding 的样式会让每个字符各自缩进。
 		grad := common.ApplyBoldForegroundGrad(
 			lipgloss.NewStyle().Background(airlineColorRunBg),
 			"● RUN",
@@ -445,8 +416,7 @@ func (s airlineSegment) render() string {
 	return st.Render(s.text)
 }
 
-// airlineRightSegments 按优先级从低到高收集右段（放不下时从头部丢弃）：
-// 搜索命中 → 滚动位置 → 路由模式 → 模型 → 当前 agent → spinner。
+// airlineRightSegments 按优先级从低到高收集右段（放不下时从头部丢弃）：搜索命中 → 滚动位置 → 路由模式 → 模型 → 当前 agent → spinner。
 func (m *model) airlineRightSegments() []airlineSegment {
 	var segs []airlineSegment
 
@@ -481,8 +451,7 @@ func (m *model) airlineRightSegments() []airlineSegment {
 				bg: airlineColorInfoAltBg, fg: airlineColorInfoAltFg, text: m.currentAgent,
 			})
 		}
-		// 暂停时 spinner 是假的"还在干活"：换成暂停标记，并区分"正在停"与"已停住"
-		// —— 一个在飞的工具最长要等完 defaultToolTimeout(180s) 才到 step 边界。
+		// 暂停时 spinner 是假的"还在干活"：换成暂停标记并区分"正在停"与"已停住"（在飞的工具最长要等 defaultToolTimeout(180s) 才到 step 边界）。
 		if label := m.airlinePauseLabel(); label != "" {
 			segs = append(segs, airlineSegment{
 				bg: airlineColorRunBg, fg: airlineColorRunFg, bold: true, text: label,
@@ -509,8 +478,7 @@ func (m *model) airlinePauseLabel() string {
 	return "⏸ PAUSING"
 }
 
-// viewportRuler 是 vim ruler 式的滚动位置指示：贴边时直接说 TOP/BOT，
-// 避免内容不足一屏时百分比恒为 0% 造成的误导。
+// viewportRuler 是 vim ruler 式的滚动位置指示：贴边时直接说 TOP/BOT，避免内容不足一屏时恒为 0% 的误导。
 func (m *model) viewportRuler() string {
 	total := m.bodyTotalLines()
 	if total == 0 {
@@ -537,8 +505,7 @@ func (m *model) airlineModelLabel() string {
 	}
 }
 
-// renderAirlineRight 渲染右对齐 segment 组（含 ◀ 衔接符），从组头丢弃放不下的项。
-// 返回渲染结果与其占用宽度；全部放不下时返回 ("", 0)。
+// renderAirlineRight 渲染右对齐 segment 组（含 ◀ 衔接符），从组头丢弃放不下的项；全部放不下时返回 ("", 0)。
 func renderAirlineRight(maxWidth int, segs []airlineSegment) (string, int) {
 	for len(segs) > 0 {
 		w := airlineRightWidth(segs)
@@ -573,16 +540,13 @@ func buildAirlineRight(segs []airlineSegment) string {
 	return b.String()
 }
 
-// renderWelcomePanel 是 transcript 顶部那块固定头部（banner + tagline + cwd）。
-// 它现在是正文行索引的第一块，每次落地窗口都会被要一遍，而输入只有宽度、cwd 和
-// "有没有日志" —— 不缓存就是把 banner 的逐字渐变与面板排版重算一遍。
+// renderWelcomePanel 是 transcript 顶部的固定头部（banner + tagline + cwd），按 key 缓存（不缓存就要把
+// banner 的逐字渐变与面板排版重算一遍）。
 func (m *model) renderWelcomePanel() string {
 	empty := len(m.logEntries) == 0
 
-	// 已有日志时头部只跟字段宽度与 cwd 有关；空白启动屏还要行高（它要垂直居中），
-	// 外加最近会话的指纹 —— 跑完一轮回到空态时宽/高/cwd 都没变，但右卡该换成新列表。
-	// 行高别在头部分支算：computeFooterHeight 会走 token 面板与 langManager，
-	// 那条路上本来不需要它（那条路也不渲染 recents，所以指纹只进 startup 分支）。
+	// 已有日志时 key 只看字段宽度与 cwd；空白启动屏还要行高（垂直居中）与最近会话指纹
+	// （回到空态时宽/高/cwd 没变但右卡该换新列表）。行高不在头部分支算：computeFooterHeight 会走 token 面板与 langManager。
 	key := fmt.Sprintf("header|%d|%s", m.computeFieldWidth(), m.projectDir)
 	if empty {
 		width, height := m.startupScreenSize()
@@ -602,11 +566,7 @@ func (m *model) renderWelcomePanel() string {
 }
 
 // startupScreenSize 是空白启动屏的画布：宽度兜底 80 列，行高至少 8 行才放得下 banner。
-//
-// 行高必须与正文那套口径同源（computeBodyLayout = termHeight - footer - tabBarHeight）：
-// 少减 tabBarHeight 会让启动屏比 viewport 高一行，于是空会话也"溢出"——正文多出来的那一行
-// 让 computeBodyLayout 判出滚动条列，内容宽度从 termWidth 变成 termWidth-1，而启动屏每行
-// 是满宽的，viewport 于是把每一行都折一次。空态不该有滚动条，也不该折行。
+// 行高必须与 computeBodyLayout 同源：少减 tabBarHeight 会让启动屏比 viewport 高一行，空会话也"溢出"出滚动条列（每行满宽，被逐行折行）。
 func (m *model) startupScreenSize() (width, height int) {
 	width = m.termWidth
 	if width <= 0 {
@@ -659,8 +619,7 @@ func (m *model) renderWelcomePanelLayout() string {
 	return welcomePanelStyle.Width(innerWidth).Render(inner)
 }
 
-// bannerASCIILines 是 banner 的唯一数据源：渐变版给正常宽度，未上色版给窄终端
-// （启动屏按显示宽截断时不能切在 ANSI 序列中间）。
+// bannerASCIILines 是 banner 的唯一数据源：渐变版给正常宽度，未上色版给窄终端（避免截在 ANSI 序列中间）。
 func bannerASCIILines() []string {
 	return []string{
 		"██  ██   ▄████▄  ▄▄▄▄ ▄▄▄▄▄ ▄▄  ▄▄ ▄▄▄▄▄▄",
