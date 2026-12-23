@@ -415,10 +415,12 @@ func TestThinklinkFork_FailureAndStaleTab(t *testing.T) {
 		t.Errorf("sessionTabs = %d, want 2（取消不许再开一个 tab）", len(m.sessionTabs))
 	}
 
-	// 3) 空消息（切点之前一条消息都没有）：同样只报错不建 tab。
+	// 3) 空消息且切点是 thought_plan（前缀确实什么都没有，节点自己也没东西可补）：
+	//    仍然只报错不建 tab。注意切点若是 user_input 则不然 —— 那条节点自己的内容会被补回
+	//    会话（见 TestThinklinkFork_NodeZeroKeepsUserInput），所以这里必须挑 ordinal 1。
 	m3 := forkSourceModel(t, path)
 	empty := memory.NewConversationMemory(0)
-	m3.handleForkRolloutMsg(forkRolloutMsg{mem: empty, path: path, ordinal: 0, tabID: m3.activeTabID()})
+	m3.handleForkRolloutMsg(forkRolloutMsg{mem: empty, path: path, ordinal: 1, tabID: m3.activeTabID()})
 	if !strings.Contains(m3.infoMsg, "Fork failed") {
 		t.Errorf("infoMsg = %q, want the fork failure line", m3.infoMsg)
 	}
@@ -430,6 +432,158 @@ func TestThinklinkFork_FailureAndStaleTab(t *testing.T) {
 	_, _, serr := memory.ReadRolloutMemoryToThinklink(path, 3, memory.DefaultRolloutReadOptions())
 	if !errors.Is(serr, memory.ErrThinklinkOrdinalOutOfRange) {
 		t.Errorf("memory sentinel = %v, want ErrThinklinkOrdinalOutOfRange", serr)
+	}
+}
+
+// writeForkRolloutFixtureRealOrder 造一份与**真实落盘序**一致的 rollout：Director 先写
+// thinklink_entry(user_input)、**再**写 human 的 response_item
+// （internal/agents/director/planner_run.go：AddUserInput → seedHumanInput），于是
+// node #0 的前缀里一条消息都没有。上面那份 fixture 顺序是反的（human 在前），测不出这条路径。
+//
+//	tl#0(user_input "first ask") → msg(user "first ask") → msg(assistant "answer one")
+//	→ tl#1(thought_plan) → msg(user "second ask") → msg(assistant "answer two")
+func writeForkRolloutFixtureRealOrder(t *testing.T) string {
+	t.Helper()
+	tl := func(kind, text string, step int) map[string]interface{} {
+		return map[string]interface{}{
+			"type": "thinklink_entry", "kind": kind, "text": text, "step_number": step,
+		}
+	}
+	lines := []string{
+		forkFixtureEnvelope(t, "2025-06-01T10:00:00.000Z", "session_meta", map[string]interface{}{
+			"session_id": "sess-real", "task_id": "task-real", "cwd": "/repo",
+		}),
+		forkFixtureEnvelope(t, "2025-06-01T10:00:00.000Z", "turn_context", map[string]interface{}{
+			"turn_id": "t1", "cwd": "/repo", "model": "model-x",
+		}),
+		forkFixtureEnvelope(t, "2025-06-01T10:00:01.000Z", "event_msg", tl("user_input", "first ask", 0)),
+		forkFixtureEnvelope(t, "2025-06-01T10:00:01.000Z", "response_item", forkFixtureMessage("user", "first ask")),
+		forkFixtureEnvelope(t, "2025-06-01T10:00:02.000Z", "response_item", forkFixtureMessage("assistant", "answer one")),
+		forkFixtureEnvelope(t, "2025-06-01T10:00:02.000Z", "event_msg", tl("thought_plan", "## Thought & Plan\n* [ ] step one", 1)),
+		forkFixtureEnvelope(t, "2025-06-01T10:00:03.000Z", "response_item", forkFixtureMessage("user", "second ask")),
+		forkFixtureEnvelope(t, "2025-06-01T10:00:04.000Z", "response_item", forkFixtureMessage("assistant", "answer two")),
+	}
+	path := filepath.Join(t.TempDir(), "fork-source-real-order.jsonl")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatalf("write fork fixture: %v", err)
+	}
+	return path
+}
+
+// 缺陷回归：真实写序下 node #0 的前缀是空的（那条 user_input 的 thinklink_entry 就是最早的行），
+// 但切点节点自己就是用户原话 —— fork 必须把它补回新会话，否则"选第一个节点"必然失败。
+func TestThinklinkFork_NodeZeroKeepsUserInput(t *testing.T) {
+	path := writeForkRolloutFixtureRealOrder(t)
+	m := forkSourceModel(t, path)
+	if len(m.thinklinkEntries) != 2 {
+		t.Fatalf("thinklinkEntries = %d, want 2", len(m.thinklinkEntries))
+	}
+	if e := m.thinklinkEntries[0]; e.Kind != "user_input" || e.Content != "first ask" || e.RolloutOrdinal != 0 {
+		t.Fatalf("entry[0] = %+v, want the user_input cut node at ordinal 0", e)
+	}
+
+	enterThinklinkMode(m)
+	m.thinklinkCursor = 0
+
+	_, cmd := thinklinkFullscreenUpdate(keyMsgFor("b"), m)
+	if cmd == nil {
+		t.Fatal("b on node #0 did not schedule the prefix read")
+	}
+	fm, ok := cmd().(forkRolloutMsg)
+	if !ok {
+		t.Fatal("prefix read cmd did not produce forkRolloutMsg")
+	}
+	if fm.err != nil {
+		t.Fatalf("prefix read err = %v, want nil（切点命中 + 空前缀是合法结果）", fm.err)
+	}
+	if fm.mem == nil || fm.mem.Size() != 0 {
+		t.Fatalf("prefix memory = %v, want an empty memory（真实写序下 node #0 之前确实没有消息）", fm.mem)
+	}
+
+	nm, _ := m.Update(fm)
+	got := nm.(*model)
+	if got.forkPending {
+		t.Error("forkPending stayed true after the fork landed")
+	}
+	if len(got.sessionTabs) != 2 {
+		t.Fatalf("sessionTabs = %d, want 2（首节点 fork 必须成功开出新 tab）", len(got.sessionTabs))
+	}
+	// 切点节点自己的 user_input 补回了会话。
+	if n := got.currentTask.Memory.Size(); n != 1 {
+		t.Fatalf("fork memory = %d, want 1（切点节点的 user_input 必须补回，否则首节点 fork 是空会话）", n)
+	}
+	msgs := got.currentTask.Memory.Snapshot()
+	if msgs[0].Type != memory.MessageTypeHuman || msgs[0].Content != "first ask" {
+		t.Errorf("fork memory[0] = %+v, want human %q", msgs[0], "first ask")
+	}
+	if len(got.logEntries) != 1 || got.logEntries[0].content != "first ask" {
+		t.Errorf("logEntries = %+v, want just the recovered user input", got.logEntries)
+	}
+	// thinklink 快照仍是"截至该节点"的那一段。
+	if len(got.thinklinkEntries) != 1 {
+		t.Fatalf("thinklinkEntries = %d, want 1", len(got.thinklinkEntries))
+	}
+	if got.thinklinkEntries[0].RolloutOrdinal != 0 {
+		t.Errorf("entry[0].RolloutOrdinal = %d, want 0", got.thinklinkEntries[0].RolloutOrdinal)
+	}
+	// 摘要里的条数是补完之后那份记忆的条数，不是前缀读的 info.Messages（那是 0）。
+	if !strings.Contains(got.infoMsg, "Forked at thinklink node #1 (1 messages)") {
+		t.Errorf("infoMsg = %q, want the fork summary counting the recovered input", got.infoMsg)
+	}
+
+	// 同一份真实写序的文件切到 thought_plan（ordinal 1）：前缀有 2 条消息、切点不是 user_input
+	// → 不补、不重复（补 user_input 的分支只对 user_input 节点生效）。
+	m2 := forkSourceModel(t, path)
+	enterThinklinkMode(m2)
+	m2.thinklinkCursor = 1
+	_, cmd2 := thinklinkFullscreenUpdate(keyMsgFor("b"), m2)
+	if cmd2 == nil {
+		t.Fatal("b on node #1 did not schedule the prefix read")
+	}
+	fm2, ok := cmd2().(forkRolloutMsg)
+	if !ok || fm2.err != nil {
+		t.Fatalf("second prefix read = %+v", fm2)
+	}
+	nm2, _ := m2.Update(fm2)
+	got2 := nm2.(*model)
+	if n := got2.currentTask.Memory.Size(); n != 2 {
+		t.Fatalf("fork memory = %d, want 2 (human + assistant，不许多补一条)", n)
+	}
+	got2Msgs := got2.currentTask.Memory.Snapshot()
+	if got2Msgs[0].Content != "first ask" || got2Msgs[1].Content != "answer one" {
+		t.Errorf("fork memory = %+v, want [first ask → answer one]", got2Msgs)
+	}
+}
+
+// 去重：human 消息排在 thinklink_entry 之前的形状（另一份 fixture）里，切点节点的内容与
+// 记忆最后一条 human 相同 —— 绝不能再加第二条。
+func TestThinklinkFork_UserInputNodeDoesNotDuplicateHuman(t *testing.T) {
+	path := writeForkRolloutFixture(t)
+	m := forkSourceModel(t, path)
+
+	enterThinklinkMode(m)
+	m.thinklinkCursor = 0 // user_input 节点，而 human "first ask" 已经在切点之前
+	_, cmd := thinklinkFullscreenUpdate(keyMsgFor("b"), m)
+	if cmd == nil {
+		t.Fatal("b on node #0 did not schedule the prefix read")
+	}
+	fm, ok := cmd().(forkRolloutMsg)
+	if !ok || fm.err != nil {
+		t.Fatalf("prefix read = %+v", fm)
+	}
+	if fm.info.ThinklinkEntries[0].Kind != "user_input" {
+		t.Fatalf("cut node kind = %q, want user_input（否则这条测不到去重）", fm.info.ThinklinkEntries[0].Kind)
+	}
+	if fm.mem.Size() != 1 {
+		t.Fatalf("prefix memory = %d, want 1", fm.mem.Size())
+	}
+	nm, _ := m.Update(fm)
+	got := nm.(*model)
+	if n := got.currentTask.Memory.Size(); n != 1 {
+		t.Errorf("fork memory = %d, want 1（同一条用户输入被加了两次）", n)
+	}
+	if msgs := got.currentTask.Memory.Snapshot(); msgs[0].Content != "first ask" {
+		t.Errorf("fork memory[0] = %q, want %q", msgs[0].Content, "first ask")
 	}
 }
 

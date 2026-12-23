@@ -206,6 +206,12 @@ func ReadRolloutMemory(path string, opts RolloutReadOptions) (*ConversationMemor
 // 越界（ordinal < 0，或整份文件不足 ordinal+1 条 thinklink_entry）返回裸哨兵
 // ErrThinklinkOrdinalOutOfRange（errors.Is 与 == 都认）；此时第二个返回值仍是已解析到的
 // 那部分 info，方便调用方报一句人话。
+//
+// 切点命中但**前缀里一条消息都没有**不是错误：返回一份空的 ConversationMemory（Size()==0）、
+// info 与 nil error。真实 rollout 里 Director 先写 thinklink_entry(user_input)、再写 human 的
+// response_item（agents/director/planner_run.go 的 AddUserInput → seedHumanInput），所以停在
+// node #0 时前缀确实是空的 —— 那条用户输入自己就在切点行上。调用方（TUI 的 fork）拿切点节点的
+// Content 把它补回会话，于是"fork 第一个节点"才不是必然失败。
 func ReadRolloutMemoryToThinklink(path string, ordinal int, opts RolloutReadOptions) (*ConversationMemory, RolloutInfo, error) {
 	if ordinal < 0 {
 		return nil, RolloutInfo{}, ErrThinklinkOrdinalOutOfRange
@@ -221,8 +227,28 @@ func ReadRolloutMemoryToThinklink(path string, ordinal int, opts RolloutReadOpti
 	if !p.stopped {
 		return nil, p.info, ErrThinklinkOrdinalOutOfRange
 	}
-	return p.finish(path)
+	mem, info, err := p.finish(path)
+	if err != nil {
+		// 切点已命中却没有消息：合法结果，只报一份空记忆（见上面的说明）。
+		// 用 errors.Is 判 —— errNoRolloutMessages 是被 fmt.Errorf("%w") 包着出来的。
+		if errors.Is(err, errNoRolloutMessages) {
+			return NewConversationMemory(0), info, nil
+		}
+		return nil, info, err
+	}
+	// fork 出来的会话还要继续追加，而 Replace 装载不裁剪、Append/Add* 立刻按 MaxSize 裁。
+	// MaxSize 停在默认的 300 时，用户在 fork 会话里第一次提交就会把刚恢复的早期上下文按条数
+	// 丢掉。抬到 len+余量（留一段追加空间）—— 只在这条新路径上做，/resume 的行为不动。
+	// 此刻这份记忆还是本函数的局部对象（没有任何人持有它），所以改 MaxSize 不需要锁，
+	// 与 memory.go 里 ConversationMemory.MaxSize 的说明一致。
+	if mem.Size() > mem.MaxSize {
+		mem.MaxSize = mem.Size() + forkMemoryAppendHeadroom
+	}
+	return mem, info, nil
 }
+
+// forkMemoryAppendHeadroom 是 fork 记忆抬高 MaxSize 时给后续追加留的余量（条）。
+const forkMemoryAppendHeadroom = 300
 
 // finish 是两条读路径共用的收尾：finalize → 装 ConversationMemory → 回填 info.Messages。
 // 切点读也走它，免得整读侧以后往 finalize 里加的东西（配对修复、SubAgent 标记）只有一半路径有。

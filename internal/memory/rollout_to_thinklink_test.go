@@ -10,6 +10,7 @@ package memory
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -98,6 +99,119 @@ func TestReadRolloutMemoryToThinklinkCutsAfterNthEntry(t *testing.T) {
 			t.Errorf("ordinal %d: cut entry = %+v, full-read entry = %+v — 序号对不上",
 				c.ordinal, cut, full.ThinklinkEntries[c.ordinal])
 		}
+	}
+}
+
+// 真实落盘序的 fixture：Director 先写 thinklink_entry(user_input)、**再**写 human 的
+// response_item（internal/agents/director/planner_run.go 的 AddUserInput → seedHumanInput）。
+// 上面那份 fixture 是反的（human 在前），测不出"切点行把用户输入自己切掉"这条路径。
+//
+//	tl#0(user_input "first ask") → msg(user "first ask") → msg(assistant "answer one")
+//	→ tl#1(thought_plan) → msg(user "second ask") → msg(assistant "answer two")
+func thinklinkForkFixtureRealOrder(t *testing.T) string {
+	t.Helper()
+	lines := []string{
+		rrLine(rrTs1, "session_meta", rrMeta("sess-real", "/repo", "main")),
+		rrLine(rrTs1, "turn_context", rrTurnCtx("model-x", "/repo")),
+		thinklinkEventLine(t, rrTs2, "user_input", "first ask", 0),
+		rrLine(rrTs2, "response_item", rrUserItem("u1", "first ask")),
+		rrLine(rrTs3, "response_item", rrAssistantItem("a1", "answer one")),
+		thinklinkEventLine(t, rrTs3, "thought_plan", "## Thought & Plan\n* [ ] step one", 1),
+		rrLine(rrTs4, "response_item", rrUserItem("u2", "second ask")),
+		rrLine(rrTs4, "response_item", rrAssistantItem("a2", "answer two")),
+	}
+	return writeRolloutFixture(t, "rollout-to-thinklink-real.jsonl", lines)
+}
+
+// 切点命中但前缀里一条消息都没有（node #0 且那条 user_input 的 thinklink_entry 就是最早的行）：
+// 这是**合法结果**，返回 Size()==0 的记忆 + nil error —— 调用方拿切点节点的 Content 补回会话。
+// 以前这里穿透成 errNoRolloutMessages，症状是"任何会话 fork 第一个节点必然失败"。
+func TestReadRolloutMemoryToThinklinkEmptyPrefixIsLegal(t *testing.T) {
+	path := thinklinkForkFixtureRealOrder(t)
+
+	mem, info, err := ReadRolloutMemoryToThinklink(path, 0, DefaultRolloutReadOptions())
+	if err != nil {
+		t.Fatalf("err = %v, want nil（切点命中 + 空前缀不是错误）", err)
+	}
+	if mem == nil {
+		t.Fatal("mem = nil, want an empty ConversationMemory（调用方还要往里补 user_input）")
+	}
+	if mem.Size() != 0 {
+		t.Errorf("Size() = %d, want 0", mem.Size())
+	}
+	if info.Messages != 0 {
+		t.Errorf("info.Messages = %d, want 0", info.Messages)
+	}
+	if len(info.ThinklinkEntries) != 1 || info.ThinklinkEntries[0].Kind != "user_input" ||
+		info.ThinklinkEntries[0].Content != "first ask" {
+		t.Errorf("ThinklinkEntries = %+v, want the single user_input cut node", info.ThinklinkEntries)
+	}
+	if info.SessionID != "sess-real" {
+		t.Errorf("SessionID = %q, want sess-real（空记忆不等于空 info）", info.SessionID)
+	}
+
+	// 越界（切点压根没命中）仍是哨兵：不许被"空记忆"这条规则吞掉。
+	if _, _, err := ReadRolloutMemoryToThinklink(path, 9, DefaultRolloutReadOptions()); !errors.Is(err, ErrThinklinkOrdinalOutOfRange) {
+		t.Errorf("ordinal 9: err = %v, want ErrThinklinkOrdinalOutOfRange", err)
+	}
+
+	// 同一份真实写序的文件，切到 thought_plan（ordinal 1）：前缀照常出消息，空记忆规则不介入。
+	mem1, info1, err := ReadRolloutMemoryToThinklink(path, 1, DefaultRolloutReadOptions())
+	if err != nil {
+		t.Fatalf("ordinal 1: %v", err)
+	}
+	if mem1.Size() != 2 {
+		t.Errorf("ordinal 1: Size() = %d, want 2 (human + assistant)", mem1.Size())
+	}
+	if info1.Messages != 2 {
+		t.Errorf("ordinal 1: info.Messages = %d, want 2", info1.Messages)
+	}
+}
+
+// 前缀消息数超过默认 MaxSize(300) 时必须抬高它：Replace 装载不裁剪，但 fork 之后用户第一次
+// 追加就会按 MaxSize 裁 —— 刚恢复的早期上下文会整段丢。
+func TestReadRolloutMemoryToThinklinkRaisesMaxSizeForAppend(t *testing.T) {
+	const pairs = 160 // 320 条消息
+	lines := []string{
+		rrLine(rrTs1, "session_meta", rrMeta("sess-long", "/repo", "main")),
+		rrLine(rrTs1, "turn_context", rrTurnCtx("model-x", "/repo")),
+	}
+	for i := 0; i < pairs; i++ {
+		lines = append(lines,
+			rrLine(rrTs2, "response_item", rrUserItem(fmt.Sprintf("u%d", i), fmt.Sprintf("ask %d", i))),
+			rrLine(rrTs2, "response_item", rrAssistantItem(fmt.Sprintf("a%d", i), fmt.Sprintf("answer %d", i))),
+		)
+	}
+	lines = append(lines, thinklinkEventLine(t, rrTs5, "thought_plan", "## Thought & Plan\n* [x] done", 1))
+	path := writeRolloutFixture(t, "rollout-to-thinklink-long.jsonl", lines)
+
+	mem, _, err := ReadRolloutMemoryToThinklink(path, 0, DefaultRolloutReadOptions())
+	if err != nil {
+		t.Fatalf("ReadRolloutMemoryToThinklink: %v", err)
+	}
+	if mem.Size() != 2*pairs {
+		t.Fatalf("Size() = %d, want %d", mem.Size(), 2*pairs)
+	}
+	if want := mem.Size() + forkMemoryAppendHeadroom; mem.MaxSize != want {
+		t.Fatalf("MaxSize = %d, want %d (Size() + forkMemoryAppendHeadroom)", mem.MaxSize, want)
+	}
+	first := mem.Snapshot()[0].Content
+	mem.AddHumanMessage("next ask")
+	after := mem.Snapshot()
+	if len(after) != 2*pairs+1 {
+		t.Fatalf("messages after append = %d, want %d（追加触发了裁剪）", len(after), 2*pairs+1)
+	}
+	if after[0].Content != first {
+		t.Errorf("oldest message = %q, want %q（早期上下文被裁掉了）", after[0].Content, first)
+	}
+
+	// 整读路径（/resume 用它）不动：MaxSize 仍是默认的 300。
+	full, _, err := ReadRolloutMemory(path, DefaultRolloutReadOptions())
+	if err != nil {
+		t.Fatalf("ReadRolloutMemory: %v", err)
+	}
+	if full.MaxSize != 300 {
+		t.Errorf("整读 MaxSize = %d, want 300（只修 fork 这条新路径）", full.MaxSize)
 	}
 }
 

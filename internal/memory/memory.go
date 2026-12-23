@@ -69,7 +69,10 @@ type ConversationMemory struct {
 	mu       sync.RWMutex
 	messages []ChatMessage
 
-	// MaxSize 是条数上限。构造后没人改（http 只读它做回显），所以不在锁的范围内；
+	// MaxSize 是条数上限。构造后基本不动（http 只读它做回显），所以不在锁的范围内；
+	// 唯一的例外是 ReadRolloutMemoryToThinklink：它在把记忆**交出去之前**按需抬高这个数
+	// （fork 出来的会话还要继续追加，见 rollout_reader.go 的 forkMemoryAppendHeadroom）——
+	// 那一刻还没有第二个持有者，写发生在返回之前，所以依然不需要锁。
 	// 要动它必须连同这里的说明一起改。
 	MaxSize int
 }

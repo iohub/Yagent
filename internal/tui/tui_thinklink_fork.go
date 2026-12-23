@@ -10,6 +10,12 @@ package tui
 //  1. 不 adoptRestoredBoard —— fork 是新会话，便签板用 tab 自己的新 uuid，与原会话互不干扰；
 //  2. 不挂断点弹框、不置 resumedFromRollout —— 这是新任务，不是"续跑被打断的会话"；
 //  3. taskID 必须另起（后缀 + 短 uuid）—— 沿用原 taskID 会让 taskManager 里两个任务同 ID。
+//
+// 还有一处 fork 独有的修补：切点节点若是 user_input，要把该节点的 Content 补回会话。
+// 真实 rollout 里 Director 先写 thinklink_entry(user_input)、再写 human 的 response_item
+// （director/planner_run.go 的 AddUserInput → seedHumanInput），按行切到那条 thinklink_entry
+// 恰好把这条用户输入自己切掉 —— node #0 的前缀是 0 条消息，不补的话"选第一个节点"永远失败。
+// memory 侧配合：切点命中而前缀为空是合法结果（空记忆 + nil error），见 ReadRolloutMemoryToThinklink。
 
 import (
 	"fmt"
@@ -95,7 +101,24 @@ func (m *model) handleForkRolloutMsg(msg forkRolloutMsg) {
 		m.setInfoMsg("Fork cancelled: the active session no longer points at that rollout")
 		return
 	}
-	if msg.mem == nil || msg.mem.Size() == 0 {
+	if msg.mem == nil {
+		m.setInfoMsg("Fork failed: nothing before this thinklink node")
+		return
+	}
+
+	// 0) 切点节点若是一条 user_input，把它自己补回会话。
+	//    真实 rollout 的落盘序是 thinklink_entry(user_input) → human 的 response_item
+	//    （director/planner_run.go：AddUserInput 在 seedHumanInput 之前），所以按行切到那条
+	//    thinklink_entry 恰好会把这条用户输入切掉 —— node #0 的前缀更是 0 条消息。
+	//    切点节点里存的就是用户原话，补回去才是"截至该节点可用的上下文"。
+	//    去重：human 消息排在 thinklink_entry 之前的形状（测试夹具、存量 rollout）里最后一条
+	//    本来就是同内容的 human，那时绝不能再加第二条 —— 同一句话在会话里出现两次。
+	if cut, ok := cutThinklinkNode(m.thinklinkEntries, msg.ordinal); ok &&
+		cut.Kind == "user_input" && !endsWithHumanMessage(msg.mem, cut.Content) {
+		msg.mem.AddHumanMessage(cut.Content)
+	}
+	// 补完之后还是空的才算"切点之前什么都没有"（典型是切在 thought_plan 上而前缀为空）。
+	if msg.mem.Size() == 0 {
 		m.setInfoMsg("Fork failed: nothing before this thinklink node")
 		return
 	}
@@ -143,7 +166,27 @@ func (m *model) handleForkRolloutMsg(msg forkRolloutMsg) {
 	m.resumedFromRollout = false
 	m.resumedDelegationPath = ""
 
-	m.setInfoMsg(fmt.Sprintf("Forked at thinklink node #%d (%d messages)", msg.ordinal+1, msg.info.Messages))
+	// 消息数用补完之后那份 memory 的 Size()，不是 msg.info.Messages —— 后者是"前缀读解析出
+	// 几条"，不含上面补回的 user_input，报出来的数会和用户在新会话里看到的条数对不上。
+	m.setInfoMsg(fmt.Sprintf("Forked at thinklink node #%d (%d messages)", msg.ordinal+1, msg.mem.Size()))
+}
+
+// cutThinklinkNode 取切点节点：RolloutOrdinal 恰好等于 ordinal 的那条 entry
+// （= 前缀快照的最后一条）。按序号找而不是按切片下标 —— 可见列表被 Agent 过滤过，
+// 下标与整份日志的序号不是一回事。
+func cutThinklinkNode(entries []ThinklinkEntry, ordinal int) (ThinklinkEntry, bool) {
+	for _, e := range entries {
+		if e.RolloutOrdinal >= 0 && e.RolloutOrdinal == ordinal {
+			return e, true
+		}
+	}
+	return ThinklinkEntry{}, false
+}
+
+// endsWithHumanMessage 是补 user_input 的去重判据：记忆的最后一条已经是同内容的 human。
+func endsWithHumanMessage(mem *memory.ConversationMemory, content string) bool {
+	last, ok := mem.LastMessage()
+	return ok && last.Type == memory.MessageTypeHuman && last.Content == content
 }
 
 // activeTabID 是当前活动 tab 的 id；模型里还没有 tab（测试夹具、极端早退）时返回 0。
