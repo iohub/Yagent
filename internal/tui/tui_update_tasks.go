@@ -1039,12 +1039,12 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// status_update 的 phase=tool_args 是「模型正在生成长工具参数」的进度上报（见
-	// llm.StartToolArgsStatusUpdate）：它只更新已存在的那条 running LLMCall 条目，
-	// 不落日志行 —— 每 2 秒一条的噪音会把正文冲走；认不出的 phase 直接忽略，
-	// 不能落到下面的兜底分支 append 一条空日志。
-	if msg.event.Type == llm.ToolArgsProgressEventType {
-		m.applyToolArgsProgress(msg.event)
+	// status_update 是「长耗时操作期间的进度」上报（payload 的 phase 区分是哪一种：
+	// tool_args = 模型正在生成长工具参数，delegate_queue = 委派在等并发槽）。它只更新
+	// 已存在的那条 running 条目，不落日志行 —— 每 2 秒一条的噪音会把正文冲走；认不出的
+	// phase 直接忽略，不能落到下面的兜底分支 append 一条空日志。
+	if msg.event.Type == llm.StatusUpdateEventType {
+		m.applyStatusProgress(msg.event)
 		return m, listenForEvents(m.eventCh)
 	}
 
@@ -1180,24 +1180,35 @@ func formatMCPStatusEvent(content interface{}) string {
 	return mcp.FormatServerLine(h)
 }
 
-// applyToolArgsProgress 把 status_update(phase=tool_args) 落到该 Agent 当前 running 的
-// LLMCall 条目上。找不到匹配条目（事件先于 llm_call_start 到、或那一行被总线丢了）就
-// 静默忽略：新建一条只有进度、没有调用的条目只会误导读者。
-func (m *model) applyToolArgsProgress(ev *messaging.MessageEvent) {
+// applyStatusProgress 把一条 status_update 按 payload 的 phase 落到对应的 running 条目上：
+//   - phase=tool_args：该 Agent 当前 running 的 LLMCall 条目，写累计字节数（ProgressBytes）；
+//   - phase=delegate_queue：排队中的那条 delegate_* 工具行，标记 ProgressPhase（渲染期算耗时）。
+//
+// 认不出的 phase 与找不到匹配条目的情况都静默忽略：新建一条只有进度、没有调用的条目
+// 只会误导读者（事件先于 tool_call_start 到、或那一行被总线丢了）。
+func (m *model) applyStatusProgress(ev *messaging.MessageEvent) {
 	content, ok := ev.Content.(map[string]interface{})
 	if !ok {
 		return
 	}
-	if stringFromEventMap(content, "phase") != llm.ToolArgsProgressPhase {
-		return
+	switch stringFromEventMap(content, "phase") {
+	case llm.ToolArgsProgressPhase:
+		m.applyToolArgsProgress(content, ev.From)
+	case llm.DelegateQueueProgressPhase:
+		m.applyDelegateQueueProgress(content)
 	}
+}
+
+// applyToolArgsProgress 把 status_update(phase=tool_args) 落到该 Agent 当前 running 的
+// LLMCall 条目上。
+func (m *model) applyToolArgsProgress(content map[string]interface{}, from string) {
 	bytes := intFromEventMap(content, "bytes")
 	if bytes <= 0 {
 		return
 	}
 	agent := stringFromEventMap(content, "agent")
 	if agent == "" {
-		agent = ev.From
+		agent = from
 	}
 	for i := len(m.timelineEntries) - 1; i >= 0; i-- {
 		te := m.timelineEntries[i]
@@ -1205,6 +1216,31 @@ func (m *model) applyToolArgsProgress(ev *messaging.MessageEvent) {
 		// 进度写到别人那一行；同一 Agent 同时跑两条时取最近的那条。
 		if te.Kind == TimelineKindLLMCall && te.Status == ToolStatusRunning && te.Agent == agent {
 			te.ProgressBytes = bytes
+			m.timelineCacheKey = ""
+			return
+		}
+	}
+}
+
+// applyDelegateQueueProgress 把 status_update(phase=delegate_queue) 落到排队中的那条
+// delegate_* 工具行上。匹配坐标是工具名（payload 的 tool；缺失时按 agent 拼回
+// delegate_<agent>）而不是 Agent 字段 —— 委派行的 Agent 是 director，并行排队时
+// 两条 delegate_* 的 Agent 完全相同。取最近的一条 running 行（同一个工具的并发排队
+// 在时间线上本来就分辨不出谁是谁）。
+func (m *model) applyDelegateQueueProgress(content map[string]interface{}) {
+	tool := stringFromEventMap(content, "tool")
+	if tool == "" {
+		if agent := stringFromEventMap(content, "agent"); agent != "" {
+			tool = "delegate_" + agent
+		}
+	}
+	if tool == "" {
+		return
+	}
+	for i := len(m.timelineEntries) - 1; i >= 0; i-- {
+		te := m.timelineEntries[i]
+		if te.Kind == TimelineKindTool && te.Status == ToolStatusRunning && te.Name == tool {
+			te.ProgressPhase = llm.DelegateQueueProgressPhase
 			m.timelineCacheKey = ""
 			return
 		}

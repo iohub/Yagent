@@ -29,6 +29,9 @@ type TelemetryRecord struct {
 	Err string `json:"err"`
 	// FixtureRun 标记这次是 5a/5b 的夹具运行；评分只统计 fixture_run=false 的记录。
 	FixtureRun bool `json:"fixture_run"`
+	// MaxLLMCallMS 是这次委派内单次 LLM 调用的最大耗时（毫秒）。omitempty：老账本
+	// （这一列还不存在的行）读出来是 0，弱类型读侧（plasma/evolve.py）不受影响。
+	MaxLLMCallMS int64 `json:"max_llm_call_ms,omitempty"`
 }
 
 // AppendTelemetry 追加一行。失败返回 error，但**调用方不得因此阻断委派**

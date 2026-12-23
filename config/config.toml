@@ -191,6 +191,10 @@ meta_retry_count = 5          # retries when Meta emits invalid JSON
 # delegate_idle_timeout = "15m"
 # Hard cap per delegation: 0/omitted = disabled; warns if smaller than the idle threshold.
 # delegate_total_timeout = "30m"
+# How long a delegate_* call may wait for a free concurrency slot before that one call fails
+# back to the model (omitted/≤0 → 10m). Only the queued call fails — delegations already
+# running keep going and their results stay usable.
+# delegate_queue_timeout = "10m"
 max_parallel_readonly_tools = 4  # read-only tool fan-out: ≤0 → 4, >8 → 8, 1 = strictly serial
 max_parallel_delegations = 2     # concurrent sub-agents per Director turn: ≤0 → 2, >8 → 8, 1 = one at a
                                  # time. Nested delegations (Repo → delegate_devops) get their own pool,

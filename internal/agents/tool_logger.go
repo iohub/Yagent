@@ -24,6 +24,16 @@ var toolLogFile *os.File
 // 锁只需覆盖全局变量检查/替换与文件写入路径。
 var toolLoggerMu sync.Mutex
 
+// closeToolLogFileLocked 关掉当前 tool log 句柄并清空引用。
+// 调用方必须持有 toolLoggerMu。关闭失败（已关过）不改变状态：引用一样要清掉，
+// 否则下一次写会打到已关闭的句柄上。
+func closeToolLogFileLocked() {
+	if toolLogFile != nil {
+		_ = toolLogFile.Close()
+		toolLogFile = nil
+	}
+}
+
 // ensureToolLogFile checks if the current toolLogFile matches the task-aware path.
 // If not (e.g., taskID changed), closes the old file and opens a new one.
 // 调用方必须持有 toolLoggerMu。
@@ -39,10 +49,7 @@ func ensureToolLogFile() {
 	newPath := filepath.Join(logDir, fmt.Sprintf("tool-%s.log", dateStr))
 
 	if currentPath != newPath {
-		if toolLogFile != nil {
-			toolLogFile.Close()
-			toolLogFile = nil
-		}
+		closeToolLogFileLocked()
 		if err := os.MkdirAll(logDir, 0755); err != nil {
 			slog.Warn("Failed to create tool log directory", "dir", logDir, "error", err)
 			return
@@ -68,6 +75,10 @@ func ensureToolLogFile() {
 func InitToolLogger() error {
 	toolLoggerMu.Lock()
 	defer toolLoggerMu.Unlock()
+
+	// 旧句柄先关再开：logToolCall 每次工具调用都会调本函数，不关就是每个工具调用
+	// 泄漏一个 fd（症状是长任务跑到后面 open 失败，日志与工具回执一起哑掉）。
+	closeToolLogFileLocked()
 
 	logDir := logging.GetTaskLogDir(logging.GetCurrentTaskID())
 

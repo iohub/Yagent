@@ -35,8 +35,10 @@ func (p *ToolArgsProgress) Bytes() int64 {
 }
 
 // ToolArgsProgressEventType 是工具参数进度上报用的事件名 —— 复用既有的 status_update，
-// 不新造协议类型（它此前全仓无发布者）。发布侧与 TUI 的消费分支共用这一个常量。
-const ToolArgsProgressEventType = "status_update"
+// 不新造协议类型（它此前全仓无发布者）。发布侧与 TUI 的消费分支共用这一个常量；
+// 事件名本身与其它 status_update 共用一个词（StatusUpdateEventType，见
+// delegate_queue_progress.go），按 payload 里的 phase 区分。
+const ToolArgsProgressEventType = StatusUpdateEventType
 
 // ToolArgsProgressPhase 是 status_update payload 里区分"工具参数进度"与其它 status_update
 // 的判据：只有 phase 等于它的那条才落进度，其余一律忽略。

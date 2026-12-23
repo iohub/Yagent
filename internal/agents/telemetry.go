@@ -40,6 +40,9 @@ type DelegationMetrics struct {
 	// ErrText 是失败原因的人话版本（成功时空串）。只记 Err 布尔值会让"超时"与
 	// "provider 报错"在统计上无法区分，而两者的修法完全不同。
 	ErrText string
+	// MaxLLMCallMS 是这次委派内单次 LLM 调用的最大耗时（毫秒）：把"慢在哪"带进账本 ——
+	// steps/tokens 只能说明花了多少，说明不了是不是卡在某个慢调用上。
+	MaxLLMCallMS int64
 }
 
 // SetDelegationMetricsHook 安装遥测钩子；nil 表示关闭。装配层（app）在 P9b 接线到
@@ -75,6 +78,7 @@ func PlasmaTelemetrySink(root string) func(DelegationMetrics) {
 			NoteRef:      m.NoteRef,
 			Err:          m.ErrText,
 			FixtureRun:   m.FixtureRun,
+			MaxLLMCallMS: m.MaxLLMCallMS,
 		}
 		if err := plasma.AppendTelemetry(root, rec); err != nil {
 			slog.Warn("plasma: 遥测写入失败（委派继续，账本缺一行）",
@@ -108,6 +112,7 @@ func (a *DirectorAgent) emitDelegationMetrics(toolName, callID, noteRef, agent s
 		Err:          err != nil,
 		Degraded:     r.Handoff != nil && r.Handoff.Degraded != "",
 		NoteRef:      noteRef,
+		MaxLLMCallMS: r.MaxLLMCallMS,
 	}
 	if err != nil {
 		m.ErrText = err.Error()

@@ -39,6 +39,9 @@ type AgentResult struct {
 	Steps    int
 	Usage    llm.TokenUsage
 	StopKind string
+	// MaxLLMCallMS 是本次 Run 内单次 LLM 调用的最大耗时（毫秒），由 FinalizeResult
+	// 从 ExecutorResult 盖章（与 Steps/Usage/StopKind 同一处，漏一处就是某条路恒 0）。
+	MaxLLMCallMS int64
 }
 
 // Agent defines the interface for all agents in the system.

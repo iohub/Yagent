@@ -95,6 +95,12 @@ type AgentConfig struct {
 
 	DelegateTotalTimeout time.Duration `toml:"delegate_total_timeout" json:"delegate_total_timeout" yaml:"delegate_total_timeout"`
 
+	// DelegateQueueTimeout 是一次 delegate_* 调用在并发槽上的排队上限（默认 10m，折叠在
+	// agents.NormalizeDelegateQueueTimeout 里）。0/未配 = 取默认；负数在 validate() 里钳成 0。
+	// 它只管"排队等槽"：超时只让这一次调用失败回模型，已经在跑的委派继续跑完。
+	// 与 delegate_total_timeout 不同，0 在这里不是"不限"—— 无限排队正是它要修的病。
+	DelegateQueueTimeout time.Duration `toml:"delegate_queue_timeout" json:"delegate_queue_timeout" yaml:"delegate_queue_timeout"`
+
 	MaxParallelReadOnlyTools int `toml:"max_parallel_readonly_tools" json:"max_parallel_readonly_tools" yaml:"max_parallel_readonly_tools"`
 
 	// 与 max_parallel_readonly_tools 同一套约定：1 = 严格串行，≤0 = 没配（取默认 2），>8 钳到 8。
@@ -667,6 +673,13 @@ func (c *Config) validate() error {
 	}
 	if c.Agent.DelegateTotalTimeout < 0 {
 		c.Agent.DelegateTotalTimeout = 0
+	}
+	// delegate_queue_timeout 的 0 有语义（取默认 10m，见 agents.NormalizeDelegateQueueTimeout），
+	// 负数没有：按"没配"处理并留一条 warn，别让它变成一个当场到期的排队上限。
+	if c.Agent.DelegateQueueTimeout < 0 {
+		slog.Warn("delegate_queue_timeout 为负，按未配置处理（取默认 10m）",
+			"delegate_queue_timeout", c.Agent.DelegateQueueTimeout)
+		c.Agent.DelegateQueueTimeout = 0
 	}
 	// agent_exit 载荷上限：负数按"没配"处理（0 由 agents.NormalizeMaxExitPayloadBytes 折成默认 32 KiB）。
 	// 不做向上钳制：32 KiB 是默认值而不是安全上限，调大是显式选择。

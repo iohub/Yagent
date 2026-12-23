@@ -114,7 +114,11 @@ func (p *Planner) callLLMWithRetry(step *plannerStep, i int) (resp *llm.Response
 		// 计量刷新点。sentLen 取**外层** messages 的长度：送出去的那份还末尾附了便签索引，
 		// 它不在外层列表里 —— 偏差方向是更早触发，与工具声明同源（见 compression.Prefix）。
 		step.measured = step.measured.Refresh(resp, llmErr, len(*step.messages))
-		llmDuration := time.Since(llmStartTime).Seconds()
+		llmElapsed := time.Since(llmStartTime)
+		llmDuration := llmElapsed.Seconds()
+		// 慢调用告警与子 Agent 侧同一判据（llm.SlowLLMCallThreshold），一行调用 ——
+		// 本文件守着 300 行守卫，判据与日志形状都不许抄进来。
+		llm.WarnSlowLLMCall("director", p.cfg.LLM.Model(), llmElapsed, resp, llmErr)
 
 		if p.cfg.Publisher != nil {
 			metadata := map[string]interface{}{

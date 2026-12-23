@@ -113,6 +113,10 @@ type DirectorAgent struct {
 
 	maxParallelDelegations int
 
+	// delegateQueueTimeout 是一次 delegate_* 调用在并发槽上的排队上限（归一化后恒 > 0）：
+	// 超时只让这一次排队中的调用失败回模型，已经在跑的委派不受影响。
+	delegateQueueTimeout time.Duration
+
 	EnhancedCommanderCfg config.EnhancedCommanderConfig
 	thinkLink            *thinklink.Store
 	taskID               string
@@ -255,6 +259,8 @@ func NewDirectorAgent(p DirectorAgentParams) *DirectorAgent {
 		maxExitPayloadBytes: NormalizeMaxExitPayloadBytes(p.Config.Agent.MaxExitPayloadBytes),
 
 		maxParallelDelegations: NormalizeMaxParallelDelegations(p.Config.Agent.MaxParallelDelegations),
+
+		delegateQueueTimeout: NormalizeDelegateQueueTimeout(p.Config.Agent.DelegateQueueTimeout),
 
 		EnhancedCommanderCfg: p.Config.EnhancedCommander,
 
@@ -832,9 +838,21 @@ func (r *directorToolRunner) Call(ctx context.Context, name string, argsJSON str
 	isDelegate := strings.HasPrefix(name, "delegate_")
 
 	if isDelegate {
-		release, ok := acquireDelegateSlot(ctx, r.delegateSem)
-		if !ok {
-			return "", ctx.Err()
+		// 排队上限到了只让这一次调用失败（qErr 经 planner 的 err 通道变成一条
+		// "Error: delegate queue timeout: ..." 的 tool 结果回给模型）—— 已经在跑的
+		// 委派不取消，它们继续跑完、结果仍可用。
+		// 排队期间每 delegateQueueHeartbeatInterval 发一条 status_update 心跳，时间线上
+		// 那一行才有"在等槽"的进度可显示（此前池子满时界面完全静默，看起来像卡死）。
+		target := strings.TrimPrefix(ad.Name(), "delegate_")
+		release, qErr := acquireDelegateSlot(ctx, r.delegateSem, a.delegateQueueTimeout, func(waited time.Duration) {
+			if a.Publisher == nil {
+				return
+			}
+			_ = a.Publisher.Publish(llm.StatusUpdateEventType,
+				llm.DelegateQueueStatusPayload(target, ad.Name(), waited), "director")
+		})
+		if qErr != nil {
+			return "", qErr
 		}
 		defer release()
 	}

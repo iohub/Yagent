@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"yagent/internal/llm"
 	"yagent/internal/toolspec"
 
 	"charm.land/glamour/v2"
@@ -875,17 +876,29 @@ func formatTimelineDuration(d time.Duration) string {
 	return fmt.Sprintf("%.1fm", d.Minutes())
 }
 
-// formatTimelineProgress 是 running 条目上的「模型正在生成长参数」注记：只在有字节计数
-// （ProgressBytes > 0）时出现，形如「生成参数 128KB · 12.3s」。
+// formatTimelineProgress 是 running 条目上的进度注记，两种 phase 共用同一支耗时计算：
+//   - phase=delegate_queue：委派在等并发槽，形如「等待委派槽 12.3s」；
+//   - 有字节计数（ProgressBytes > 0）：模型正在生成长参数，形如「生成参数 128KB · 12.3s」。
 //
-// 耗时取**渲染期**时间（time.Since(e.Timestamp)）而不是事件里带的 elapsed_ms：刷新由
-// renderTimelinePanel 的 hasRunning 短路 + 100ms tick 免费驱动，不必为秒数另发事件。
+// 耗时一律取**渲染期**时间（time.Since(e.Timestamp)）而不是事件里带的 waited_ms /
+// elapsed_ms：刷新由 renderTimelinePanel 的 hasRunning 短路 + 100ms tick 免费驱动，
+// 不必为秒数另发事件。
 func formatTimelineProgress(e *TimelineEntry) string {
-	if e == nil || e.ProgressBytes <= 0 {
+	if e == nil {
+		return ""
+	}
+	elapsed := formatTimelineDuration(time.Since(e.Timestamp))
+	if e.ProgressPhase == llm.DelegateQueueProgressPhase {
+		if elapsed == "" {
+			return "等待委派槽"
+		}
+		return "等待委派槽 " + elapsed
+	}
+	if e.ProgressBytes <= 0 {
 		return ""
 	}
 	text := "生成参数 " + formatByteSize(e.ProgressBytes)
-	if elapsed := formatTimelineDuration(time.Since(e.Timestamp)); elapsed != "" {
+	if elapsed != "" {
 		text += " · " + elapsed
 	}
 	return text

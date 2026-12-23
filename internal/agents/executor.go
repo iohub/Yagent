@@ -80,6 +80,11 @@ type ExecutorResult struct {
 	Steps    int
 	Usage    llm.TokenUsage
 	StopKind string
+
+	// MaxLLMCallMS 是本次 Run 内单次 LLM 调用的最大耗时（毫秒）。它回答"这次委派是不是
+	// 卡在某个慢调用上"——Steps 与 Usage 都看不出这一点（一次 8 分钟的调用与八次 1 分钟
+	// 的调用在总量上完全同形）。经 AgentResult → DelegationMetrics 进遥测账本。
+	MaxLLMCallMS int64
 }
 
 const DefaultMaxParallelReadOnlyTools = 4
@@ -393,6 +398,11 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 	stepNumber := startStep
 	// totalUsage 跨步累加；ADR-13 的遥测要"这次委派一共花了多少"。
 	var totalUsage llm.TokenUsage
+	// maxLLMCallMS 记本轮最慢的那一次 LLM 调用（毫秒）。写回用 defer 挂命名返回值：
+	// 循环里有三处 ExecutorResult 字面量 return，逐个赋值必漏一处（漏了就是"那条
+	// 收尾路径的 max_llm_call_ms 恒 0 且不报错"）。
+	var maxLLMCallMS int64
+	defer func() { result.MaxLLMCallMS = maxLLMCallMS }()
 	stopKind := newStopKindTracker(ctx)
 	defer func() {
 		r := recover()
@@ -664,7 +674,15 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 				cfg.Publisher.PublishWithMetadata("ai_stream_end", "", cfg.AgentName, metadata)
 			}
 
-			llmDuration := time.Since(llmStartTime).Seconds()
+			llmElapsed := time.Since(llmStartTime)
+			llmDuration := llmElapsed.Seconds()
+			// 本轮最慢的一次调用进 ExecutorResult（遥测账本的 max_llm_call_ms），
+			// 越过阈值的另打一条 slog.Warn —— 单次慢调用在 llm_call_end 里只是
+			// 一个浮点数字段，没有人在任务跑完之后回头看它。
+			if ms := llmElapsed.Milliseconds(); ms > maxLLMCallMS {
+				maxLLMCallMS = ms
+			}
+			llm.WarnSlowLLMCall(cfg.AgentName, cfg.LLM.Model(), llmElapsed, resp, err)
 
 			if err == nil && cfg.Publisher != nil {
 				if c, cErr := resp.FirstChoice(); cErr == nil && c.Reasoning != "" {

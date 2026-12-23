@@ -118,6 +118,7 @@ func reasonFromExitJSON(text string) string {
 func FinalizeResult(agentName, task string, exec ExecutorResult) AgentResult {
 	r := finalizeResult(agentName, task, exec)
 	r.Steps, r.Usage, r.StopKind = exec.Steps, exec.Usage, exec.StopKind
+	r.MaxLLMCallMS = exec.MaxLLMCallMS
 	return r
 }
 

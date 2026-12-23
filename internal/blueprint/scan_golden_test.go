@@ -26,6 +26,12 @@ func TestScanSelfGolden(t *testing.T) {
 		out += snap.Leaves[i].EdgesOutTotal
 		in += snap.Leaves[i].EdgesInTotal
 	}
+	// 163/163：P0-3 的「长工具参数生成进度」把 status_update(phase=tool_args) 的消费侧
+	// 接到了两处，各带来一条**新增依赖**（逐条用 `go list` 确认过来源，两处都只多
+	// internal/llm 这一条，llm 不回指它们，不成环）：
+	//   ① internal/tui（tui_update_tasks.go 按 llm.ToolArgsProgressPhase 分派 payload）；
+	//   ② internal/messaging/consumers（consumers/tui.go 同判据，实时通道那一路）。
+	// 同一次改动之后委派槽排队心跳（phase=delegate_queue）复用同一对常量，没有再新增边。
 	// 161/161：agent_exit 载荷上限（[agent] max_exit_payload_bytes）的判据在 Director 侧也立了
 	// 一份（director 不能 import 门面包，见 check_no_agents_import），于是
 	// internal/agents/director 首次直接 import internal/toolspec —— ExitToolName 是唯一的
@@ -60,8 +66,8 @@ func TestScanSelfGolden(t *testing.T) {
 	// 148/148：新增 internal/plasma（P0）带来 plasma→toolspec、plasma→util、agents→util
 	//（`toSnakeCase` 单源化成 `util.SnakeCase`）。更新前用 go list -f '{{.Imports}}' 逐条确认过。
 	// 更早 145/145：求助与授权从弹窗改成 footer 面板，components/user_help_dialog.go 随之删除。
-	if out != 161 || in != 161 {
-		t.Fatalf("模块级边数 out=%d in=%d, golden 是 161/161 —— 形状变了，先确认变化来源", out, in)
+	if out != 163 || in != 163 {
+		t.Fatalf("模块级边数 out=%d in=%d, golden 是 163/163 —— 形状变了，先确认变化来源", out, in)
 	}
 	for i := 1; i < len(snap.Leaves); i++ {
 		if snap.Leaves[i-1].Dir >= snap.Leaves[i].Dir {

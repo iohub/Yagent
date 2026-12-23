@@ -2,6 +2,8 @@ package agents
 
 import (
 	"context"
+	"fmt"
+	"time"
 
 	"yagent/internal/config"
 )
@@ -56,14 +58,91 @@ func newDelegatePool(n int) chan struct{} {
 // ctx 已结束时**不排队、也不做释放接收** —— 与 toolbatch.Run 里那段注释同一个理由：
 // 从未取得的一格若去 `<-pool`，会与其他释放方的接收互相吃掉，把整批卡在
 // WaitGroup 上。取不到格子时由调用方产出一条错误 tool 结果，配对不变量照守。
-func acquireDelegateSlot(ctx context.Context, pool chan struct{}) (func(), bool) {
+//
+// 排队上限（delegate_queue_timeout）到了就返回 *delegateQueueTimeoutError：它只让
+// **这一次排队中的调用**失败回模型，绝不取消已经在跑的委派 —— 后者继续跑完、结果仍可用。
+// 无限排队是它要修的病：池子满时模型与界面都只看到"卡住"，没有一行字说明在等什么。
+//
+// onWait 在等待期间每 delegateQueueHeartbeatInterval 被调一次（已等待时长），供调用方
+// 发布 status_update(phase=delegate_queue) 心跳；nil = 不发。整段等待只用 ticker 的
+// channel，不起 goroutine —— 少一条要在每条退出路径上收尾的生命周期。
+func acquireDelegateSlot(ctx context.Context, pool chan struct{}, waitLimit time.Duration, onWait func(waited time.Duration)) (func(), error) {
 	if pool == nil {
-		return func() {}, true
+		return func() {}, nil
 	}
+	// 已取消的 ctx 不许再去占格子：占到了也得立刻还，中间那一步还可能真的把工具跑起来。
+	// 旧实现靠 select 的两支随机选（同一条 ctx 取消 + 有空格子时行为不确定）。
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// 快路径：有空格子就不建任何计时器（绝大多数委派走这里）。
 	select {
 	case pool <- struct{}{}:
-		return func() { <-pool }, true
-	case <-ctx.Done():
-		return nil, false
+		return func() { <-pool }, nil
+	default:
+	}
+
+	limit := NormalizeDelegateQueueTimeout(waitLimit)
+	start := time.Now()
+	deadline := time.NewTimer(limit)
+	defer deadline.Stop()
+
+	var tick <-chan time.Time
+	if onWait != nil && delegateQueueHeartbeatInterval > 0 {
+		ticker := time.NewTicker(delegateQueueHeartbeatInterval)
+		defer ticker.Stop()
+		tick = ticker.C
+	}
+
+	for {
+		select {
+		case pool <- struct{}{}:
+			return func() { <-pool }, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-deadline.C:
+			return nil, &delegateQueueTimeoutError{
+				waited:   time.Since(start),
+				parallel: cap(pool),
+			}
+		case <-tick:
+			onWait(time.Since(start))
+		}
 	}
 }
+
+// DefaultDelegateQueueTimeout 是 delegate_queue_timeout 没配时的排队上限。
+// 10 分钟与 [llm] timeout 的默认值同量级：一次正常委派本来就可能跑这么久，
+// 排队等它的时间不该比它自己更短，否则并发一满就必然失败。
+const DefaultDelegateQueueTimeout = 10 * time.Minute
+
+// delegateQueueHeartbeatInterval 是排队心跳（status_update phase=delegate_queue）的间隔。
+// 写成 var 只为让测试把它调小（否则一条用例要等 30 秒）；≤0 = 关闭心跳。
+var delegateQueueHeartbeatInterval = 30 * time.Second
+
+// NormalizeDelegateQueueTimeout 是排队上限的唯一归一化点：≤0（没配 / 配置侧钳过的负数）
+// 折叠成 DefaultDelegateQueueTimeout。与 NormalizeMaxExitPayloadBytes 同一套约定 ——
+// 判据写在函数内部而不是调用点，调用点有一堆，漏一处就是"那一处的队列无限等"。
+// 注意与 delegate_total_timeout 的 0 语义不同：那边 0 = 不限，这边 0 = 取默认。
+func NormalizeDelegateQueueTimeout(d time.Duration) time.Duration {
+	if d <= 0 {
+		return DefaultDelegateQueueTimeout
+	}
+	return d
+}
+
+// delegateQueueTimeoutError 是"排队等槽超时"的可读错误：它经 toolErr 通道变成一条
+// `Error: ...` 的 tool 结果回给模型，所以文案必须自带下一步动作（重试 / 降并行度）。
+type delegateQueueTimeoutError struct {
+	waited   time.Duration
+	parallel int
+}
+
+func (e *delegateQueueTimeoutError) Error() string {
+	return fmt.Sprintf(
+		"delegate queue timeout: waited %s for a free delegation slot (max_parallel_delegations=%d); retry later or lower parallelism.",
+		e.waited.Round(time.Millisecond), e.parallel)
+}
+
+// Waited 是这次排队的实际等待时长（诊断用；文案里的数字与它同源）。
+func (e *delegateQueueTimeoutError) Waited() time.Duration { return e.waited }
