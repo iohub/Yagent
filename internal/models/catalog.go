@@ -1,9 +1,10 @@
-// Package models 提供内嵌的模型元数据目录（dist/data/models.json）。
+// Package models 提供模型元数据目录（上下文窗口上限与基准成绩）。
 //
-// 目录由 main 包在启动时通过 Load 注入（embed.FS 只能声明在仓库根包），
-// 之后任意包可用 ContextWindow 按模型名查询上下文窗口上限，
-// 用于推导上下文压缩阈值与 TUI 上下文用量进度条。
-// 未注入或模型未收录时查询返回 0，调用方据此回退到各自的默认值。
+// 目录有两个来源：默认是内嵌的 dist/data/models.json（由 main 包通过 Load 注入，
+// embed.FS 只能声明在仓库根包）；本地存在 ~/.yagent/models.json（按周自动更新
+// 下载得到，见 autoupdate.go）时优先用 LoadFile 加载它。之后任意包可用
+// ContextWindow 按模型名查询上下文窗口上限，用于推导上下文压缩阈值与 TUI
+// 上下文用量进度条。未注入或模型未收录时查询返回 0，调用方据此回退到各自的默认值。
 package models
 
 import (
@@ -12,6 +13,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"math"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -60,16 +62,71 @@ var (
 	fuzzyLogged sync.Map
 )
 
-// Load 从 fsys 读取 CatalogPath 并重建索引，可重复调用（后一次覆盖前一次）。
+// Load 从 fsys 读取内嵌目录 CatalogPath 并重建索引，可重复调用（后一次覆盖前一次）。
 func Load(fsys fs.FS) error {
 	data, err := fs.ReadFile(fsys, CatalogPath)
 	if err != nil {
 		return fmt.Errorf("read embedded %s: %w", CatalogPath, err)
 	}
+	if err := loadBytes(data); err != nil {
+		return fmt.Errorf("parse embedded %s: %w", CatalogPath, err)
+	}
+	return nil
+}
 
+// LoadFile 从本地文件（通常是 ~/.yagent/models.json）读取目录并重建索引，
+// 可重复调用（后一次覆盖前一次）。读失败用 %w 包装，errors.Is(err, fs.ErrNotExist)
+// 可判断"本地没有副本"，调用方据此回退内嵌目录。
+func LoadFile(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read model catalog %s: %w", path, err)
+	}
+	if err := loadBytes(data); err != nil {
+		return fmt.Errorf("parse model catalog %s: %w", path, err)
+	}
+	return nil
+}
+
+// ValidateBytes 只解析校验目录内容、不修改全局索引：能解码成对象且至少有一个
+// 有效条目才算有效（空对象 {} 与 JSON null 视为无效）。自动更新在写盘前用它
+// 把关，避免把一份坏目录覆盖到已有文件上。
+func ValidateBytes(data []byte) error {
+	idx, err := parseIndex(data)
+	if err != nil {
+		return err
+	}
+	if len(idx.byID) == 0 {
+		return fmt.Errorf("empty catalog: no entries")
+	}
+	return nil
+}
+
+// loadBytes 是"字节 → 索引"的内核：解析后整体替换全局索引（Load 与 LoadFile 共用）。
+func loadBytes(data []byte) error {
+	idx, err := parseIndex(data)
+	if err != nil {
+		return err
+	}
+	mu.Lock()
+	byID, byBare, fuzzyIdx = idx.byID, idx.byBare, idx.fuzzy
+	mu.Unlock()
+	fuzzyLogged.Clear()
+	return nil
+}
+
+// index 是一次解析的产物：三张索引表，等待整体替换进包级变量。
+type index struct {
+	byID   map[string]entry
+	byBare map[string]entry
+	fuzzy  []fuzzyItem
+}
+
+// parseIndex 把目录字节解析成索引（纯函数，不碰全局状态）。
+func parseIndex(data []byte) (*index, error) {
 	var raw map[string]entry
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return fmt.Errorf("parse embedded %s: %w", CatalogPath, err)
+		return nil, err
 	}
 
 	items := make([]catalogItem, 0, len(raw))
@@ -82,23 +139,20 @@ func Load(fsys fs.FS) error {
 	// 使查询结果与 map 遍历顺序无关。
 	sort.Slice(items, func(i, j int) bool { return items[i].id < items[j].id })
 
-	ids := make(map[string]entry, len(items))
-	bares := make(map[string]entry, len(items))
-	fuzzy := make([]fuzzyItem, 0, len(items))
-	for _, it := range items {
-		ids[it.id] = it.e
-		bare := bareName(it.id)
-		if _, dup := bares[bare]; !dup {
-			bares[bare] = it.e
-		}
-		fuzzy = append(fuzzy, fuzzyItem{id: it.id, norm: normalize(bare), ctx: it.e.Limit.Context})
+	idx := &index{
+		byID:   make(map[string]entry, len(items)),
+		byBare: make(map[string]entry, len(items)),
+		fuzzy:  make([]fuzzyItem, 0, len(items)),
 	}
-
-	mu.Lock()
-	byID, byBare, fuzzyIdx = ids, bares, fuzzy
-	mu.Unlock()
-	fuzzyLogged.Clear()
-	return nil
+	for _, it := range items {
+		idx.byID[it.id] = it.e
+		bare := bareName(it.id)
+		if _, dup := idx.byBare[bare]; !dup {
+			idx.byBare[bare] = it.e
+		}
+		idx.fuzzy = append(idx.fuzzy, fuzzyItem{id: it.id, norm: normalize(bare), ctx: it.e.Limit.Context})
+	}
+	return idx, nil
 }
 
 // ContextWindow 返回模型的上下文窗口上限（token），匹配顺序：
@@ -206,7 +260,7 @@ func warnFuzzyOnce(query, matchedID string, score float64) {
 	if _, loaded := fuzzyLogged.LoadOrStore(query, struct{}{}); loaded {
 		return
 	}
-	slog.Warn("Model not in embedded catalog, fuzzy-matched to nearest entry",
+	slog.Warn("Model not in model catalog, fuzzy-matched to nearest entry",
 		"query", query,
 		"matched", matchedID,
 		"similarity", math.Round(score*1000)/1000)

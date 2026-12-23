@@ -131,6 +131,8 @@ Declaring all fifty tools in full costs the model several thousand tokens of boi
 
 Every step is checked against a budget derived from an **embedded catalog of 478 models** (`context × 0.75`; no catalog hit falls back to your configured threshold).
 
+> **Catalog refresh** — the catalog ships embedded by default; if `~/.yagent/models.json` exists it takes priority. When the local copy is missing or its mtime is older than 7 days, Yagent downloads `https://models.dev/models.json?type=all` in the background at startup, validates it, atomically writes `~/.yagent/models.json` and hot-reloads the index. A failed download keeps the current catalog untouched.
+
 1. **Tier 1 — Rule**: truncate tool results by value priority (cognitive results like `deepthinking`/`design` are protected), keeping the most recent ones intact.
 2. **Tier 2 — Emergency**: extract Thought & Plan blocks into the thinklink journal, keep the last 3 verbatim, LLM-summarize the rest, and rewrite memory as `[system, one user]`.
 3. **Tier 3 — Ultimate**: rebuild the working context from the thinking journal, keep the most recent plans, then hard-truncate to budget.

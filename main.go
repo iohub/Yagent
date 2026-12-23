@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -161,11 +163,23 @@ func init() {
 func main() {
 	defer util.RecoverPanic()
 
-	// 加载内嵌模型元数据目录：上下文压缩阈值与 TUI 上下文进度条据此推导窗口上限。
-	// 失败时（理论上不会发生，文件已内嵌）查询返回 0，各处回退到既有默认值。
-	if err := models.Load(distDataFS); err != nil {
-		slog.Warn("Failed to load embedded model catalog", "error", err)
+	// 加载模型元数据目录：上下文压缩阈值与 TUI 上下文进度条据此推导窗口上限。
+	// 优先用 ~/.yagent/models.json（按周自动更新下载的本地副本），不存在或解析
+	// 失败时回退内嵌的 dist/data/models.json（理论上不会失败，文件已内嵌）。
+	catalogPath := filepath.Join(config.HomeDir(), "models.json")
+	localErr := models.LoadFile(catalogPath)
+	if localErr != nil {
+		if !errors.Is(localErr, fs.ErrNotExist) {
+			slog.Warn("Failed to load local model catalog, falling back to embedded",
+				"path", catalogPath, "error", localErr)
+		}
+		if err := models.Load(distDataFS); err != nil {
+			slog.Warn("Failed to load embedded model catalog", "error", err)
+		}
 	}
+	// 本地缺失或 mtime 超过一周 → 后台下载更新并热重载索引；本地文件存在但加载
+	// 失败时强制重下（force），否则一份坏文件会被 mtime 判成"新鲜"而永远修不好。
+	models.StartAutoUpdate(catalogPath, models.DefaultAutoUpdateURL, localErr != nil)
 
 	if err := rootCmd.Execute(); err != nil {
 		// 用法错误（例如 `profile create -x` 的 flag 解析失败）契约是退出码 2：

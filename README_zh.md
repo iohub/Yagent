@@ -131,6 +131,8 @@ Repo-Agent 背后是 **codeseek**——一个 Rust 引擎（git submodule，随 
 
 每一步都会对照预算做检查，阈值来自**内嵌的 478 模型目录**（`context × 0.75`；目录未命中才回落到你配置的值）。
 
+> **目录自动更新** —— 默认使用内嵌的模型目录；若本地存在 `~/.yagent/models.json` 则优先使用它。启动时若本地文件缺失或 mtime 超过 7 天，会在后台从 `https://models.dev/models.json?type=all` 下载、校验后原子写入 `~/.yagent/models.json` 并热重载目录索引；下载失败则保留现有目录不动。
+
 1. **第一档 Rule**：按价值优先级截断工具结果（`deepthinking` / `design` 这类认知结果受保护），最近的结果保持完整。
 2. **第二档 Emergency**：把 Thought & Plan 块抽进 thinklink 日志，最近 3 条保留原文，其余交给 LLM 摘要，记忆整体重写为 `[system, one user]`。
 3. **第三档 Ultimate**：仍超预算时，用思维日志**重建**工作上下文，保留最近的规划块，最后硬截断到预算。

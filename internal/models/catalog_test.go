@@ -1,7 +1,12 @@
 package models
 
 import (
+	"errors"
+	"io/fs"
 	"math"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -77,6 +82,66 @@ func TestLoad_Errors(t *testing.T) {
 			t.Error("Load() with malformed JSON = nil error, want error")
 		}
 	})
+}
+
+func TestLoadFile(t *testing.T) {
+	t.Run("成功", func(t *testing.T) {
+		t.Cleanup(resetCatalog)
+		path := filepath.Join(t.TempDir(), "models.json")
+		if err := os.WriteFile(path, []byte(fixtureCatalog), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+		if err := LoadFile(path); err != nil {
+			t.Fatalf("LoadFile() error = %v", err)
+		}
+		if got := ContextWindow("qwen3-coder-plus"); got != 1048576 {
+			t.Errorf("ContextWindow(qwen3-coder-plus) = %d, want 1048576", got)
+		}
+	})
+	t.Run("文件缺失", func(t *testing.T) {
+		err := LoadFile(filepath.Join(t.TempDir(), "missing.json"))
+		if err == nil {
+			t.Fatal("LoadFile() with missing file = nil error, want error")
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("errors.Is(err, fs.ErrNotExist) = false, err = %v", err)
+		}
+	})
+	t.Run("JSON 非法", func(t *testing.T) {
+		t.Cleanup(resetCatalog)
+		path := filepath.Join(t.TempDir(), "broken.json")
+		if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+		err := LoadFile(path)
+		if err == nil {
+			t.Fatal("LoadFile() with malformed JSON = nil error, want error")
+		}
+		if !strings.Contains(err.Error(), path) {
+			t.Errorf("err = %v, want 包含路径 %s", err, path)
+		}
+	})
+}
+
+func TestValidateBytes(t *testing.T) {
+	// 先装一份索引，最后断言 ValidateBytes 没有动过它。
+	loadFixture(t, fixtureCatalog)
+
+	if err := ValidateBytes([]byte(`{"ok/model": {"limit": {"context": 1}}}`)); err != nil {
+		t.Errorf("ValidateBytes(有效目录) error = %v, want nil", err)
+	}
+	for _, tc := range []struct{ name, body string }{
+		{"空对象", `{}`},
+		{"JSON null", `null`},
+		{"非法 JSON", `{not json`},
+	} {
+		if err := ValidateBytes([]byte(tc.body)); err == nil {
+			t.Errorf("ValidateBytes(%s) = nil error, want error", tc.name)
+		}
+	}
+	if got := ContextWindow("acme/custom-model"); got != 32768 {
+		t.Errorf("ValidateBytes 改动了全局索引: ContextWindow(acme/custom-model) = %d, want 32768", got)
+	}
 }
 
 func TestLoad_BareNameCollisionIsDeterministic(t *testing.T) {
