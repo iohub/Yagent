@@ -16,9 +16,6 @@ import (
 	"yagent/internal/config"
 )
 
-// ─── Anthropic Messages API Types ────────────────────────────────────────────
-
-// anthropicRequest is the request body for Anthropic Messages API.
 type anthropicRequest struct {
 	Model       string             `json:"model"`
 	MaxTokens   int                `json:"max_tokens"`
@@ -58,7 +55,6 @@ type anthropicThinking struct {
 	BudgetTokens int    `json:"budget_tokens"`
 }
 
-// anthropicResponse is the response body from Anthropic Messages API.
 type anthropicResponse struct {
 	ID         string                  `json:"id"`
 	Type       string                  `json:"type"`
@@ -86,10 +82,7 @@ type anthropicErrorBody struct {
 	Error anthropicAPIError `json:"error"`
 }
 
-// ─── AnthropicEngine ─────────────────────────────────────────────────────────
-
 // AnthropicEngine implements Engine using Anthropic's Messages API.
-// It supports text generation, tool use, streaming, and extended thinking.
 type AnthropicEngine struct {
 	client          *http.Client
 	streamClient    *http.Client
@@ -108,9 +101,7 @@ type AnthropicEngine struct {
 const defaultAnthropicMaxTokens = 8192
 
 // NewAnthropicEngine creates a new AnthropicEngine from a provider configuration.
-// baseURL is the Anthropic API base URL (e.g., "https://api.anthropic.com/v1").
-//
-// 与 NewOpenAIEngine 同理：收整个 provider，配置里新增的键才不会"写了没人读"。
+// 收整个 provider（与 NewOpenAIEngine 同理）：配置里新增的键才不会"写了没人读"。
 func NewAnthropicEngine(provider *config.ProviderConfig, llmCfg config.LLMConfig) *AnthropicEngine {
 	plainTransport := &http.Transport{
 		DialContext: (&net.Dialer{
@@ -125,15 +116,13 @@ func NewAnthropicEngine(provider *config.ProviderConfig, llmCfg config.LLMConfig
 		DisableKeepAlives:     false,
 	}
 
-	// 流式 / 非流式两个 transport（与 OpenAI 引擎同理由，见 engine_openai.go）：
-	// 只有流式那份设 ResponseHeaderTimeout —— 非流式的响应头要等整轮生成完才写，
-	// 同一个字段在那边等于"整轮生成上限"。
+	// 流式 / 非流式两个 transport：只有流式那份设 ResponseHeaderTimeout ——
+	// 非流式的响应头要等整轮生成完才写，同一个字段在那边等于"整轮生成上限"。
 	streamTransport := plainTransport.Clone()
 	streamTransport.ResponseHeaderTimeout = resolveFirstByteTimeout(llmCfg)
 
 	// 刻意**不设** http.Client.Timeout：它覆盖"发请求到读完响应体"的总时长，
-	// 会把正常的长流（thinking 模型连续吐 token 几分钟）就地杀掉。分层见
-	// stream_watchdog.go 的注释。
+	// 会把正常的长流（thinking 模型连续吐 token 几分钟）就地杀掉。
 
 	maxTokens := provider.MaxTokens
 	if maxTokens <= 0 {
@@ -168,23 +157,17 @@ func (e *AnthropicEngine) CloseIdleConnections() {
 	}
 }
 
-// ─── Engine Interface ────────────────────────────────────────────────────────
-
 // GenerateContent implements Engine.
 func (e *AnthropicEngine) GenerateContent(ctx context.Context, messages []Message, tools []ToolDef, opts *CallOptions) (*Response, error) {
-	// 与 OpenAI 引擎共用同一个进程级闸门：429 记在账号上，不记在某个引擎指针上。
-	// 等格子的时间在超时之前（inflight.go）。
+	// 与 OpenAI 引擎共用同一个进程级闸门：429 记在账号上，不是某个引擎指针上；等格子先于超时。
 	release, err := acquireInFlight(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
 
-	// Apply timeout if configured.
-	// 取值优先级：全局运行时值（TUI 模型设置面板可动态修改）> 构造期局部配置。
-	// 全局值未初始化时为 0，回落 e.cfg.Timeout，保证既有显式配置行为不变。
-	// 只在 ctx 还没有 deadline 时才套这一层：调用方（deepthinking 的
-	// [tools.llm.deepthinking].timeout 等）给的预算必须原样生效，二次收紧会把长任务砍断。
+	// 超时优先级：全局运行时值（TUI 可动态改）> 构造期局部配置（全局值为 0 时回落 e.cfg.Timeout）。
+	// ApplyCallTimeout 只在 ctx 还没有 deadline 时才套，调用方给的预算必须原样生效。
 	timeout := e.cfg.Timeout
 	if t := config.GlobalLLMTimeout(); t > 0 {
 		timeout = t
@@ -202,8 +185,6 @@ func (e *AnthropicEngine) GenerateContent(ctx context.Context, messages []Messag
 
 	return e.nonStreamGenerate(ctx, req)
 }
-
-// ─── Request Building ────────────────────────────────────────────────────────
 
 func (e *AnthropicEngine) buildRequestBody(messages []Message, tools []ToolDef, opts *CallOptions) *anthropicRequest {
 	var systemParts []string
@@ -237,9 +218,8 @@ func (e *AnthropicEngine) buildRequestBody(messages []Message, tools []ToolDef, 
 				if err := json.Unmarshal([]byte(tc.Function.Arguments), &input); err != nil {
 					input = map[string]any{"raw": tc.Function.Arguments}
 				} else if !UsableToolArguments(tc.Function.Arguments) {
-					// 解析成功却仍"不可用"的只有字面量 null：它留下 nil map，原样 marshal
-					// 就是 "input": null，而 tool_use.input 必须是对象 —— 一个空参数因此
-					// 让整次请求 400。判据与 UsableToolArguments 同形（AGENTS.md 硬约束 13）。
+					// 解析成功却仍"不可用"的只有字面量 null：留下 nil map 会 marshal 成
+					// "input": null，而 tool_use.input 必须是对象，一个空参数就让整次请求 400。
 					input = map[string]any{}
 				}
 				inputRaw, _ := json.Marshal(input)
@@ -284,7 +264,7 @@ func (e *AnthropicEngine) buildRequestBody(messages []Message, tools []ToolDef, 
 		req.System = strings.Join(systemParts, "\n\n")
 	}
 
-	// Apply call options：provider 默认在前，单次调用覆盖在后。
+	// provider 默认在前，单次调用覆盖在后。
 	if e.temperature > 0 {
 		req.Temperature = e.temperature
 	}
@@ -297,7 +277,6 @@ func (e *AnthropicEngine) buildRequestBody(messages []Message, tools []ToolDef, 
 		}
 	}
 
-	// Convert tools
 	if len(tools) > 0 {
 		req.Tools = make([]anthropicTool, 0, len(tools))
 		for _, t := range tools {
@@ -315,14 +294,12 @@ func (e *AnthropicEngine) buildRequestBody(messages []Message, tools []ToolDef, 
 		}
 	}
 
-	// Extended thinking (reasoning)
 	effort := e.reasoningEffort
 	if opts != nil && opts.ReasoningEffort != "" {
 		effort = opts.ReasoningEffort
 	}
-	// budget==0 表示 effort 认不出来。这时不能发出 {type:enabled, budget_tokens:0}：
-	// provider 要求 budget_tokens ≥1024，一个拼错的 effort 会让此后每次调用都 400；
-	// 也不该连带把 temperature 钉成 1.0。
+	// budget==0 表示 effort 认不出来：provider 要求 budget_tokens ≥1024，
+	// 发出 0 会让此后每次调用都 400，也不该连带把 temperature 钉成 1.0。
 	if budget := reasoningEffortToBudget(effort); budget > 0 {
 		if req.MaxTokens <= budget {
 			req.MaxTokens = budget + 4096
@@ -336,8 +313,6 @@ func (e *AnthropicEngine) buildRequestBody(messages []Message, tools []ToolDef, 
 
 	return req
 }
-
-// ─── Helper Functions ────────────────────────────────────────────────────────
 
 func reasoningEffortToBudget(effort string) int {
 	switch strings.ToLower(effort) {
@@ -354,7 +329,6 @@ func reasoningEffortToBudget(effort string) int {
 	}
 }
 
-// jsonMustMarshal returns a JSON string value (with quotes).
 func jsonMustMarshal(s string) json.RawMessage {
 	b, _ := json.Marshal(s)
 	return b
@@ -368,8 +342,6 @@ func jsonEscape(s string) string {
 	}
 	return s
 }
-
-// ─── HTTP Execution ──────────────────────────────────────────────────────────
 
 func (e *AnthropicEngine) executeRequest(ctx context.Context, req *anthropicRequest) (*http.Response, error) {
 	bodyBytes, err := json.Marshal(req)
@@ -400,21 +372,15 @@ func (e *AnthropicEngine) executeRequest(ctx context.Context, req *anthropicRequ
 	return client.Do(httpReq)
 }
 
-// ─── Non-Streaming ───────────────────────────────────────────────────────────
-
 func (e *AnthropicEngine) nonStreamGenerate(ctx context.Context, req *anthropicRequest) (*Response, error) {
 	req.Stream = false
 	return e.retryRequest(ctx, req, false, nil)
 }
 
-// ─── Streaming ───────────────────────────────────────────────────────────────
-
 func (e *AnthropicEngine) streamGenerate(ctx context.Context, req *anthropicRequest, handler StreamHandler) (*Response, error) {
 	req.Stream = true
 	return e.retryRequest(ctx, req, true, handler)
 }
-
-// ─── Retry Logic ─────────────────────────────────────────────────────────────
 
 func (e *AnthropicEngine) retryRequest(ctx context.Context, req *anthropicRequest, isStream bool, handler StreamHandler) (*Response, error) {
 	maxRetries := e.cfg.MaxRetries
@@ -430,9 +396,7 @@ func (e *AnthropicEngine) retryRequest(ctx context.Context, req *anthropicReques
 		}
 
 		if attempt > 0 {
-			// 提示放在退避**之前**（理由同 engine_openai.go 的 retryChatCompletion）：
-			// 退避从 10s 起跳，那段时间用户没有任何别的信号，静默的重试在 UI 上
-			// 与卡死无法区分。
+			// 提示放在退避**之前**：退避从 10s 起跳，那段时间静默的重试在 UI 上与卡死无法区分。
 			notifyStream(ctx, handler, retryNoticeText(attempt, maxRetries))
 
 			delay := baseDelay * (1 << (attempt - 1))
@@ -470,23 +434,14 @@ func (e *AnthropicEngine) retryRequest(ctx context.Context, req *anthropicReques
 	return nil, fmt.Errorf("anthropic max retries (%d) exceeded: %w", maxRetries, lastErr)
 }
 
-// attempt 执行一次完整尝试（发请求 + 解析响应），并套上单次尝试上限（外层兜底）。
-//
-// retriable 仍由既有的两套判据决定（isHTTPRetriableError / isRetriableHTTPStatus），
-// 重试语义没有改动 —— 这里只是把"一次尝试"从循环里提出来，好让单次上限有一个
-// 明确的作用域（total budget 仍在 ctx 上，二者是"外层兜底 / 总闸"的关系）。
-//
-// 流内空闲看门狗判死（stream stalled）返回的是不可重试错误：它已经等满一整个
-// idle 窗口，重试只会把同样的等待再来一遍；上层看到的是一个可识别的哨兵，
-// 而不是一句 context canceled。
+// attempt 执行一次完整尝试（发请求 + 解析响应）并套上单次尝试上限，total budget 仍在 ctx 上。
+// 流内空闲看门狗判死返回不可重试错误：已等满一整个 idle 窗口，重试只是把同样的等待再来一遍。
 func (e *AnthropicEngine) attempt(ctx context.Context, req *anthropicRequest, isStream bool, handler StreamHandler) (*Response, bool, error) {
 	attemptCtx, cancelAttempt := withAttemptTimeout(ctx, e.cfg.RetryAttemptTimeout)
 	defer cancelAttempt()
 
-	// 流内空闲看门狗必须建在**发请求之前**：它 cancel 的是本次尝试的 ctx，而被
-	// 阻塞的正是那次请求 body 的读（cancel 一个子 ctx 不会波及父 ctx，所以看门狗
-	// 的 ctx 必须就是 executeRequest 收到的那一个）。非流式没有"流内静默"这回事，
-	// 也没有续期点，不挂看门狗。
+	// 流内空闲看门狗必须建在**发请求之前**：它 cancel 的是本次尝试的 ctx，被阻塞的正是
+	// 那次请求 body 的读。非流式没有"流内静默"，不挂看门狗。
 	var wd *idleWatchdog
 	if isStream {
 		attemptCtx, wd = newIdleWatchdog(attemptCtx, resolveStreamIdleTimeout(e.cfg))
@@ -516,8 +471,6 @@ func (e *AnthropicEngine) attempt(ctx context.Context, req *anthropicRequest, is
 	}
 	return resp, false, nil
 }
-
-// ─── Response Parsing ────────────────────────────────────────────────────────
 
 func (e *AnthropicEngine) parseNonStreamResponse(body io.Reader) (*Response, error) {
 	var ar anthropicResponse
@@ -577,18 +530,14 @@ func (e *AnthropicEngine) convertResponse(ar *anthropicResponse) (*Response, err
 	return resp, nil
 }
 
-// ─── SSE Stream Parsing ──────────────────────────────────────────────────────
-
-// wd 是本次尝试的空闲看门狗（可为 nil，nil 上所有方法都是空操作）：每读到一行
-// SSE 就续期一次 —— 看门狗只关心"有没有字节"，ping、空行、注释行都算活着。
+// parseStreamResponse 解析 Anthropic SSE 流；wd 是本次尝试的空闲看门狗（可为 nil，nil 上空操作）。
+// 每读到一行就续期 —— 看门狗只关心"有没有字节"，ping、空行都算活着。
 func (e *AnthropicEngine) parseStreamResponse(ctx context.Context, body io.Reader, handler StreamHandler, wd *idleWatchdog) (*Response, error) {
 	scanner := bufio.NewScanner(body)
-	// 1MB 上限（原来是 512KB）：SSE 的单行可能非常长 —— 一次 input_json_delta 里
-	// 塞进整段工具参数、或网关把整轮内容压成一行，都会触发
-	// `bufio.Scanner: token too long`，而那个错误的表象只是"流莫名其妙断了"。
+	// 1MB 上限：SSE 单行可能非常长（整段工具参数或网关压成一行），512KB 会触发
+	// `bufio.Scanner: token too long`，表象只是"流莫名其妙断了"。
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
-	// streamToolCall tracks partial tool call data during streaming
 	type streamToolCall struct {
 		id        string
 		name      string
@@ -608,9 +557,7 @@ func (e *AnthropicEngine) parseStreamResponse(ctx context.Context, body io.Reade
 
 	for scanner.Scan() {
 		line := scanner.Text()
-		// 任意一行到账都算链路活着（包括 event:/data:/空行/ping 事件）：
-		// 看门狗判的是"有没有字节到"，不是"有没有正文到"。慢思考阶段
-		// provider 通常只发 ping，那正是它该被续期的时候。
+		// 任意一行到账都算链路活着（event:/data:/空行/ping 都算字节，慢思考阶段只有 ping）。
 		wd.touch()
 
 		if strings.HasPrefix(line, "event: ") {
@@ -627,7 +574,6 @@ func (e *AnthropicEngine) parseStreamResponse(ctx context.Context, body io.Reade
 
 			switch currentEvent {
 			case "ping":
-				// keep-alive, ignore
 
 			case "message_start":
 				var evt struct {
@@ -748,10 +694,8 @@ func (e *AnthropicEngine) parseStreamResponse(ctx context.Context, body io.Reade
 				}
 
 			case "content_block_stop", "message_stop":
-				// no-op
 
 			default:
-				// unknown event, ignore
 			}
 
 			currentEvent = ""
@@ -760,19 +704,15 @@ func (e *AnthropicEngine) parseStreamResponse(ctx context.Context, body io.Reade
 	}
 
 	if err := scanner.Err(); err != nil {
-		// 看门狗判死优先：取消子 ctx 会让这个读返回，此时 scanner.Err() 报的是
-		// "我们自己的取消"，直接透出就是一句 context canceled —— 真正原因（静默）
-		// 就彻底看不见了。
+		// 看门狗判死优先：取消子 ctx 让这个读返回，scanner.Err() 报的只是"我们自己的取消"。
 		if stalled := wd.err(); stalled != nil {
 			return nil, stalled
 		}
 		return nil, fmt.Errorf("anthropic stream scan: %w", err)
 	}
 
-	// Build tool calls ordered by block index. 不能用"从 0 连续递增"来遍历：
-	// toolCallByIndex 只收 tool_use，而 Anthropic 的块索引里混着 text/thinking，
-	// 工具块通常从 1 或 2 开始 —— 连续性遍历会在 index 0 就 break，把工具整批丢掉
-	// （表现是模型明确调了工具，Agent 却收到空 tool_calls）。
+	// 按块索引排序而非"从 0 连续递增"：toolCallByIndex 只收 tool_use，块索引里混着
+	// text/thinking，连续性遍历会在 index 0 就 break 把工具整批丢掉。
 	indexes := make([]int, 0, len(toolCallByIndex))
 	for i := range toolCallByIndex {
 		indexes = append(indexes, i)
@@ -820,8 +760,6 @@ func (e *AnthropicEngine) parseStreamResponse(ctx context.Context, body io.Reade
 	return resp, nil
 }
 
-// ─── Error Handling ──────────────────────────────────────────────────────────
-
 func (e *AnthropicEngine) parseErrorResponse(resp *http.Response) error {
 	body, _ := io.ReadAll(resp.Body)
 	var errBody anthropicErrorBody
@@ -831,12 +769,10 @@ func (e *AnthropicEngine) parseErrorResponse(resp *http.Response) error {
 	return fmt.Errorf("anthropic API error (status %d): %s", resp.StatusCode, string(body))
 }
 
-// isRetriableHTTPStatus returns true if the HTTP status code indicates a retriable error.
 func isRetriableHTTPStatus(statusCode int) bool {
 	return statusCode == 429 || (statusCode >= 500 && statusCode < 600)
 }
 
-// isHTTPRetriableError checks if the error is retriable (timeout, network, etc.)
 // 复用统一的瞬时网络错误分类（connection reset/refused、EOF、GOAWAY 等）。
 func isHTTPRetriableError(err error) bool {
 	return isTransientNetworkError(err)

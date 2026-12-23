@@ -18,7 +18,7 @@ type ProviderConfig struct {
 	ContextWindow int     `toml:"context_window"`
 	APIBaseURL    string  `toml:"api_base_url"`
 	APIKey        string  `toml:"api_key"`
-	// 替代明文 api_key（同一份配置在多台机器上跑、或不想让密钥进 git）；展开只发生在 validate() 一处，见 ApplyAPIKeyEnv。
+	// 替代明文 api_key（多机共用配置 / 不想让密钥进 git）；展开只发生在 validate() 一处，见 ApplyAPIKeyEnv。
 	APIKeyEnv string `toml:"api_key_env,omitempty"`
 
 	ReasoningEffort string `toml:"reasoning_effort,omitempty"`
@@ -32,7 +32,7 @@ func (p *ProviderConfig) IsAnthropic() bool {
 	return strings.EqualFold(p.ApiFormat, "anthropic")
 }
 
-// 展开只在这一处，所以两个引擎、NewClient 的检查、providersEqual 读的都是同一个字段；变量没设就返回错误，validate 只对生效 provider 硬失败（为另一台机器准备的条目不该让本机启动不了）。
+// 展开只在这一处，两个引擎与 NewClient 读的都是同一个字段；变量没设返回错误，是否致命由 validate 按生效 provider 定。
 func (p *ProviderConfig) ApplyAPIKeyEnv() error {
 	if p.APIKeyEnv == "" {
 		return nil
@@ -88,10 +88,7 @@ type AgentConfig struct {
 	RepoMaxSteps     int  `toml:"repo_max_steps"`
 	DevOpsMaxSteps   int  `toml:"devops_max_steps"`
 	BrowserMaxSteps  int  `toml:"browser_max_steps"`
-	// MetaRetryCount 现在有两层含义：Meta 一次 LLM 调用「产出非法 JSON 后重试」的次数（既有），
-	// 以及 P9 起复用同一预算作「plasma 编译失败后重生成」的上限。**P7 只改这行注释**：
-	// 值、归一化与消费点都不动 —— 两处语义共用同一个数字是刻意的（都是 meta 档的一次重试），
-	// 拆成两个键会让用户在升级后发现自己原本设的 5 突然只对一半路径生效。
+	// MetaRetryCount 两层含义共用同一个数字：Meta 的「非法 JSON 后重试」与 plasma 的「编译失败后重生成」。
 	MetaRetryCount int `toml:"meta_retry_count"`
 
 	DelegateIdleTimeout time.Duration `toml:"delegate_idle_timeout" json:"delegate_idle_timeout" yaml:"delegate_idle_timeout"`
@@ -142,8 +139,7 @@ type AgentsLLMConfig struct {
 type ToolLLMOverride struct {
 	UseProvider string `toml:"use_provider"`
 
-	// Timeout 是本工具一次 LLM 调用的预算（认知类工具用："45m" 这类 Duration 字符串）。
-	// 0 = 没配，由 CogToolTimeout 回落到 max(DefaultCogToolTimeout, 全局 LLM 超时)。
+	// Timeout 是本工具一次 LLM 调用的预算；0 = 没配，由 CogToolTimeout 回落。
 	Timeout time.Duration `toml:"timeout"`
 }
 
@@ -186,22 +182,13 @@ type LLMConfig struct {
 	// 全进程同时在飞的 provider 调用上限（429 是 provider 的全局属性，不是某个引擎的）。**显式写 0 = 不限**，而"没写这个键"解析出来也是 0 —— 判定必须看键的存在性（§11 坑 26）。
 	MaxInFlightRequests int `toml:"max_in_flight_requests" json:"max_in_flight_requests" yaml:"max_in_flight_requests"`
 
-	// 流内空闲看门狗：超过这么久没有任何 chunk / SSE 事件到达就主动中止这次请求
-	//（错误文本 `stream stalled: no data received for ...`）。<=0 或 <1s 按
-	// DefaultLLMStreamIdleTimeout 生效 —— 这个旋钮**不能关**：关掉它就等于恢复
-	// "连接被静默丢弃后永久阻塞"那个缺陷。运行期可改。
+	// 流内空闲看门狗：超过这么久没有任何 chunk / SSE 事件就中止请求（<=0 或 <1s 按默认）。**不能关** —— 关掉即"连接被静默丢弃后永久阻塞"。运行期可改。
 	StreamIdleTimeout time.Duration `toml:"stream_idle_timeout" json:"stream_idle_timeout" yaml:"stream_idle_timeout"`
 
-	// 首字节（响应头）超时，落在 http.Transport.ResponseHeaderTimeout 上。
-	// <=0 或 <1s 按 DefaultLLMFirstByteTimeout 生效。**改它要重启**：
-	// Transport 是引擎构造期建的。刻意不用 http.Client.Timeout —— 那个字段覆盖
-	// "发请求到读完响应体"的总时长，会把正常的长流就地杀掉。
+	// 首字节（响应头）超时，落在 http.Transport.ResponseHeaderTimeout 上；<=0 或 <1s 按默认。**改它要重启**（Transport 在引擎构造期建）。
 	FirstByteTimeout time.Duration `toml:"first_byte_timeout" json:"first_byte_timeout" yaml:"first_byte_timeout"`
 
-	// 单次尝试的上限（外层兜底，空闲看门狗是主力）：一次尝试**总墙钟**的上限。
-	// **0 = 不额外限制**，此时单次尝试只受调用方 ctx 的总预算约束。负值/小于 1s
-	// 按 0 处理。注意它同样会砍掉健康的长流——流式场景请留 0，静默已由
-	// stream_idle_timeout 覆盖。
+	// 单次尝试的总墙钟上限（外层兜底，看门狗是主力）：**0 = 不限制**，负值/<1s 按 0 处理；流式请留 0（它同样会砍掉健康的长流）。
 	RetryAttemptTimeout time.Duration `toml:"retry_attempt_timeout" json:"retry_attempt_timeout" yaml:"retry_attempt_timeout"`
 }
 
@@ -254,34 +241,17 @@ type Config struct {
 
 	TUI TUIConfig `toml:"tui"`
 
-	// 由 LoadFromFile 写入：区分"用户显式配置过 [browser] 段"与"整表缺省"。
-	browserSectionDefined bool
-
-	// blackboardSectionDefined 同理，记录 [blackboard] 段是否被显式写过。
-	blackboardSectionDefined bool
-
-	// resumeSectionDefined 同理，记录 [resume] 段是否被显式写过。
-	resumeSectionDefined bool
-
-	// blueprintSectionDefined 同理，记录 [blueprint] 段是否被显式写过。
-	blueprintSectionDefined bool
-
-	// mcpSectionDefined / skillsSectionDefined 同理：两者的 enable 缺省都是"开"。
-	mcpSectionDefined    bool
-	skillsSectionDefined bool
-
-	// plasmaSectionDefined 同理；另外三个 presence 键（catalog_line_chars /
-	// workdir_ttl / store_ttl）的 0 本身有语义，必须看键的存在性（坑 13/26）。
-	plasmaSectionDefined bool
-
-	// 同理，但必须看段的存在性而不是某个字段是否为空：老写法"前缀为空就整段换默认值"会把 enabled = false 顶回 true。
-	gitCheckpointSectionDefined bool
-
-	// 同理：该键缺省为"开"，所以"没写"与"写了 false"必须可区分。
+	// presence 标记（由 LoadFromFile 写入）：这些键"缺省为真"或"显式 0 有语义"，判定必须看键 / 段的存在性而不是零值（坑 13/26）。
+	browserSectionDefined         bool
+	blackboardSectionDefined      bool
+	resumeSectionDefined          bool
+	blueprintSectionDefined       bool
+	mcpSectionDefined             bool
+	skillsSectionDefined          bool
+	plasmaSectionDefined          bool
+	gitCheckpointSectionDefined   bool
 	ultimateCompressionKeyDefined bool
-
-	// 同理：缺省是 8，而显式写 0 的意思是"不限"，两者解析出来都能是 0。
-	inFlightKeyDefined bool
+	inFlightKeyDefined            bool
 }
 
 // 已删除的 TOML 路径 → 该改写什么（空串 = 功能已不存在），判据是解码器的 Undecoded()；键名一律小写，且只登记**会出现的最长路径**——父表本身不进 Undecoded()，子键靠向上归并落到父表这一行。
@@ -302,7 +272,6 @@ var removedKeyHints = map[string]string{
 	"codeseek.knowledge":                      "知识注入/整理机制已整体删除，仓库级知识只走 blueprint",
 }
 
-// 作用于 [global.llm.providers.<name>] 段内的死键；provider 名是用户自定义的，所以按第四段匹配而不是整条路径。
 var removedProviderKeyHints = map[string]string{
 	"aws_region":     "本仓库没有 Bedrock 专用客户端：请把 api_base_url + api_key 指向 OpenAI-compatible 端点",
 	"aws_profile":    "没有读者",
@@ -322,7 +291,6 @@ func removedKeyReports(md toml.MetaData) []string {
 		var path string
 		var ok bool
 		if len(lower) >= 5 && lower[0] == "global" && lower[1] == "llm" && lower[2] == "providers" {
-			// 路径是 global.llm.providers.<name>.<key>：键名在第五段，第四段是用户自定义的 provider 名。
 			hint, ok = removedProviderKeyHints[lower[4]]
 			path = "global.llm.providers." + key[3] + "." + lower[4]
 		} else {
@@ -360,7 +328,6 @@ func warnRemovedKeys(md toml.MetaData) {
 		"hint", "首启用 `yagent setup` 或 TUI 里的 /setup；手写请看 docs/config-guide.md")
 }
 
-// staleKeysIn 列出某个表里没被当前 schema 解析掉的键。
 func staleKeysIn(md toml.MetaData, section string) []string {
 	var out []string
 	for _, key := range md.Undecoded() {
@@ -371,7 +338,6 @@ func staleKeysIn(md toml.MetaData, section string) []string {
 	return out
 }
 
-// [browser] 段里没被新 schema 解析掉的键；被删掉的旧浏览器栈配置（headless / browser_path 等）落在这里。
 func staleBrowserKeys(md toml.MetaData) []string {
 	var out []string
 	for _, key := range md.Undecoded() {
@@ -389,7 +355,6 @@ func sectionHasDecodedKey(md toml.MetaData, section string) bool {
 		undecoded[strings.Join(key, ".")] = true
 	}
 	for _, key := range md.Keys() {
-		// len>1：跳过表头本身（如 `[browser]`），只看段内的字段
 		if len(key) > 1 && key[0] == section && !undecoded[strings.Join(key, ".")] {
 			return true
 		}
@@ -513,20 +478,18 @@ func LoadFromFile(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode config file: %w", err)
 	}
-	// 已删除的键要先点名，否则"我改了它但什么都没发生"只能靠人肉发现。
 	warnRemovedKeys(md)
 	cfg.gitCheckpointSectionDefined = sectionHasDecodedKey(md, "git_checkpoint")
 	cfg.ultimateCompressionKeyDefined = md.IsDefined("enhanced_commander", "enable_ultimate_compression")
 	cfg.inFlightKeyDefined = md.IsDefined("llm", "max_in_flight_requests")
-	// 老配置没有 [browser] 段（或只剩旧浏览器栈的失效键）时按"整表缺省"填默认值：enabled 的零值是 false，靠它判断等于把新能力静默关掉。
+	// 没有 [browser] 段（或只剩旧栈失效键）时按"整表缺省"填默认值：enabled 零值是 false，靠它判断等于把新能力静默关掉。
 	cfg.browserSectionDefined = browserSectionConfigured(md)
 	if stale := staleBrowserKeys(md); len(stale) > 0 {
-		// 静默忽略旧浏览器栈留下的 [browser] 键会让用户以为自己的配置还在生效。
 		slog.Warn("[browser] 段存在已失效的键，将被忽略；请按新的 [browser] 配置改写",
 			"stale_keys", strings.Join(stale, ", "),
 			"hint", "headless→mode，browser_path→chrome_path，新栈还需 binary_path 指向 browser-control")
 	}
-	// [blackboard] 里有三个键允许显式取 0 且各有语义（关索引注入 / 不裁剪索引行 / 不清理），而"没写这一段"解析出来同样是 0 —— 缺省判定必须看键的存在性，不能看零值。
+	// [blackboard] 有三个键允许显式取 0 且各有语义（关索引注入 / 不裁剪索引行 / 不清理），"没写这一段"同样是 0：判定看键的存在性。
 	cfg.blackboardSectionDefined = sectionHasDecodedKey(md, "blackboard")
 	if stale := staleKeysIn(md, "blackboard"); len(stale) > 0 {
 		slog.Warn("[blackboard] 段存在不认识的键，将被忽略",
@@ -539,7 +502,6 @@ func LoadFromFile(path string) (*Config, error) {
 		IndexLineChars: md.IsDefined("blackboard", "index_line_chars"),
 		TTL:            md.IsDefined("blackboard", "ttl"),
 	})
-	// [resume] 与 [blackboard] 同构的一处坑：max_replay_messages 显式写 0 是"不限条数"，而"没写这一段"解析出来也是 0，所以缺省判定要看键的存在性。
 	cfg.resumeSectionDefined = sectionHasDecodedKey(md, "resume")
 	if stale := staleKeysIn(md, "resume"); len(stale) > 0 {
 		slog.Warn("[resume] 段存在不认识的键，将被忽略",
@@ -551,7 +513,6 @@ func LoadFromFile(path string) (*Config, error) {
 		MaxReplayMessages:  md.IsDefined("resume", "max_replay_messages"),
 		DegradeOnWorkspace: md.IsDefined("resume", "degrade_on_workspace_change"),
 	})
-	// [blueprint]：enable 的缺省是"开"，而 Go 零值是 false —— 判定必须看键与段的存在性（坑 26）。
 	cfg.blueprintSectionDefined = sectionHasDecodedKey(md, "blueprint")
 	if stale := staleKeysIn(md, "blueprint"); len(stale) > 0 {
 		slog.Warn("[blueprint] 段存在不认识的键，将被忽略",
@@ -563,7 +524,6 @@ func LoadFromFile(path string) (*Config, error) {
 		Enable:     md.IsDefined("blueprint", "enable"),
 		InjectInto: md.IsDefined("blueprint", "inject_into"),
 	})
-	// [mcp]：enable 与 status_line 的缺省都是"开"，判定同样看键的存在性（坑 26）。
 	cfg.mcpSectionDefined = sectionHasDecodedKey(md, "mcp")
 	if stale := staleKeysIn(md, "mcp"); len(stale) > 0 {
 		slog.Warn("[mcp] 段存在不认识的键，将被忽略",
@@ -575,7 +535,6 @@ func LoadFromFile(path string) (*Config, error) {
 		Enable:     md.IsDefined("mcp", "enable"),
 		StatusLine: md.IsDefined("mcp", "status_line"),
 	})
-	// [skills]：同构。
 	cfg.skillsSectionDefined = sectionHasDecodedKey(md, "skills")
 	if stale := staleKeysIn(md, "skills"); len(stale) > 0 {
 		slog.Warn("[skills] 段存在不认识的键，将被忽略",
@@ -587,15 +546,13 @@ func LoadFromFile(path string) (*Config, error) {
 		Enable:     md.IsDefined("skills", "enable"),
 		InjectInto: md.IsDefined("skills", "inject_into"),
 	})
-	// [plasma]：18 个键，其中三个的显式 0 有语义（不裁剪 / 不清理 / 不清理孤儿目录）。
 	cfg.plasmaSectionDefined = sectionHasDecodedKey(md, "plasma")
 	if stale := staleKeysIn(md, "plasma"); len(stale) > 0 {
 		slog.Warn("[plasma] 段存在不认识的键，将被忽略",
 			"stale_keys", strings.Join(stale, ", "),
 			"hint", plasmaKeyHint)
 	}
-	// 归一化会拒收非法时长与非法 grade：这里必须把错误传出去，否则一个拼错的
-	// auto_delegate_min_grade 会让自动委派边界静默变成默认档。
+	// 归一化会拒收非法时长与非法 grade：错误必须传出去，否则拼错的 auto_delegate_min_grade 会静默变成默认档。
 	if err := SetGlobalPlasma(cfg.Plasma, PlasmaPresence{
 		Section:          cfg.plasmaSectionDefined,
 		Enable:           md.IsDefined("plasma", "enable"),
@@ -668,8 +625,7 @@ func (c *Config) validate() error {
 		return fmt.Errorf("model must be specified for provider '%s'", effectiveProvider)
 	}
 
-	// api_key/api_base_url 对所有 provider 一视同仁：本仓库没有 Bedrock 专用客户端，以前按名字前缀豁免只会把失败推迟到运行时（AGENTS.md §11 坑 14）。
-	// 这里绝不能提前 return：下面是缺省值归一化，提前返回会让 max steps、[browser] 缺省、TUI 键位、压缩参数全部停在零值。
+	// api_key/api_base_url 对所有 provider 一视同仁（无 Bedrock 豁免，§11 坑 14）；这里绝不能提前 return —— 下面是缺省值归一化，提前返回会让 max steps、[browser] 缺省、TUI 键位全停在零值。
 	if activeProvider.APIKey == "" {
 		return fmt.Errorf("api_key must be specified for provider '%s' (or point api_key_env at an environment variable) — every provider needs a base_url + key; there is no Bedrock-specific client here", effectiveProvider)
 	}
@@ -725,18 +681,14 @@ func (c *Config) validate() error {
 			)
 		}
 	}
-	// [tools.llm.<slot>.timeout] 是认知类工具一次 LLM 调用的预算（CogToolTimeout 是唯一解析点）。
-	// 负时长会让 ctx 当场过期，没有任何语义，按"没配"处理。归一化与看门狗告警只做在真正消费
-	// 该字段的槽位上；另外两个槽位的 timeout 完全不起作用，下面单独点名。
+	// [tools.llm.<slot>.timeout] 的负时长按"没配"处理（会让 ctx 当场过期）；归一化与看门狗告警只做在真正消费该字段的 cogToolSlots 上（CogToolTimeout 是唯一解析点）。
 	for _, slot := range cogToolSlots {
 		if override := c.getToolOverride(slot); override != nil && override.Timeout < 0 {
 			slog.Warn("[tools.llm] 的 timeout 为负，按未配置处理", "tool", slot, "timeout", override.Timeout)
 			override.Timeout = 0
 		}
 	}
-	// 反向的一半：thinking / micro_agent 的段里也接受 timeout，但它们不读这个字段
-	//（thinking 根本不调 LLM；micro_agent 的预算来自外层 ctx）。设了就是静默无效，
-	// 点名说出来比让用户以为"改了个能生效的旋钮"便宜（根 AGENTS.md §9.2）。
+	// thinking / micro_agent 也接受 timeout 键但不读它（预算来自外层 ctx）：设了就是静默无效，点名说出来。
 	if override := c.Tools.LLM.Thinking; override != nil && override.Timeout != 0 {
 		slog.Warn("[tools.llm.thinking].timeout 无效：thinking 不发起 LLM 调用", "timeout", override.Timeout)
 	}
@@ -749,8 +701,7 @@ func (c *Config) validate() error {
 			if override == nil || override.Timeout <= c.Agent.DelegateIdleTimeout {
 				continue
 			}
-			// 工具执行期间会周期上报 activity 心跳（agents/executor.go 的 runToolCall），
-			// 所以 idle 看门狗不再按"无动作"判死；真正会先到的是不可续期的 delegate_total_timeout。
+			// 执行期有 activity 心跳所以 idle 不会判死，真正先到的是不可续期的 delegate_total_timeout。
 			slog.Warn("认知工具的 LLM 预算大于 delegate_idle_timeout：idle 看门狗已被心跳续期，但 delegate_total_timeout 不会被续期，委派可能在工具跑完前被总上限杀掉",
 				"tool", slot, "timeout", override.Timeout,
 				"delegate_idle_timeout", c.Agent.DelegateIdleTimeout,
@@ -759,7 +710,6 @@ func (c *Config) validate() error {
 		}
 	}
 
-	// 急停开关要播出来：关掉并发的表现只是"变慢"，不说出来的话下次排查会从"为什么委派不并行"开始绕一大圈。
 	if !ConcurrencyEnabled() {
 		slog.Warn("并发已被急停开关关掉：只读工具批与委派都按串行跑",
 			"kill_switch", "YAGENT_CONCURRENCY=0",
@@ -780,8 +730,6 @@ func (c *Config) validate() error {
 	if c.LLM.FallbackMaxRetries == 0 {
 		c.LLM.FallbackMaxRetries = c.LLM.MaxRetries
 	}
-	// 流式"活着没有"的三个旋钮（首字节 / 流内空闲 / 单次尝试上限）：
-	// 归一化与"写错单位"的告警只有这一处实现。
 	c.normalizeStreamTimeouts(*llmDefaults)
 
 	if c.EnhancedCommander.ToolResultKeepTokens == 0 {
@@ -797,7 +745,6 @@ func (c *Config) validate() error {
 	} else {
 		c.Browser.applyDefaults()
 	}
-	// 执行层会把这些下限当作保底，配置得更小时只会告警并按下限生效。
 	if c.Browser.CDPTimeout < MinBrowserCDPTimeout {
 		slog.Warn("browser.cdp_timeout 低于保底下限，将按下限生效（需覆盖最长 wait 60s）",
 			"configured", c.Browser.CDPTimeout, "floor", MinBrowserCDPTimeout)
@@ -809,7 +756,7 @@ func (c *Config) validate() error {
 		c.Browser.CommandTimeout = c.Browser.CDPTimeout + 10*time.Second
 	}
 
-	// 整段没写过 → 全量默认值；写过任一键 → 只兜两个前缀（空的 agent_branch_prefix 会拼出 "/<session>" 这种坏分支名），bool 一律尊重用户写下的零值。以前"前缀为空就整段换默认值"会让 [git_checkpoint] enabled = false 被顶回 true。
+	// 整段没写过 → 全量默认；写过任一键 → 只兜两个前缀（空的 agent_branch_prefix 会拼出 "/<session>" 这种坏分支名），bool 一律尊重用户的零值（以前"前缀为空就整段换默认值"会把 enabled = false 顶回 true）。
 	if !c.gitCheckpointSectionDefined {
 		c.GitCheckpoint = DefaultGitCheckpointConfig()
 	} else {
@@ -942,9 +889,7 @@ type CodeSeekConfig struct {
 	BinaryPath     string   `toml:"binary_path"`
 	MCPArgs        []string `toml:"mcp_args"`
 	RequestTimeout int      `toml:"request_timeout"`
-	// ReadyTimeout 是**单次** initialize 握手的预算（秒，≤0 → mcp 包的 120s 兜底）。
-	// 与 request_timeout 分开：冷启动建索引要几分钟，用请求上限去等会把健康的
-	// server 判成握手失败（那正是"索引构建中却报无法解析结果"的上游原因）。
+	// ReadyTimeout 是**单次** initialize 握手的预算（秒，≤0 → mcp 包 120s 兜底）：冷启动建索引要几分钟，用请求上限 request_timeout 去等会把健康的 server 判成握手失败。
 	ReadyTimeout int `toml:"ready_timeout"`
 }
 
@@ -965,7 +910,7 @@ type BrowserConfig struct {
 
 	// Mode: headless | headful | attach。attach 表示只连 CDPURL，不启动浏览器。
 	Mode string `toml:"mode"`
-	// CDPURL 为 attach 模式的端点，如 http://127.0.0.1:9222。
+	// CDPURL 是 attach 模式要连的端点，如 http://127.0.0.1:9222。
 	CDPURL string `toml:"cdp_url"`
 	// 自启端口起点，递增找空闲；刻意避开 9222/9223：上游在没有任何 CDP 环境变量时会硬扫这两个端口，会串到别的浏览器实例上。
 	CDPPortBase int `toml:"cdp_port_base"`
@@ -988,7 +933,6 @@ type BrowserConfig struct {
 	ProfileDir string `toml:"profile_dir"`
 }
 
-// applyDefaults 逐项兜底零值字段（用户只写了一半的 [browser] 段时仍能工作）。
 func (b *BrowserConfig) applyDefaults() {
 	d := DefaultBrowserConfig()
 	if b.Mode == "" {
