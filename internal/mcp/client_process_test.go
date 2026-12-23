@@ -16,12 +16,8 @@ import (
 	"time"
 )
 
-// 本包是一个自研的 stdio JSON-RPC 2.0 客户端，对着 codeseek 子进程说话。
-// 它没有单元测试脚手架可比：一旦请求/响应配不上对，表现是某个检索工具"永远转圈"
-// 或者把 A 工具的结果当成 B 工具的结果交给 LLM —— 后者是会污染上下文的正确性事故。
-//
-// 假服务器用"重新执行测试二进制"的方式起（TestMain 里认环境变量），
-// 不依赖 codeseek 二进制、也不需要 go run。
+// 本包是自研的 stdio JSON-RPC 2.0 客户端，对着 codeseek 子进程说话：请求/响应配不上对时，
+// 某个检索工具会"永远转圈"或把 A 的结果交给 B。假服务器 = 重新执行测试二进制（TestMain 认环境变量）。
 
 const fakeServerEnv = "YAGENT_TEST_FAKE_MCP_SERVER"
 
@@ -33,7 +29,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// fakeRequest 是假服务器读到的一条请求。
 type fakeRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      int             `json:"id"`
@@ -56,7 +51,6 @@ func runFakeMCPServer() {
 
 	var pending []fakeRequest // 供 reverse 模式攒批
 	listCalls := 0
-	// initCalls 让"前 N 次不回、之后正常"这类模式能按握手次数分派（B2 的重试闸门）。
 	initCalls := 0
 
 	for in.Scan() {
@@ -81,15 +75,13 @@ func runFakeMCPServer() {
 				// 像 codeseek 冷启动那样慢：Start 若同步等发现，这条就会把测试拖过阈值
 				time.Sleep(700 * time.Millisecond)
 			case "initialize-drops":
-				// 前 N 次不回包（N 来自 <env>_INIT_DROPS），第 N+1 次正常应答：
-				// 客户端必须能在同一条连接上重试并最终成功。
+				// 前 N 次不回包（N 来自 <env>_INIT_DROPS），第 N+1 次正常：客户端必须在同一条连接上重试成功。
 				if drops, _ := strconv.Atoi(os.Getenv(fakeServerEnv + "_INIT_DROPS")); initCalls <= drops {
 					continue
 				}
 			case "initialize-late":
-				// 第一次握手**迟到**应答（客户端早已超时）：那条响应只能被当作未知 id 丢弃，
-				// 而后面的一次握手要能成功。延迟走环境变量，让用例自己把它摆到
-				// "第一次已超时、第二次还在等"的窗口里，而不是赌绝对耗时。
+				// 第一次握手迟到应答（客户端早已超时）：那条响应只能被当作未知 id 丢弃。延迟走
+				// 环境变量，让用例自己摆到"第一次已超时、第二次还在等"的窗口里，而不是赌绝对耗时。
 				if initCalls == 1 {
 					delay := 250 * time.Millisecond
 					if ms, err := strconv.Atoi(os.Getenv(fakeServerEnv + "_INIT_DELAY_MS")); err == nil && ms > 0 {
@@ -131,8 +123,7 @@ func runFakeMCPServer() {
 			_ = json.Unmarshal(req.Params, &p)
 			switch mode {
 			case "junk-first":
-				// 干扰行：非法 JSON、通知、以及一个没人等的响应 ID。
-				// 客户端必须全部跳过，且不影响后面的正常响应。
+				// 干扰行：非法 JSON、通知、无人认领的响应 ID —— 客户端必须全部跳过。
 				_, _ = out.WriteString("this is not json\n")
 				writeLine(out, JSONRPCNotification{JSONRPC: "2.0", Method: "notifications/message", Params: mustMarshal(map[string]any{"msg": "hi"})})
 				writeLine(out, JSONRPCResponse{JSONRPC: "2.0", ID: 999999, Result: mustMarshal(map[string]any{"orphan": true})})
@@ -167,8 +158,8 @@ func runFakeMCPServer() {
 	}
 }
 
-// writeToolResult 用**这条请求自己**的 name/payload 回显：乱序模式下两条请求
-// 攒在一起统一回复，若用"最后一条的上下文"回显就测不出串台。
+// writeToolResult 用这条请求自己的 name/payload 回显：乱序模式下两条攒在一起回复，
+// 若用"最后一条的上下文"回显就测不出串台。
 func writeToolResult(out *bufio.Writer, req fakeRequest) {
 	var p ToolCallParams
 	_ = json.Unmarshal(req.Params, &p)
@@ -187,8 +178,8 @@ func writeToolResult(out *bufio.Writer, req fakeRequest) {
 	})
 }
 
-// writeFakeToolsList 覆盖 tools/list 的几种形状。readOnly 指针三态各有用途：
-// true = 明确只读，false = 明确有副作用，nil = 没声明（安全默认按写处理）。
+// writeFakeToolsList 覆盖 tools/list 的几种形状。readOnly 指针三态：true 只读、
+// false 有副作用、nil 没声明（按写处理）。
 func writeFakeToolsList(out *bufio.Writer, mode, cursor string, calls, id int) {
 	readOnly := true
 	notReadOnly := false
@@ -240,7 +231,6 @@ func writeFakeToolsList(out *bufio.Writer, mode, cursor string, calls, id int) {
 	}
 }
 
-// startFakeClient 起假服务器并等到初始化完成。
 func startFakeClient(t *testing.T, mode string) *MCPClient {
 	t.Helper()
 	// 用环境变量而不是命令行 flag 选模式：测试二进制会拒绝未知 -flag。
@@ -301,8 +291,6 @@ func callTool(t *testing.T, c *MCPClient, name, payload string) string {
 	return res.Content[0].Text
 }
 
-// ---------- 正常路径 ----------
-
 func TestMCPClient_InitializeAndCallTool(t *testing.T) {
 	c := startFakeClient(t, "plain")
 
@@ -310,7 +298,6 @@ func TestMCPClient_InitializeAndCallTool(t *testing.T) {
 		t.Errorf("结果 = %q, want 工具名与入参回显", got)
 	}
 
-	// 同一个客户端连续调用必须复用同一条管道并按 ID 配对。
 	if got := callTool(t, c, "codeseek_callees", "q2"); got != "codeseek_callees:q2" {
 		t.Errorf("第二次 = %q, want 各自的回显", got)
 	}
@@ -319,14 +306,11 @@ func TestMCPClient_InitializeAndCallTool(t *testing.T) {
 	}
 }
 
-// 协议形状：jsonrpc 版本、method、params 里的 name/arguments。
-// codeseek 侧只认这三个字段，写错就是"工具存在但永远调不通"。
+// 协议形状：jsonrpc 版本、method、params 里的 name/arguments —— codeseek 侧只认这三个字段。
 func TestMCPClient_WireFormat(t *testing.T) {
 	c := startFakeClient(t, "plain")
 	callTool(t, c, "codeseek_skeleton", "p")
 
-	// 通过下一次调用把观察点搬回进程内：假服务器不解释未知方法，
-	// 这里直接检查客户端自己组装的 JSONRPCRequest 结构。
 	req := JSONRPCRequest{JSONRPC: "2.0", ID: 7, Method: "tools/call", Params: mustMarshal(ToolCallParams{
 		Name: "codeseek_snippet", Arguments: map[string]interface{}{"qualified_name": "Foo.Bar"},
 	})}
@@ -350,7 +334,6 @@ func TestMCPClient_WireFormat(t *testing.T) {
 	}
 }
 
-// 未知方法必须换成带 code 的错误，而不是 nil error + 空结果。
 func TestMCPClient_RPCErrorSurfaces(t *testing.T) {
 	c := startFakeClient(t, "plain")
 	_, err := c.doRequest(context.Background(), JSONRPCRequest{JSONRPC: "2.0", ID: int(c.nextID.Add(1)), Method: "resources/list"})
@@ -362,10 +345,7 @@ func TestMCPClient_RPCErrorSurfaces(t *testing.T) {
 	}
 }
 
-// ---------- 乱序 / 噪声 / 并发 ----------
-
-// 响应乱序到达必须仍按 ID 配回各自的调用方。
-// 这是 requests map 的全部意义；配错的后果是把一个工具的检索结果喂给另一个工具。
+// 响应乱序到达必须仍按 ID 配回各自的调用方 —— 配错的后果是把一个工具的检索结果喂给另一个工具。
 func TestMCPClient_OutOfOrderResponsesPairCorrectly(t *testing.T) {
 	c := startFakeClient(t, "reverse")
 
@@ -392,7 +372,6 @@ func TestMCPClient_OutOfOrderResponsesPairCorrectly(t *testing.T) {
 	}
 }
 
-// 管道上混进非法 JSON、通知、无人认领的响应时，正常请求不能被带崩。
 func TestMCPClient_ToleratesJunkAndNotifications(t *testing.T) {
 	c := startFakeClient(t, "junk-first")
 
@@ -432,15 +411,12 @@ func TestMCPClient_ConcurrentLargeCallsStayFramed(t *testing.T) {
 	}
 }
 
-// ---------- 超时与进程死亡 ----------
-
 func TestMCPClient_CallTimeoutLeavesClientUsable(t *testing.T) {
 	c := startFakeClient(t, "plain")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 
-	// 假服务器对 no_reply 只读不回，于是这条请求必然走到超时分支。
 	_, err := c.doRequest(ctx, JSONRPCRequest{JSONRPC: "2.0", ID: 424242, Method: "no_reply"})
 	if err == nil {
 		t.Fatal("服务器不回应时 doRequest 却成功返回")
@@ -457,21 +433,18 @@ func TestMCPClient_CallTimeoutLeavesClientUsable(t *testing.T) {
 		t.Error("超时之后 requests map 里仍留着那条在飞请求")
 	}
 
-	// 客户端仍然可用。
 	if got := callTool(t, c, "after-timeout", "x"); got != "after-timeout:x" {
 		t.Errorf("超时后的新调用 = %q", got)
 	}
 }
 
-// 每条请求自己的 deadline。真实形状是：工具线程拿的是**没有 deadline 的任务 ctx**，
-// 而子进程可能就是不回包（索引重建中卡住的查询、或崩溃后挂在管道上）。
-// 没有这一层时那条 goroutine 永远转圈，整次委派跟着挂住，而日志里什么都没有。
+// 每条请求自己的 deadline：工具线程拿的是没有 deadline 的任务 ctx，而子进程可能就是不回包
+// （索引重建中卡住、或崩溃后挂在管道上）—— 没有这一层那条 goroutine 永远转圈。
 func TestCallToolHonoursRequestTimeout(t *testing.T) {
 	c := NewMCPClient(MCPClientConfig{BinaryPath: os.Args[0]})
 	startFakeClientWithEnv(t, c, "hang")
 	defer c.ForceShutdown()
-	// initialize 已经走完了，这里把上限压短只为了让用例本身跑得快 ——
-	// 判据是"会返回"，不是"等多久"。
+	// 上限压短只为了让用例跑得快 —— 判据是"会返回"，不是"等多久"。
 	c.cfg.RequestTimeout = 150 * time.Millisecond
 
 	errCh := make(chan error, 1)
@@ -484,8 +457,7 @@ func TestCallToolHonoursRequestTimeout(t *testing.T) {
 	select {
 	case err = <-errCh:
 	case <-time.After(5 * time.Second):
-		// 走到这里就是"per-request deadline 不见了"：调用方的 ctx 没有 deadline，
-		// 于是这条请求会永远转圈。等下去没有意义，直接把诊断说完整。
+		// 走到这里就是 per-request deadline 不见了：调用方没给 deadline，这条请求会永远转圈。
 		t.Fatal("CallTool 在 5s 内没有返回 —— 请求自己的 deadline 没生效，而调用方没给 deadline")
 	}
 	if err == nil {
@@ -499,9 +471,8 @@ func TestCallToolHonoursRequestTimeout(t *testing.T) {
 	}
 }
 
-// 调用方给得更短时听调用方的。这一臂守的是另一种写错：把 deadline 做成
-// `context.WithTimeout(context.Background(), timeout)` 会整条丢掉调用方的取消链
-// —— 表现是"取消了但没人认为被取消"（AGENTS.md §11 坑 17 同族）。
+// 调用方给得更短时听调用方的。守的是把 deadline 做成 `context.WithTimeout(Background(), timeout)`
+// 的写错 —— 那会整条丢掉调用方的取消链（AGENTS.md §11 坑 17 同族）。
 func TestCallToolKeepsCallerDeadline(t *testing.T) {
 	c := NewMCPClient(MCPClientConfig{BinaryPath: os.Args[0]})
 	startFakeClientWithEnv(t, c, "hang")
@@ -518,13 +489,9 @@ func TestCallToolKeepsCallerDeadline(t *testing.T) {
 	}
 }
 
-// IsAlive 的读侧只能碰原子位。原来它还会读 `cmd.ProcessState`，而那个字段由
-// `cmd.Wait()` 写（就在 Shutdown/ForceShutdown 的收尾里）：一条线程刚越过
-// alive 的检查、还没读到那个指针时，收尾线程可以已经把 Wait 写完了 ——
-// 拿到"非空但还没填完"的 *os.ProcessState 也不是不可能。
-//
-// 读侧要覆盖整个收尾窗口：8 条线程从 ForceShutdown 之前一直查到它返回，
-// 窗口里每一次查活都是一次对旧实现的竞速。
+// IsAlive 的读侧只能碰原子位：旧实现读 `cmd.ProcessState`，而那个字段由 cmd.Wait() 在
+// Shutdown/ForceShutdown 收尾里写 —— 读侧与收尾竞速会拿到「非空但还没填完」的值。
+// 这里 8 条线程从 ForceShutdown 之前一直查到它返回，覆盖整个收尾窗口。
 func TestIsAliveStaysRaceFreeWhileShutdownReapsChild(t *testing.T) {
 	c := startFakeClient(t, "plain")
 
@@ -554,8 +521,7 @@ func TestIsAliveStaysRaceFreeWhileShutdownReapsChild(t *testing.T) {
 	}
 }
 
-// 子进程中途消失时，在飞调用必须被解栈（返回错误而不是永久挂起），
-// 且客户端从此报告"不存活"。
+// 子进程中途消失时，在飞调用必须被解栈（返回错误而非永久挂起），且客户端从此报告"不存活"。
 func TestMCPClient_ProcessDeathReleasesPendingCalls(t *testing.T) {
 	c := startFakeClient(t, "die-on-call")
 
@@ -575,18 +541,14 @@ func TestMCPClient_ProcessDeathReleasesPendingCalls(t *testing.T) {
 		t.Error("子进程已退出，IsAlive() 仍然报告存活")
 	}
 
-	// 之后的调用必须被明确拒绝，而不是发进一条死管道。
 	if _, err := c.CallTool(context.Background(), "anything", nil); err == nil {
 		t.Error("客户端已死却仍然接受调用")
 	}
 }
 
-// ---------- 未初始化 / 生命周期 ----------
-
-// 索引构建期间（initialize 还没完成）调用工具，必须回落到
-// ErrIndexBuilding + 那句"请改用文件工具"的提示。Agent 靠它决定换工具还是重试。
+// 索引构建期间（initialize 还没完成）调用工具必须回落 ErrIndexBuilding + 替代方案提示 ——
+// Agent 靠它决定换工具还是重试。
 func TestCallToolBeforeReadyIsIndexBuilding(t *testing.T) {
-	// 进程活着但 initialized 还没置上 —— 就是 codeseek 索引构建期的真实形状。
 	c := startFakeClient(t, "plain")
 	c.initialized.Store(false)
 
@@ -618,13 +580,11 @@ func TestMCPClient_ShutdownIsIdempotent(t *testing.T) {
 	if c.IsAlive() {
 		t.Error("Shutdown 之后 IsAlive() 仍为 true")
 	}
-	// InitError 只描述"初始化那次尝试"的结论：启动成功过就恒为 nil，
-	// Shutdown 不能事后改写它（否则 app 层会把"已就绪后关闭"误判成"从未配上"）。
+	// InitError 只描述初始化那次尝试：启动成功过就恒为 nil，Shutdown 不能事后改写它。
 	if err := c.InitError(); err != nil {
 		t.Errorf("InitError() = %v, want nil（初始化当时是成功的）", err)
 	}
 
-	// ForceShutdown 在已停的客户端上同样无害。
 	c.ForceShutdown()
 }
 
@@ -635,11 +595,8 @@ func TestMCPClient_ForceShutdownKillsSubprocess(t *testing.T) {
 	c.ForceShutdown()
 	c.ForceShutdown() // 幂等
 
-	// 进程必须真的没了（kill + Wait 会写下 ProcessState），
-	// 否则 codeseek 会留下孤儿进程与索引锁。
-	// 唯一的强不变量：进程已被 Wait 收尸（ProcessState 非空），不留僵尸/孤儿。
-	// 不断言死法 —— stdin 先关闭时子进程可能已经自己退出 0，Kill() 就只是空跑；
-	// 真实 codeseek 的退出时机同样不由我们决定。
+	// 唯一的强不变量：进程已被 Wait 收尸（ProcessState 非空），否则留下孤儿 codeseek 与索引锁；
+	// 不断言死法 —— stdin 先关闭时子进程可能已经自己退出 0，Kill() 只是空跑。
 	if ps := c.cmd.ProcessState; ps == nil {
 		t.Errorf("pid %d 的 ProcessState = nil, want 已被 Wait 收尸（否则留下孤儿 codeseek）", pid)
 	}
@@ -650,9 +607,7 @@ func TestMCPClient_ForceShutdownKillsSubprocess(t *testing.T) {
 
 func TestNewMCPClientDefaults(t *testing.T) {
 	c := NewMCPClient(MCPClientConfig{BinaryPath: "/nope"})
-	// 两份配置模板都承诺 "request_timeout ≤0 → 30"，兑现点就在构造函数里：
-	// 兜底留在调用方（以前 app.go 抄了一份 30，而客户端从不读它）等于
-	// "配置写了但没人读"（AGENTS.md §11 坑 25）。
+	// 配置模板承诺 "request_timeout ≤0 → 30"，兜底兑现点只在构造函数里（AGENTS.md §11 坑 25）。
 	if c.cfg.RequestTimeout != defaultMCPRequestTimeout {
 		t.Errorf("cfg.RequestTimeout = %v, want 兜底 %v", c.cfg.RequestTimeout, defaultMCPRequestTimeout)
 	}
@@ -668,7 +623,6 @@ func TestNewMCPClientDefaults(t *testing.T) {
 	if err := c.InitError(); err != nil {
 		t.Errorf("还没尝试初始化就报 InitError: %v", err)
 	}
-	// WaitForReady 在没人 markReady 时必须能被 ctx 解栈。
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	if err := c.WaitForReady(ctx); !errors.Is(err, context.DeadlineExceeded) {
