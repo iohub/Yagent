@@ -486,8 +486,9 @@ type model struct {
 	thinklinkNotice string
 
 	// rolloutSourcePath 是当前 tab 那份 rollout 的物理路径：b 键 fork 时按它重读前缀。
-	// 只有 /resume 恢复出来的会话有值（见 restoreFromRollout），:hist 载入与全新会话都是空串 ——
-	// 没有文件就没有可截断的历史，fork 只能用提示拒绝。
+	// 只有 /resume 恢复出来的会话有值（见 restoreFromRollout），:hist 载入与全新会话都是空串。
+	// 空串不等于不能 fork：:hist 载入的会话按快照条目的 MemCut（消息边界）切，见
+	// tui_thinklink_fork.go startThinklinkFork 的两条切点来源。
 	rolloutSourcePath string
 	// forkPending 是"前缀读的 cmd 还在飞"的旗标：连按 b 不许并发发起两次 fork。
 	forkPending bool

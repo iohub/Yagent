@@ -362,8 +362,9 @@ func restoreFromRollout(m *model, mem *memory.ConversationMemory, info memory.Ro
 		}
 		m.thinklinkEntries = restored
 	}
-	// 这份会话的 fork 切点来源。只有 /resume 恢复出来的 tab 有它 —— applyRestoredMemory 清场时
-	// 会置空（:hist 载入的会话与全新会话因此都不可 fork，b 键只能用提示拒绝）。
+	// 这份会话的 fork 切点来源之一。只有 /resume 恢复出来的 tab 有它 —— applyRestoredMemory
+	// 清场时会置空（:hist 载入的会话与全新会话因此没有 rollout 来源；:hist 的 fork 走
+	// 快照条目的 MemCut，全新会话没有可切的节点，b 键只能用提示拒绝，见 tui_thinklink_fork.go）。
 	m.rolloutSourcePath = path
 
 	if state := info.FinishState(); state == memory.FinishInterrupted {
@@ -590,8 +591,9 @@ func applyRestoredMemory(m *model, mem *memory.ConversationMemory, taskID, proje
 	m.timelineCacheKey = ""
 	m.thinklinkEntries = nil
 	m.thinklinkAgentFilter = ""
-	// 清场同时吊销 fork 资格：新载入的会话还没拿到自己的 rollout 路径，
+	// 清场同时吊销 rollout 切点：新载入的会话还没拿到自己的 rollout 路径，
 	// 留着上一个会话的路径就会拿错文件当前缀读（restoreFromRollout 恢复流程末尾再写回来）。
+	// 注意这只吊销"按行切"：下面重建出的条目自带 MemCut，:hist 载入的会话因此仍可按内存切 fork。
 	m.rolloutSourcePath = ""
 	if m.toolCallEntries == nil {
 		m.toolCallEntries = make(map[string]*ToolEntry)
@@ -660,8 +662,11 @@ func applyRestoredMemory(m *model, mem *memory.ConversationMemory, taskID, proje
 				Kind:      "user_input",
 				Content:   msg.Content,
 				Timestamp: msg.Timestamp,
-				// 从消息块重建的条目没有 rollout 序号 —— 不可 fork（fork 切点只认落盘事件行）。
+				// 从消息块重建的条目没有 rollout 序号（不能按行切），但能按内存快照切：
+				// 这条用户输入自己算在上下文里（切点 = 该消息下标 + 1），与真实写序
+				// （thinklink_entry 先于 human 的 response_item）下"含这条用户输入"的语义一致。
 				RolloutOrdinal: -1,
+				MemCut:         i + 1,
 			})
 
 		case memory.MessageTypeAssistant:
@@ -686,8 +691,11 @@ func applyRestoredMemory(m *model, mem *memory.ConversationMemory, taskID, proje
 					Content:   block,
 					Timestamp: msg.Timestamp,
 					Step:      assistantTurn,
-					// 同 user_input：消息块重解析出的条目没有 rollout 序号。
+					// 同 user_input：没有 rollout 序号，但能按内存快照切 —— 不含这条
+					// assistant 消息自己（切点 = 该消息下标），与落盘序（thinklink_entry
+					// 先于同 step 的 assistant response_item）一致。
 					RolloutOrdinal: -1,
+					MemCut:         i,
 				})
 			}
 			for _, tc := range msg.ToolCalls {

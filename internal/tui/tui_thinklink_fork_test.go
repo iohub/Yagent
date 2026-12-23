@@ -647,3 +647,291 @@ func TestThinklinkFork_MainUpdateFallbackHandlesMsg(t *testing.T) {
 		t.Errorf("thinklinkNotice = %q after an unrelated key, want empty", m3.thinklinkNotice)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// :hist 会话的 fork（按内存快照的消息边界切）——它没有 rollout 文件，
+// rolloutSourcePath 被 applyRestoredMemory 置空，RolloutOrdinal 恒 -1。
+// ---------------------------------------------------------------------------
+
+// histSourceModel 造一个"刚从 :hist 载入"的会话：restoreSession（tui_history.go）的两步
+// —— applyRestoredMemory + adoptRestoredBoard —— 但没有 rollout 文件。
+//
+// 消息与重建出的条目（4 条消息 → 3 条 thinklink 条目）：
+//
+//	msg[0] human "first ask"                          → tl#0 user_input    MemCut 1
+//	msg[1] assistant "<thought>…</thought>answer one" → tl#1 thought_plan  MemCut 1
+//	msg[2] human "second ask"                         → tl#2 user_input    MemCut 3
+//	msg[3] assistant "answer two"                     → （无 thought 块，不出条目）
+func histSourceModel(t *testing.T) *model {
+	t.Helper()
+	m := tabTestModel(t, 120, 40)
+	m.taskManager = http.NewTaskManager(nil, 0)
+	mem := memory.NewConversationMemory(0)
+	mem.AddHumanMessage("first ask")
+	mem.AddAssistantMessage("<thought>\ngoal: g\nstep: s\nreason: r\nplan:\n- [ ] p1\n</thought>\nanswer one", nil)
+	mem.AddHumanMessage("second ask")
+	mem.AddAssistantMessage("answer two", nil)
+	applyRestoredMemory(m, mem, "task-hist", "/repo", "Loaded")
+	m.adoptRestoredBoard("", "task-hist")
+	return m
+}
+
+// 重建条目必须带内存切点：user_input 含它自己（下标+1）、thought_plan 不含它所属的
+// assistant 消息（下标）—— 与真实落盘序 thinklink_entry 先于对应 response_item 一致。
+func TestThinklinkFork_HistEntriesCarryMemoryCut(t *testing.T) {
+	m := histSourceModel(t)
+	if m.rolloutSourcePath != "" {
+		t.Fatalf("rolloutSourcePath = %q, want empty（:hist 载入的会话没有 rollout 文件）", m.rolloutSourcePath)
+	}
+	if len(m.thinklinkEntries) != 3 {
+		t.Fatalf("thinklinkEntries = %d, want 3", len(m.thinklinkEntries))
+	}
+	wants := []struct {
+		kind   string
+		memCut int
+	}{
+		{"user_input", 1},
+		{"thought_plan", 1},
+		{"user_input", 3},
+	}
+	for i, w := range wants {
+		e := m.thinklinkEntries[i]
+		if e.Kind != w.kind || e.MemCut != w.memCut {
+			t.Errorf("entry[%d] = {%s MemCut=%d}, want {%s MemCut=%d}", i, e.Kind, e.MemCut, w.kind, w.memCut)
+		}
+		if e.RolloutOrdinal != -1 {
+			t.Errorf("entry[%d].RolloutOrdinal = %d, want -1（重建条目没有 rollout 序号）", i, e.RolloutOrdinal)
+		}
+	}
+}
+
+// :hist 会话在第 0 条（user_input "first ask"）fork：同步落 tab，不返回任何 cmd。
+func TestThinklinkFork_HistSessionForksByMemoryCut(t *testing.T) {
+	m := histSourceModel(t)
+	origTab := m.sessionTabs[m.activeSessionIdx]
+	origTabCount := len(m.sessionTabs)
+	origSessionID := m.sessionID
+	origTaskID := m.currentTask.ID
+
+	enterThinklinkMode(m)
+	m.thinklinkCursor = 0
+
+	_, cmd := thinklinkFullscreenUpdate(keyMsgFor("b"), m)
+	if cmd != nil {
+		t.Fatal("b on a :hist node must not schedule a rollout read（memory 切点是同步的）")
+	}
+	if m.forkPending {
+		t.Error("forkPending = true, want false（memory 路径没有异步读，旗标不该挂上）")
+	}
+	if m.thinklinkMode {
+		t.Fatal("thinklinkMode = true, want false（fork 先退出全屏，新 tab 的正文不该压在全屏下面）")
+	}
+
+	// ── 新 tab ──
+	if len(m.sessionTabs) != origTabCount+1 {
+		t.Fatalf("sessionTabs = %d, want %d", len(m.sessionTabs), origTabCount+1)
+	}
+	if m.activeSessionIdx != origTabCount {
+		t.Fatalf("activeSessionIdx = %d, want %d（fork tab 必须上位）", m.activeSessionIdx, origTabCount)
+	}
+	forkTab := m.sessionTabs[m.activeSessionIdx]
+	if forkTab.id == origTab.id {
+		t.Errorf("fork tab reused tab id %d", forkTab.id)
+	}
+	if forkTab.sessionID == origSessionID {
+		t.Error("fork tab shares the source board (sessionID) — fork 是新会话，便签板必须另起")
+	}
+	if m.sessionID != forkTab.sessionID {
+		t.Errorf("m.sessionID = %q, want the fork tab's own %q", m.sessionID, forkTab.sessionID)
+	}
+	if forkTab.title != "Fork #1" {
+		t.Errorf("fork tab title = %q, want %q", forkTab.title, "Fork #1")
+	}
+
+	// ── 截断记忆：MemCut = 1 → 只有第一条 [first ask] ──
+	if m.currentTask == nil {
+		t.Fatal("currentTask = nil, want the forked task")
+	}
+	if m.currentTask.ID == origTaskID {
+		t.Errorf("fork task reused task ID %q — taskManager 里两个任务会同 ID 互相覆盖", origTaskID)
+	}
+	if !strings.HasPrefix(m.currentTask.ID, "task-hist-fork1-") {
+		t.Errorf("fork task ID = %q, want the task-hist-fork1-<uuid> shape", m.currentTask.ID)
+	}
+	if m.currentTask.ProjectDir != "/repo" {
+		t.Errorf("fork task ProjectDir = %q, want /repo", m.currentTask.ProjectDir)
+	}
+	if n := m.currentTask.Memory.Size(); n != 1 {
+		t.Fatalf("fork memory = %d, want 1（MemCut=1）", n)
+	}
+	msgs := m.currentTask.Memory.Snapshot()
+	if len(msgs) != 1 || msgs[0].Type != memory.MessageTypeHuman || msgs[0].Content != "first ask" {
+		t.Errorf("fork memory = %+v, want [human first ask]", msgs)
+	}
+
+	// ── 截断 thinklink：含选中节点自己，且 MemCut 跟着搬（还能继续 fork）──
+	if len(m.thinklinkEntries) != 1 {
+		t.Fatalf("thinklinkEntries = %d, want 1", len(m.thinklinkEntries))
+	}
+	if e := m.thinklinkEntries[0]; e.Kind != "user_input" || e.MemCut != 1 || e.Content != "first ask" {
+		t.Errorf("fork entry[0] = %+v, want the user_input cut node with MemCut 1", e)
+	}
+	if m.thinklinkCursor != 0 {
+		t.Errorf("thinklinkCursor = %d, want 0", m.thinklinkCursor)
+	}
+	if m.thinklinkAgentFilter != "" {
+		t.Errorf("thinklinkAgentFilter = %q, want empty", m.thinklinkAgentFilter)
+	}
+
+	// ── 会话状态：memory fork 没有 rollout 来源，也不是"续跑被中断的会话" ──
+	if m.rolloutSourcePath != "" {
+		t.Errorf("rolloutSourcePath = %q, want empty（memory fork 没有 rollout 文件）", m.rolloutSourcePath)
+	}
+	if m.resumedFromRollout {
+		t.Error("resumedFromRollout = true — fork 是新会话，不是续跑被中断的会话")
+	}
+	if m.resumedDelegationPath != "" {
+		t.Errorf("resumedDelegationPath = %q, want empty", m.resumedDelegationPath)
+	}
+	if !strings.Contains(m.infoMsg, "Forked at thinklink node #1 (1 messages)") {
+		t.Errorf("infoMsg = %q, want the fork summary", m.infoMsg)
+	}
+	// 正文只重建截断后的那一条消息。
+	if len(m.logEntries) != 1 || m.logEntries[0].content != "first ask" {
+		t.Errorf("logEntries = %+v, want just [first ask]", m.logEntries)
+	}
+
+	// ── 原 tab 分毫不动 ──
+	if origTab.sessionID != origSessionID {
+		t.Errorf("source tab sessionID changed to %q", origTab.sessionID)
+	}
+	if origTab.rolloutSourcePath != "" {
+		t.Errorf("source tab rolloutSourcePath = %q, want empty", origTab.rolloutSourcePath)
+	}
+	if len(origTab.thinklinkEntries) != 3 {
+		t.Errorf("source tab thinklinkEntries = %d, want 3", len(origTab.thinklinkEntries))
+	}
+}
+
+// 切在 thought_plan 上：MemCut = 1（不含它所属的 assistant 消息）→ 记忆 1 条、条目 2 条。
+func TestThinklinkFork_HistThoughtPlanCutExcludesOwnAssistant(t *testing.T) {
+	m := histSourceModel(t)
+	enterThinklinkMode(m)
+	m.thinklinkCursor = 1 // thought_plan（来自 msg[1]）
+
+	_, cmd := thinklinkFullscreenUpdate(keyMsgFor("b"), m)
+	if cmd != nil {
+		t.Fatal("b on a :hist thought_plan node must not schedule a rollout read")
+	}
+	if n := m.currentTask.Memory.Size(); n != 1 {
+		t.Fatalf("fork memory = %d, want 1（切点不含这条 assistant 消息）", n)
+	}
+	if len(m.thinklinkEntries) != 2 {
+		t.Fatalf("thinklinkEntries = %d, want 2（user_input + thought_plan）", len(m.thinklinkEntries))
+	}
+	if e := m.thinklinkEntries[1]; e.Kind != "thought_plan" || e.MemCut != 1 {
+		t.Errorf("fork entry[1] = %+v, want thought_plan with MemCut 1", e)
+	}
+	if title := m.sessionTabs[m.activeSessionIdx].title; title != "Fork #2" {
+		t.Errorf("fork tab title = %q, want %q", title, "Fork #2")
+	}
+	if !strings.Contains(m.infoMsg, "Forked at thinklink node #2 (1 messages)") {
+		t.Errorf("infoMsg = %q, want the fork summary", m.infoMsg)
+	}
+}
+
+// 切在最后一条 user_input 上：MemCut = 3（含之前的两轮）→ 记忆 3 条。
+func TestThinklinkFork_HistLastUserInputCutKeepsThreeMessages(t *testing.T) {
+	m := histSourceModel(t)
+	enterThinklinkMode(m)
+	m.thinklinkCursor = 2 // user_input "second ask"（来自 msg[2]）
+
+	_, cmd := thinklinkFullscreenUpdate(keyMsgFor("b"), m)
+	if cmd != nil {
+		t.Fatal("b on a :hist user_input node must not schedule a rollout read")
+	}
+	if n := m.currentTask.Memory.Size(); n != 3 {
+		t.Fatalf("fork memory = %d, want 3（MemCut=3：first ask / answer one / second ask）", n)
+	}
+	msgs := m.currentTask.Memory.Snapshot()
+	if msgs[0].Content != "first ask" || msgs[2].Content != "second ask" || msgs[2].Type != memory.MessageTypeHuman {
+		t.Errorf("fork memory = %+v, want [first ask, answer one, second ask]", msgs)
+	}
+	if len(m.thinklinkEntries) != 3 {
+		t.Fatalf("thinklinkEntries = %d, want 3", len(m.thinklinkEntries))
+	}
+}
+
+// fork 出来的 tab 还能再 fork：快照条目自带 MemCut，按同一份（已截断的）memory 再切一次。
+func TestThinklinkFork_HistForkOfForkWorks(t *testing.T) {
+	m := histSourceModel(t)
+	enterThinklinkMode(m)
+	m.thinklinkCursor = 2 // 切到 user_input MemCut=3 → 新会话 3 条消息、3 条条目
+	_, cmd := thinklinkFullscreenUpdate(keyMsgFor("b"), m)
+	if cmd != nil {
+		t.Fatal("first :hist fork must not schedule a read")
+	}
+	if len(m.sessionTabs) != 2 || len(m.thinklinkEntries) != 3 {
+		t.Fatalf("first fork: tabs=%d entries=%d, want 2/3", len(m.sessionTabs), len(m.thinklinkEntries))
+	}
+
+	enterThinklinkMode(m)
+	m.thinklinkCursor = 1 // 同一份快照里的 thought_plan（MemCut=1）
+	_, cmd2 := thinklinkFullscreenUpdate(keyMsgFor("b"), m)
+	if cmd2 != nil {
+		t.Fatal("fork of a :hist fork must not schedule a read")
+	}
+	if len(m.sessionTabs) != 3 {
+		t.Errorf("sessionTabs = %d, want 3 (source + 2 forks)", len(m.sessionTabs))
+	}
+	if len(m.thinklinkEntries) != 2 {
+		t.Errorf("thinklinkEntries = %d, want 2", len(m.thinklinkEntries))
+	}
+	if n := m.currentTask.Memory.Size(); n != 1 {
+		t.Errorf("second fork memory = %d, want 1（前 1 条消息）", n)
+	}
+	if m.rolloutSourcePath != "" {
+		t.Errorf("rolloutSourcePath = %q, want empty", m.rolloutSourcePath)
+	}
+}
+
+// 不可 fork 的两条拒绝路径：节点没有内存切点（实时事件条目），以及没有会话记忆。
+func TestThinklinkFork_HistRejectsWithoutMemoryCut(t *testing.T) {
+	// 1) 节点没有内存切点（模拟实时事件条目：MemCut 0 / RolloutOrdinal -1）。
+	m := histSourceModel(t)
+	m.thinklinkEntries[0].MemCut = 0
+	m.thinklinkEntries[0].RolloutOrdinal = -1
+	enterThinklinkMode(m)
+	m.thinklinkCursor = 0
+
+	_, cmd := thinklinkFullscreenUpdate(keyMsgFor("b"), m)
+	if cmd != nil {
+		t.Fatal("a node with neither rollout position nor memory cut must not schedule a read")
+	}
+	if !strings.Contains(m.thinklinkNotice, "no rollout position") ||
+		!strings.Contains(m.thinklinkNotice, "memory cut") {
+		t.Errorf("thinklinkNotice = %q, want the missing-cut reason", m.thinklinkNotice)
+	}
+	if len(m.sessionTabs) != 1 {
+		t.Errorf("sessionTabs = %d, want 1（拒绝不许开新 tab）", len(m.sessionTabs))
+	}
+	if !m.thinklinkMode {
+		t.Error("thinklinkMode = false after a rejected fork（拒绝时不该退出全屏）")
+	}
+
+	// 2) 没有会话记忆（currentTask == nil）：仍然只给提示，不建 tab。
+	m2 := histSourceModel(t)
+	m2.currentTask = nil
+	enterThinklinkMode(m2)
+	m2.thinklinkCursor = 0
+	_, cmd2 := thinklinkFullscreenUpdate(keyMsgFor("b"), m2)
+	if cmd2 != nil {
+		t.Fatal("b without session memory must not schedule anything")
+	}
+	if !strings.Contains(m2.thinklinkNotice, "no session memory to fork from") {
+		t.Errorf("thinklinkNotice = %q, want the missing-memory reason", m2.thinklinkNotice)
+	}
+	if len(m2.sessionTabs) != 1 {
+		t.Errorf("sessionTabs = %d, want 1", len(m2.sessionTabs))
+	}
+}

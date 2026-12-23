@@ -154,6 +154,14 @@ type ThinklinkEntry struct {
 	// RolloutOrdinal 是这条 entry 在其来源 rollout 文件里是第几条 thinklink_entry（0-based）——
 	// fork（全屏按 b）靠它定位切点行，memory.ReadRolloutMemoryToThinklink 停在同一行上。
 	// 只有 /resume 从 RolloutInfo.ThinklinkEntries 转换出来的条目带有效值（= 该条的下标）；
-	// 实时事件与从消息块重建的条目一律 -1 —— 它们没有可截断的文件，因此不可 fork。
+	// 实时事件与从消息块重建的条目一律 -1。
 	RolloutOrdinal int
+	// MemCut 是「按内存快照切」的 fork 切点：源 memory 快照的前 MemCut 条消息即该节点之前的
+	// 上下文（>0 才有效；0 = 没有内存切点，如实时事件与 /resume 的 rollout 条目）。
+	// 只有 applyRestoredMemory 从消息块重建的条目带值（:hist 载入的会话没有 rollout 文件，
+	// 只能按消息边界切）：
+	//   - user_input：该 human 消息下标 + 1（含这条用户输入自己）；
+	//   - thought_plan：该 assistant 消息下标（不含这条 assistant 消息，与真实落盘序
+	//     thinklink_entry 先于同 step 的 assistant response_item 一致）。
+	MemCut int
 }

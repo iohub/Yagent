@@ -922,7 +922,8 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 				Kind:    stringFromEventMap(contentMap, "kind"),
 				Agent:   stringFromEventMap(contentMap, "agent"),
 				Content: stringFromEventMap(contentMap, "content"),
-				// 实时事件没有 rollout 坐标（这次会话还没落盘、更谈不上第几条）⇒ 不可 fork。
+				// 实时事件既没有 rollout 坐标（这次会话还没落盘、更谈不上第几条），也没有内存切点
+				// （条目是从消息块重建的才会带 MemCut，实时条目没有那条消息的下标）⇒ 不可 fork。
 				RolloutOrdinal: -1,
 			}
 			if e.Agent == "" {
