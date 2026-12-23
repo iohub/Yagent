@@ -16,26 +16,13 @@ import (
 	"yagent/internal/plasma"
 )
 
-// 本文件是 P9b 的三条 E2E（设计稿 §11 / §1.3 第 4、9 条），全部**只 mock 模型与子进程**：
-//
-//	链路① 生成 → 编译 → --fix 重生成 → 注册 → 执行 → 遥测
-//	链路② 越权 → 升级门 → 用户批准（按 hash） → 新 hash 失效
-//	链路③ store 被改一字节 → 加载期拒载，其余 Agent 照常加载
-//
-// 真到什么程度：真 Store（内容寻址 + hash 重算）、真 trampoline 驱动器（spawn/--fix/
-// diagnostics 契约）、真 RunAgentLoop（scripted 只回答 LLM 响应）、真
-// telemetry.jsonl（app 里装的 PlasmaTelemetrySink 是同一份函数）。
-//
-// 为什么子进程用 /bin/sh 假 python 而不起真 zipapp：生成质量与 Python 包属 P10 与 5b；
-// 这里钉的是 Go 侧契约（argv 形状、diagnostics 落盘、账本字段），起真解释器只会让用例
-// 依赖部署状态。trampoline_test.go 已用同一套假 python 打通了契约层，这里把它接到
-// Director 的完整事务上。
-//
-// 每条用例都 t.Setenv("HOME", …)：telemetry/rollout/blackboard 都按 $HOME 定位，
-// 不拥有自己的目录就会把测试数据写进开发机的 ~/.yagent（坑 23）。
+// 本文件是 P9b 的三条 E2E（设计稿 §11 / §1.3 第 4、9 条），**只 mock 模型与子进程**：链路① 生成 → 编译 → --fix 重生成 →
+// 注册 → 执行 → 遥测；链路② 越权 → 升级门 → 按 hash 批准 → 新 hash 失效；链路③ store 被改一字节 → 加载期拒载，其余照常加载。
+// Store、trampoline 驱动器、RunAgentLoop、telemetry.jsonl 全是真的。子进程用 /bin/sh 假 python：钉的是 Go 侧契约
+// （argv 形状、diagnostics 落盘、账本字段），起真解释器只会让用例依赖部署状态。每条用例都 t.Setenv("HOME", …) ——
+// telemetry/rollout/blackboard 都按 $HOME 定位，否则会把测试数据写进开发机的 ~/.yagent（坑 23）。
 
-// plasmaSpecEscalating 请求 run_bash（SysExec，在 PlasmaPalette 之外）：
-// 阶段 2 会拒掉这个工具并报 PLS-201，阶段 3 记 PLS-210 + EscalationRequired。
+// plasmaSpecEscalating 请求 run_bash（SysExec，在 PlasmaPalette 之外）：阶段 2 拒掉并报 PLS-201，阶段 3 记 PLS-210 + EscalationRequired。
 const plasmaSpecEscalating = `{
   "thinking": "要验证命令注入必须有 shell",
   "agent_name": "Security Auditor",
@@ -62,8 +49,7 @@ const plasmaSpecReadOnlyAuditor = `{
   "task_for_agent": "审计 internal/security 的注入风险"
 }`
 
-// recordingPlasmaGen 包住真 trampoline，记下每次 Generate 的观测（Attempts 是
-// "--fix 真的发生过"的直接证据：Attempts==2 只可能来自首轮编译失败后的重生成）。
+// recordingPlasmaGen 包住真 trampoline，记下每次 Generate 的观测（Attempts==2 是"--fix 真的发生过"的直接证据）。
 type recordingPlasmaGen struct {
 	inner   PlasmaGenerator
 	results []*TrampolineResult
@@ -85,11 +71,8 @@ func (g *recordingPlasmaGen) Generate(ctx context.Context, task, note string) (*
 
 func (g *recordingPlasmaGen) calls() int { return g.n }
 
-// withUsage 给一条脚本响应挂上 token 计数。
-//
-// 必须显式挂：遥测的 `tokens_in` 来自 AgentResult.Usage，而 scripted.TextResponse 不带
-// usage —— 真实 provider 必带。链路①要断言 `tokens_in > 0`（§1.3 第 9 条：三个字段
-// 都非零，否则就是"加了字段没人填"），所以这里补上真实形态。
+// withUsage 给一条脚本响应挂上 token 计数：遥测的 `tokens_in` 来自 AgentResult.Usage，而 scripted.TextResponse 不带 usage
+// （真实 provider 必带），链路①要断言 `tokens_in > 0`（§1.3 第 9 条）。
 func withUsage(resp *llm.Response, in, out int64) *llm.Response {
 	resp.Usage = &llm.TokenUsage{
 		PromptTokens: in, CompletionTokens: out,
@@ -98,10 +81,8 @@ func withUsage(resp *llm.Response, in, out int64) *llm.Response {
 	return resp
 }
 
-// putPlasmaSpec 把一份 spec 走 Elaborate → Compile → Store.Put，返回 hash 与编译报告。
-//
-// 为什么先 Compile 再 Put：阶段 1 会补齐自动结构夹具，而 hash 必须对**落盘的那份字节**
-// 计算 —— 补齐前算出来的 hash 与 store 里的不是同一份。
+// putPlasmaSpec 把一份 spec 走 Elaborate → Compile → Store.Put，返回 hash 与编译报告；必须先 Compile 再 Put ——
+// 阶段 1 会补齐自动结构夹具，而 hash 必须对**落盘的那份字节**计算。
 func putPlasmaSpec(t *testing.T, store *plasma.Store, spec string) (string, *plasma.Report) {
 	t.Helper()
 	return putPlasmaSpecWithDefaults(t, store, spec, plasma.DefaultDefaults())
@@ -121,12 +102,8 @@ func putPlasmaSpecWithDefaults(t *testing.T, store *plasma.Store, spec string, d
 	return hash, report
 }
 
-// escalationDefaults 是 Elaborate 的 Defaults 变体：把 shell 从 policy.deny 里去掉。
-//
-// 默认 Deny 是 [fs_write, shell] —— 它与"请求 run_bash"组合会先命中 PLS-206
-// （工具的能力与 deny 冲突），那是另一条判据（自相矛盾的 bundle），会盖住本用例要验的
-// 升级门（ADR-4）。这里只留 fs_write：run_bash 于是变成"声明了、也在注册表里、只是
-// 超出 PlasmaPalette"，正是升级门要处理的那一类。
+// escalationDefaults 是 Elaborate 的 Defaults 变体：把 shell 从 policy.deny 里去掉（默认 [fs_write, shell] 会先命中
+// PLS-206 盖住本用例要验的升级门 ADR-4）；只留 fs_write 后 run_bash 变成"声明了、在注册表里、只是超出 PlasmaPalette"。
 func escalationDefaults() plasma.Defaults {
 	d := plasma.DefaultDefaults()
 	d.Deny = []string{"fs_write"}
@@ -183,10 +160,7 @@ func readStoreMeta(t *testing.T, root, name, hash string) plasma.Meta {
 	return meta
 }
 
-// setPlasmaEnabled 把全局 [plasma] 归到"开着"，并在用例结束时还原。
-//
-// 默认值本来就是开，但 CI 上可能带着 YAGENT_PLASMA=0（急停开关）。加载期读的是
-// config.PlasmaEnabled()，这里把它钉死，避免"用例结果取决于开发机的环境变量"。
+// setPlasmaEnabled 把全局 [plasma] 归到"开着"并在用例结束时还原：CI 上可能带着 YAGENT_PLASMA=0（急停开关），而加载期读的是 config.PlasmaEnabled()。
 func setPlasmaEnabled(t *testing.T) {
 	t.Helper()
 	t.Setenv("YAGENT_PLASMA", "1")
@@ -197,13 +171,7 @@ func setPlasmaEnabled(t *testing.T) {
 	t.Cleanup(func() { _ = config.SetGlobalPlasma(old, config.PlasmaPresence{}) })
 }
 
-// ─── 链路① 生成 → --fix → 注册 → 执行 → 遥测 ──────────────────────────────
-
-// TestE2E_Plasma_GenerateFixRegisterRunTelemetry 钉住整条在线事务与账本字段。
-//
-// 失败模式全是静默的：--fix 没发出去（首轮坏 bundle 被判死）、注册没进工具面（模型
-// 看不见新 Agent）、循环没真跑（steps=0 但账本照样有一行）、遥测三个字段全零
-// （§1.3 第 9 条明写要防的那个）。
+// TestE2E_Plasma_GenerateFixRegisterRunTelemetry 钉住整条在线事务与账本字段：失败模式全是静默的（--fix 没发出去、注册没进工具面、循环没真跑、遥测三个字段全零）。
 func TestE2E_Plasma_GenerateFixRegisterRunTelemetry(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	setPlasmaEnabled(t)
@@ -211,8 +179,7 @@ func TestE2E_Plasma_GenerateFixRegisterRunTelemetry(t *testing.T) {
 	workDir := t.TempDir()
 	storeRoot := t.TempDir()
 
-	// 假 python：首轮写幻觉工具名 bundle（exit 0 ⇒ 交给 Go 侧编译），
-	// 第二轮必须看到 diagnostics.json（含 PLS-101）且 argv 带 --fix，才写合法 bundle。
+	// 假 python：首轮写幻觉工具名 bundle（exit 0 ⇒ 交给 Go 侧编译），第二轮必须看到 diagnostics.json（含 PLS-101）且 argv 带 --fix 才写合法 bundle。
 	script := writeFakePython(t, `
 if [ -f "$WD/diagnostics.json" ]; then
   case " $* " in
@@ -235,8 +202,7 @@ exit 0
 			toolCallStep("delegate_meta", map[string]interface{}{
 				"task": "生成一个安全审计 Agent 并让它审计 internal/security",
 			}),
-			// 生成之后必须**当场可委派**：这一步会失败在"注册没进工具面"或
-			// "加载期坐标没登记"上（后者让账本没有 hash/grade）。
+			// 生成之后必须**当场可委派**：这一步会失败在"注册没进工具面"或"加载期坐标没登记"上（后者让账本没有 hash/grade）。
 			toolCallStep("delegate_security_auditor", map[string]interface{}{
 				"task": "复读一遍审计结论",
 			}),
@@ -248,8 +214,7 @@ exit 0
 		},
 	})
 
-	// 真 trampoline：Spawner 是 /bin/sh 假 python，LLM 用同一个 scripted 引擎
-	// （假脚本不请求采样，所以它不会被调用 —— 这正是"编译失败走 --fix 而不是重采样"）。
+	// 真 trampoline：Spawner 是 /bin/sh 假 python，LLM 用同一个 scripted 引擎（假脚本不请求采样 —— 这正是"编译失败走 --fix 而不是重采样"）。
 	tr, gcBase := newTestTrampoline(t, script, engine, nil)
 	gen := &recordingPlasmaGen{inner: tr}
 
@@ -349,10 +314,7 @@ exit 0
 	}
 }
 
-// ─── 链路② 越权 → 升级门 → 按 hash 批准 → 新 hash 失效 ────────────────────
-
-// approveConfirmer / rejectConfirmer 是 UserConfirmer 的两个极简实现：
-// 升级门只关心"问到了、回答是什么"，与消息总线无关（窄接口的全部意义）。
+// approveConfirmer / rejectConfirmer 是 UserConfirmer 的两个极简实现：升级门只关心"问到了、回答是什么"，与消息总线无关。
 type approveConfirmer struct {
 	questions int
 	lastQ     string
@@ -371,9 +333,8 @@ func (c *rejectConfirmer) RequestConfirmation(_ context.Context, _, _ string, _ 
 	return "no", nil
 }
 
-// TestE2E_Plasma_EscalationGateApprovalIsPerHash 钉住 ADR-4 的三段：
-// 未批准 ⇒ provisional + 不可自动委派 + 越权工具不在工具面；批准 ⇒ 按 hash 记；
-// 新 hash ⇒ 批准自然失效（不是被删，而是不适用）。
+// TestE2E_Plasma_EscalationGateApprovalIsPerHash 钉住 ADR-4 的三段：未批准 ⇒ provisional + 不可自动委派 + 越权工具不在工具面；
+// 批准 ⇒ 按 hash 记；新 hash ⇒ 批准自然失效（不是被删，而是不适用）。
 func TestE2E_Plasma_EscalationGateApprovalIsPerHash(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	setPlasmaEnabled(t)
@@ -466,8 +427,7 @@ func TestE2E_Plasma_EscalationGateApprovalIsPerHash(t *testing.T) {
 		t.Fatal("批准没有写进 meta.json：重启后同一份 bundle 会再次不可用")
 	}
 
-	// 3) 新 hash ⇒ 批准自然失效。用**新实例**加载，模拟重启（同实例不会覆盖已注册的
-	//    Agent：bundle 不可变、执行器不能被悄悄换掉）。
+	// 3) 新 hash ⇒ 批准自然失效。用**新实例**加载模拟重启（同实例不会覆盖已注册的 Agent：bundle 不可变）。
 	hashB, _ := putPlasmaSpecWithDefaults(t, store,
 		strings.Replace(plasmaSpecEscalating,
 			"suspected command injection", "suspected filename injection", 1), escalationDefaults())
@@ -496,10 +456,7 @@ func TestE2E_Plasma_EscalationGateApprovalIsPerHash(t *testing.T) {
 	}
 }
 
-// ─── 链路③ 篡改拒载 ──────────────────────────────────────────────────────
-
-// TestE2E_Plasma_TamperedBundleIsRejectedOthersStillLoad 钉住 §1.3 第 4 条：
-// 改一个字节 ⇒ 加载期 hash 重算不符（PLS-701）⇒ 该 Agent 不注册，其余照常加载。
+// TestE2E_Plasma_TamperedBundleIsRejectedOthersStillLoad 钉住 §1.3 第 4 条：改一个字节 ⇒ 加载期 hash 重算不符（PLS-701）⇒ 该 Agent 不注册，其余照常加载。
 func TestE2E_Plasma_TamperedBundleIsRejectedOthersStillLoad(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	setPlasmaEnabled(t)
@@ -512,8 +469,7 @@ func TestE2E_Plasma_TamperedBundleIsRejectedOthersStillLoad(t *testing.T) {
 	hashAlpha, _ := putPlasmaSpec(t, store, specAlpha)
 	putPlasmaSpec(t, store, specBeta)
 
-	// 改一字节但保持 JSON 合法：把 prompt 里的一个词换掉。改坏结构会让 Load 失败在
-	// parse 而不是 hash 比对，那就没验到"篡改检测"这条链。
+	// 改一字节但保持 JSON 合法：把 prompt 里的一个词换掉（改坏结构会让 Load 失败在 parse 而不是 hash 比对，就没验到篡改检测）。
 	bundlePath := filepath.Join(storeRoot, "alpha_auditor", hashAlpha, "bundle.json")
 	raw, err := os.ReadFile(bundlePath)
 	if err != nil {
@@ -562,13 +518,8 @@ func TestE2E_Plasma_TamperedBundleIsRejectedOthersStillLoad(t *testing.T) {
 	}
 }
 
-// ─── 加载期预算（§9.2 的 25ms）──────────────────────────────────────────
-
-// TestE2E_Plasma_LoadStaysWithinFrameBudget 钉住"加载期不阻塞首帧"。
-//
-// §6.5 要求先测量再决定要不要改成首轮惰性加载；没有这条用例，25ms 只是个愿望 ——
-// 一次把 12 份 bundle 全跑阶段 1–3 的改动（或某天有人把它挪进 rebuildSurface 的循环里）
-// 会让首帧变慢而没有任何断言变红。预算与 `plasmaLoadBudget` 同源，改那个常量即改这里。
+// TestE2E_Plasma_LoadStaysWithinFrameBudget 钉住"加载期不阻塞首帧"：§6.5 要求先测量再决定要不要改成首轮惰性加载，
+// 没有这条用例 25ms 只是个愿望。预算与 `plasmaLoadBudget` 同源，改那个常量即改这里。
 func TestE2E_Plasma_LoadStaysWithinFrameBudget(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	setPlasmaEnabled(t)
