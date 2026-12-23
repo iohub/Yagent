@@ -451,6 +451,13 @@ func (m *model) airlineRightSegments() []airlineSegment {
 				bg: airlineColorInfoAltBg, fg: airlineColorInfoAltFg, text: m.currentAgent,
 			})
 		}
+		// 任务已跑多久。只在这一段里出现：空闲态显示它既没信息量又占宽度，
+		// 而"卡住了吗"正是运行时唯一想知道的事。
+		if elapsed := m.latency.elapsed(time.Now()); elapsed >= time.Second {
+			segs = append(segs, airlineSegment{
+				bg: airlineColorInfoBg, fg: airlineColorInfoFg, text: formatTimelineDuration(elapsed),
+			})
+		}
 		// 暂停时 spinner 是假的"还在干活"：换成暂停标记并区分"正在停"与"已停住"（在飞的工具最长要等 defaultToolTimeout(180s) 才到 step 边界）。
 		if label := m.airlinePauseLabel(); label != "" {
 			segs = append(segs, airlineSegment{

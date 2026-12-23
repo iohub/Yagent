@@ -180,7 +180,7 @@ func (e *AnthropicEngine) GenerateContent(ctx context.Context, messages []Messag
 	req := e.buildRequestBody(messages, tools, opts)
 
 	if opts != nil && opts.StreamHandler != nil {
-		return e.streamGenerate(ctx, req, opts.StreamHandler)
+		return e.streamGenerate(ctx, req, opts.StreamHandler, opts.OnToolArgsDelta)
 	}
 
 	return e.nonStreamGenerate(ctx, req)
@@ -374,15 +374,15 @@ func (e *AnthropicEngine) executeRequest(ctx context.Context, req *anthropicRequ
 
 func (e *AnthropicEngine) nonStreamGenerate(ctx context.Context, req *anthropicRequest) (*Response, error) {
 	req.Stream = false
-	return e.retryRequest(ctx, req, false, nil)
+	return e.retryRequest(ctx, req, false, nil, nil)
 }
 
-func (e *AnthropicEngine) streamGenerate(ctx context.Context, req *anthropicRequest, handler StreamHandler) (*Response, error) {
+func (e *AnthropicEngine) streamGenerate(ctx context.Context, req *anthropicRequest, handler StreamHandler, onToolArgsDelta func(index int, deltaBytes int)) (*Response, error) {
 	req.Stream = true
-	return e.retryRequest(ctx, req, true, handler)
+	return e.retryRequest(ctx, req, true, handler, onToolArgsDelta)
 }
 
-func (e *AnthropicEngine) retryRequest(ctx context.Context, req *anthropicRequest, isStream bool, handler StreamHandler) (*Response, error) {
+func (e *AnthropicEngine) retryRequest(ctx context.Context, req *anthropicRequest, isStream bool, handler StreamHandler, onToolArgsDelta func(index int, deltaBytes int)) (*Response, error) {
 	maxRetries := e.cfg.MaxRetries
 	if maxRetries <= 0 {
 		maxRetries = 5
@@ -421,7 +421,7 @@ func (e *AnthropicEngine) retryRequest(ctx context.Context, req *anthropicReques
 			}
 		}
 
-		resp, retriable, err := e.attempt(ctx, req, isStream, handler)
+		resp, retriable, err := e.attempt(ctx, req, isStream, handler, onToolArgsDelta)
 		if err == nil {
 			return resp, nil
 		}
@@ -436,7 +436,7 @@ func (e *AnthropicEngine) retryRequest(ctx context.Context, req *anthropicReques
 
 // attempt 执行一次完整尝试（发请求 + 解析响应）并套上单次尝试上限，total budget 仍在 ctx 上。
 // 流内空闲看门狗判死返回不可重试错误：已等满一整个 idle 窗口，重试只是把同样的等待再来一遍。
-func (e *AnthropicEngine) attempt(ctx context.Context, req *anthropicRequest, isStream bool, handler StreamHandler) (*Response, bool, error) {
+func (e *AnthropicEngine) attempt(ctx context.Context, req *anthropicRequest, isStream bool, handler StreamHandler, onToolArgsDelta func(index int, deltaBytes int)) (*Response, bool, error) {
 	attemptCtx, cancelAttempt := withAttemptTimeout(ctx, e.cfg.RetryAttemptTimeout)
 	defer cancelAttempt()
 
@@ -461,7 +461,7 @@ func (e *AnthropicEngine) attempt(ctx context.Context, req *anthropicRequest, is
 
 	var resp *Response
 	if isStream {
-		resp, err = e.parseStreamResponse(attemptCtx, httpResp.Body, handler, wd)
+		resp, err = e.parseStreamResponse(attemptCtx, httpResp.Body, handler, wd, onToolArgsDelta)
 	} else {
 		resp, err = e.parseNonStreamResponse(httpResp.Body)
 	}
@@ -532,7 +532,7 @@ func (e *AnthropicEngine) convertResponse(ar *anthropicResponse) (*Response, err
 
 // parseStreamResponse 解析 Anthropic SSE 流；wd 是本次尝试的空闲看门狗（可为 nil，nil 上空操作）。
 // 每读到一行就续期 —— 看门狗只关心"有没有字节"，ping、空行都算活着。
-func (e *AnthropicEngine) parseStreamResponse(ctx context.Context, body io.Reader, handler StreamHandler, wd *idleWatchdog) (*Response, error) {
+func (e *AnthropicEngine) parseStreamResponse(ctx context.Context, body io.Reader, handler StreamHandler, wd *idleWatchdog, onToolArgsDelta func(index int, deltaBytes int)) (*Response, error) {
 	scanner := bufio.NewScanner(body)
 	// 1MB 上限：SSE 单行可能非常长（整段工具参数或网关压成一行），512KB 会触发
 	// `bufio.Scanner: token too long`，表象只是"流莫名其妙断了"。
@@ -657,6 +657,11 @@ func (e *AnthropicEngine) parseStreamResponse(ctx context.Context, body io.Reade
 							toolCallByIndex[idx] = &streamToolCall{}
 						}
 						toolCallByIndex[idx].arguments.WriteString(d.PartialJSON)
+						// 参数分片不进 StreamHandler（那里只有正文）：生成长参数期间上层
+						// 唯一的动静就是这条回调。块索引按实际 idx 传，见下方"不保证从 0 连续"。
+						if onToolArgsDelta != nil && len(d.PartialJSON) > 0 {
+							onToolArgsDelta(idx, len(d.PartialJSON))
+						}
 					}
 				}
 

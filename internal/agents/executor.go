@@ -635,7 +635,12 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 			activity.Heartbeat(ctx, "llm:start")
 
 			llmCtx, llmCancel := context.WithTimeout(ctx, llmTimeout)
-			resp, err = cfg.LLM.GenerateContent(llmCtx, messages, defsForStep(), opts)
+			// 闭包里 defer：engine panic 时也要把进度 goroutine 停掉（stop 是幂等的）。
+			resp, err = func() (*llm.Response, error) {
+				stopToolArgs := startToolArgsProgress(ctx, opts, cfg.Publisher, cfg.AgentName)
+				defer stopToolArgs()
+				return cfg.LLM.GenerateContent(llmCtx, messages, defsForStep(), opts)
+			}()
 			llmCancel()
 
 			measured = measured.Refresh(resp, err, len(messages))

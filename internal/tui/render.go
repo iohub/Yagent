@@ -875,6 +875,34 @@ func formatTimelineDuration(d time.Duration) string {
 	return fmt.Sprintf("%.1fm", d.Minutes())
 }
 
+// formatTimelineProgress 是 running 条目上的「模型正在生成长参数」注记：只在有字节计数
+// （ProgressBytes > 0）时出现，形如「生成参数 128KB · 12.3s」。
+//
+// 耗时取**渲染期**时间（time.Since(e.Timestamp)）而不是事件里带的 elapsed_ms：刷新由
+// renderTimelinePanel 的 hasRunning 短路 + 100ms tick 免费驱动，不必为秒数另发事件。
+func formatTimelineProgress(e *TimelineEntry) string {
+	if e == nil || e.ProgressBytes <= 0 {
+		return ""
+	}
+	text := "生成参数 " + formatByteSize(e.ProgressBytes)
+	if elapsed := formatTimelineDuration(time.Since(e.Timestamp)); elapsed != "" {
+		text += " · " + elapsed
+	}
+	return text
+}
+
+// formatByteSize 把字节数压成人类可读的一档：B / KB / MB。
+func formatByteSize(n int) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%dB", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%dKB", n/1024)
+	default:
+		return fmt.Sprintf("%.1fMB", float64(n)/(1024*1024))
+	}
+}
+
 func RenderTimeline(entries []*TimelineEntry, expanded bool, showDetail bool, width int, anim *Anim) string {
 	const maxTimelineEntries = 20
 	if width < 30 {
@@ -971,6 +999,13 @@ func renderTimelineRow(e *TimelineEntry, width int, showDetail bool, anim *Anim)
 
 	leftPart := fmt.Sprintf(" %s %s", node, name)
 	leftPart += animStr
+	// 生成长工具参数期间 StreamHandler 一片正文都收不到，节点只是亮着：这一行文字是
+	// 那个窗口里唯一的进度。
+	if effectiveStatus == ToolStatusRunning {
+		if progress := formatTimelineProgress(e); progress != "" {
+			leftPart += " " + timelineDurationStyle.Render("· "+progress)
+		}
+	}
 	if showDetail && e.Detail != "" {
 		detailMax := 40
 		detail := e.Detail
@@ -1065,6 +1100,11 @@ func renderTimelineRowWithCursor(e *TimelineEntry, width int, anim *Anim, isCurs
 
 	leftPart := fmt.Sprintf(" %s %s", node, name)
 	leftPart += animStr
+	if effectiveStatus == ToolStatusRunning {
+		if progress := formatTimelineProgress(e); progress != "" {
+			leftPart += " " + timelineDurationStyle.Render("· "+progress)
+		}
+	}
 
 	rightPart := durStr
 	leftWidth := lipgloss.Width(leftPart)

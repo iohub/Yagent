@@ -60,6 +60,15 @@ func (m *model) handleTickMsg(msg tickMsg) (tea.Model, tea.Cmd) {
 
 	animChanged := m.anim.Tick()
 
+	if m.taskRunning {
+		// 状态栏里的 elapsed 是秒级文本：整秒一变就作废缓存，否则 animChanged=false 的
+		// 那一拍会原样返回上一秒的字符串。
+		if sec := int(m.latency.elapsed(time.Now()).Seconds()); sec != m.statusBarElapsedSec {
+			m.statusBarElapsedSec = sec
+			m.statusBarValid = false
+		}
+	}
+
 	if m.activeAnim || m.taskRunning {
 		// Only rebuild status bar cache when animation actually changed
 		// or when taskRunning first becomes true (status bar shows RUN mode)

@@ -122,7 +122,7 @@ func (e *OpenAIEngine) GenerateContent(ctx context.Context, messages []Message, 
 	params := e.buildParams(messages, tools, opts)
 
 	if opts != nil && opts.StreamHandler != nil {
-		return e.generateStreaming(ctx, params, opts.StreamHandler)
+		return e.generateStreaming(ctx, params, opts.StreamHandler, opts.OnToolArgsDelta)
 	}
 
 	// handler 传 nil：这条路上没有流式通道，重试提示没有收件人。
@@ -176,7 +176,7 @@ func (e *OpenAIEngine) buildParams(messages []Message, tools []ToolDef, opts *Ca
 	return params
 }
 
-func (e *OpenAIEngine) generateStreaming(ctx context.Context, params openai.ChatCompletionNewParams, handler StreamHandler) (*Response, error) {
+func (e *OpenAIEngine) generateStreaming(ctx context.Context, params openai.ChatCompletionNewParams, handler StreamHandler, onToolArgsDelta func(index int, deltaBytes int)) (*Response, error) {
 	streamParams := params
 	streamParams.StreamOptions = openai.ChatCompletionStreamOptionsParam{
 		IncludeUsage: openai.Bool(true),
@@ -236,6 +236,11 @@ func (e *OpenAIEngine) generateStreaming(ctx context.Context, params openai.Chat
 					toolCalls[idx].Function.Name = tc.Function.Name
 				}
 				toolCalls[idx].Function.Arguments += tc.Function.Arguments
+				// 参数分片不进 StreamHandler（那里只有正文）：生成长参数期间上层唯一的
+				// 动静就是这条回调，nil = 没人关心（见 CallOptions.OnToolArgsDelta）。
+				if onToolArgsDelta != nil && len(tc.Function.Arguments) > 0 {
+					onToolArgsDelta(idx, len(tc.Function.Arguments))
+				}
 			}
 
 			if handler != nil && delta.Content != "" {

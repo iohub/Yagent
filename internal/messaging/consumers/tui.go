@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"yagent/internal/llm"
 	"yagent/internal/messaging"
 
 	"charm.land/lipgloss/v2"
@@ -173,6 +174,18 @@ func (t *TUIConsumer) Consume(event *messaging.MessageEvent) error {
 		prefixRendered = aiPrefixStyle.Render("🤖 AI")
 		wrappedContent = contentStyle.Copy().Width(w - 6).Render(contentStr)
 	case "status_update":
+		// 工具参数生成期的进度（llm.StartToolArgsStatusUpdate，每 2 秒一条）：打成面板
+		// 正文等于每 2 秒往终端刷一行 map[...]，这里只给一行紧凑文案。
+		if m, ok := event.Content.(map[string]interface{}); ok && m["phase"] == llm.ToolArgsProgressPhase {
+			agent, _ := m["agent"].(string)
+			text := "⏳ " + agent + " 生成参数 " + formatProgressBytes(contentInt(m, "bytes"))
+			if ms := contentInt(m, "elapsed_ms"); ms > 0 {
+				text += fmt.Sprintf(" · %.1fs", float64(ms)/1000)
+			}
+			prefixRendered = statusPrefixStyle.Render(text)
+			wrappedContent = ""
+			break
+		}
 		prefixRendered = statusPrefixStyle.Render("ℹ️  Status")
 		wrappedContent = contentStyle.Copy().Width(w - 6).Render(contentStr)
 	case "ai_stream_start":
@@ -308,6 +321,32 @@ func (t *TUIConsumer) Consume(event *messaging.MessageEvent) error {
 	line := lipgloss.JoinHorizontal(lipgloss.Top, "[", timestamp, "] ", prefixRendered)
 	_, err := fmt.Fprintln(t.writer, line)
 	return err
+}
+
+// contentInt 读 payload 里的一个整数：进程内直传是 int / int64，经 JSON 往返是 float64。
+func contentInt(m map[string]interface{}, key string) int64 {
+	switch v := m[key].(type) {
+	case int:
+		return int64(v)
+	case int64:
+		return v
+	case float64:
+		return int64(v)
+	default:
+		return 0
+	}
+}
+
+// formatProgressBytes 把字节数压成一档（B / KB / MB）——与 TUI 时间线条目的口径一致。
+func formatProgressBytes(n int64) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%dB", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%dKB", n/1024)
+	default:
+		return fmt.Sprintf("%.1fMB", float64(n)/(1024*1024))
+	}
 }
 
 // Extract tool name from content (assuming content is a map with "name" field for tool calls)

@@ -422,6 +422,9 @@ type model struct {
 	tokenDashboardValid  bool
 	cachedStatusBar      string
 	statusBarValid       bool
+	// statusBarElapsedSec 是上一条状态栏里显示的 elapsed 整秒数：整秒一变就作废缓存，
+	// 否则动画帧没变时（animChanged=false）那一格会一直停在上一秒。
+	statusBarElapsedSec int
 
 	dashboardCache    string
 	dashboardCacheKey string

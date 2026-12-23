@@ -103,7 +103,12 @@ func (p *Planner) callLLMWithRetry(step *plannerStep, i int) (resp *llm.Response
 
 		llmStartTime := time.Now()
 		llmCtx, llmCancel := context.WithTimeout(step.ctx, p.cfg.LLMTimeout)
-		resp, llmErr = p.cfg.LLM.GenerateContent(llmCtx, p.messagesForLLMCall(*step.messages), p.toolsForStep(), opts)
+		// 闭包里 defer：engine panic 时也要把进度 goroutine 停掉（stop 是幂等的）。
+		resp, llmErr = func() (*llm.Response, error) {
+			stopToolArgs := startToolArgsProgress(step.ctx, opts, p.cfg.Publisher, "director")
+			defer stopToolArgs()
+			return p.cfg.LLM.GenerateContent(llmCtx, p.messagesForLLMCall(*step.messages), p.toolsForStep(), opts)
+		}()
 		llmCancel()
 
 		// 计量刷新点。sentLen 取**外层** messages 的长度：送出去的那份还末尾附了便签索引，

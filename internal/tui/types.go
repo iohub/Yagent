@@ -89,6 +89,10 @@ type TimelineEntry struct {
 	// Director 自己的调用与委派条目本身都是空；子 Agent 的每一条都非空，
 	// 于是"这一轮里发生了什么"只能靠它归组 —— 子 Agent 的正文不进 Director 的记忆。
 	DelegationID string
+	// ProgressBytes 是「模型正在生成长工具参数」的累计字节数
+	// （status_update + phase=tool_args）。只在 running 的 LLMCall 条目上非零；
+	// 渲染期据此追加「生成参数 128KB · 12.3s」——耗时也取渲染期时间，不落字段。
+	ProgressBytes int
 }
 
 // IsMergeableTool判定該工具是否可以被合併到前一條同類條目中。

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"yagent/internal/llm"
 	"yagent/internal/messaging"
 	"yagent/internal/shutdown"
 	"yagent/internal/tui/components"
@@ -1038,6 +1039,15 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	// status_update 的 phase=tool_args 是「模型正在生成长工具参数」的进度上报（见
+	// llm.StartToolArgsStatusUpdate）：它只更新已存在的那条 running LLMCall 条目，
+	// 不落日志行 —— 每 2 秒一条的噪音会把正文冲走；认不出的 phase 直接忽略，
+	// 不能落到下面的兜底分支 append 一条空日志。
+	if msg.event.Type == llm.ToolArgsProgressEventType {
+		m.applyToolArgsProgress(msg.event)
+		return m, listenForEvents(m.eventCh)
+	}
+
 	entry := formatEventAsEntry(msg.event)
 
 	if entry.eventType == "tool_call_start" && entry.toolCallID != "" {
@@ -1168,6 +1178,37 @@ func formatMCPStatusEvent(content interface{}) string {
 		Curated:     intFromEventMap(m, "curated"),
 	}
 	return mcp.FormatServerLine(h)
+}
+
+// applyToolArgsProgress 把 status_update(phase=tool_args) 落到该 Agent 当前 running 的
+// LLMCall 条目上。找不到匹配条目（事件先于 llm_call_start 到、或那一行被总线丢了）就
+// 静默忽略：新建一条只有进度、没有调用的条目只会误导读者。
+func (m *model) applyToolArgsProgress(ev *messaging.MessageEvent) {
+	content, ok := ev.Content.(map[string]interface{})
+	if !ok {
+		return
+	}
+	if stringFromEventMap(content, "phase") != llm.ToolArgsProgressPhase {
+		return
+	}
+	bytes := intFromEventMap(content, "bytes")
+	if bytes <= 0 {
+		return
+	}
+	agent := stringFromEventMap(content, "agent")
+	if agent == "" {
+		agent = ev.From
+	}
+	for i := len(m.timelineEntries) - 1; i >= 0; i-- {
+		te := m.timelineEntries[i]
+		// 按坐标（Agent）配对，而不是"最后一条 running 的 LLMCall"：并行委派下会把
+		// 进度写到别人那一行；同一 Agent 同时跑两条时取最近的那条。
+		if te.Kind == TimelineKindLLMCall && te.Status == ToolStatusRunning && te.Agent == agent {
+			te.ProgressBytes = bytes
+			m.timelineCacheKey = ""
+			return
+		}
+	}
 }
 
 // intFromEventMap 读一个数值字段：总线上的数字可能是 int（进程内直传），也可能是 float64。

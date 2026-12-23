@@ -224,6 +224,17 @@ type CallOptions struct {
 	// 只给可编程引擎（internal/llm/scripted）用来把脚本分派给正确的身份，
 	// 生产 provider 忽略它；它不进任何 wire 字段。
 	AgentName string
+	// OnToolArgsDelta 在流式响应每收到一片工具调用参数时被回调：index 是这条
+	// tool_call 在本轮的序号（Anthropic 侧是内容块索引，不保证从 0 连续），
+	// deltaBytes 是**这一片新增**的字节数（不是累计值 —— 累加由调用方自己记账）。
+	// 零值 nil = 关闭。
+	//
+	// 它存在的理由：模型生成长工具参数（agent_exit 的整份正文等）时 StreamHandler
+	// 一片正文都收不到，UI 上长时间毫无动静，看起来与卡死无法区分。
+	//
+	// 回调在**读流的那条 goroutine 上同步执行**：不许做 IO、不许阻塞，否则就是把流读
+	// 卡住；要周期上报请自己在回调里原子累加（见 ToolArgsProgress）。
+	OnToolArgsDelta func(index int, deltaBytes int)
 }
 
 // StreamHandler is called for each chunk during streaming.
