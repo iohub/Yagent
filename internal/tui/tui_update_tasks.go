@@ -38,12 +38,8 @@ func parseEventInt(v interface{}, fallback int) int {
 	return fallback
 }
 
-// flushStreamBuffers 把节流缓冲里已到达、尚未落进日志的流式文本写入对应条目。
-// maxAge<=0 表示无条件落地（任务收尾时用）。
-//
-// ai_chunk 的 300ms 超时原先只在"下一个 chunk 到达"时才被求值，所以模型一停顿、
-// 或流被异常中断（没有 ai_stream_end / ai_response 来兜底）时，缓冲里的那段尾部
-// 文字就再也不会显示 —— 直到从历史恢复才看得到这条完整消息。
+// flushStreamBuffers 把节流缓冲里已到达、尚未落进日志的流式文本写入对应条目；maxAge<=0 无条件落地。
+// 300ms 超时原先只在"下一个 chunk 到达"时才被求值，模型一停顿或流被异常中断就再也显示不出来。
 func (m *model) flushStreamBuffers(maxAge time.Duration) {
 	for agent, buf := range m.aiChunkBuffers {
 		if buf == nil || buf.content == "" {
@@ -70,24 +66,15 @@ func (m *model) flushStreamBuffers(maxAge time.Duration) {
 
 // finalizeStreamingEntryForTool 收尾 toolName 这个工具**自己**发出去的那段流式条目。
 //
-// design / deepthinking 的 StreamHandler 只发 ai_chunk（见 internal/app/app.go 的
-// globalCtx 装配）：既没有 ai_stream_start，也没有对应 From 的 ai_stream_end /
-// ai_response —— 父 Agent 那两条用的是父 Agent 名做槽键，落不到 "design" 的条目上。
-// 于是该条目的 streaming 恒为 true：renderSingleEntry 每帧走原文分支（永远拿不到
-// markdown），第二次同名调用的 chunk 还会追加进第一次那条。工具的调用结束是这段流
-// 唯一正确的终点，所以在这里补定稿。
-//
-// 收尾对任意工具名与同名来源都成立（thinking / micro_agent 这类"工具内流"顺带被正确
-// 定稿）；要不要渲染 markdown 由 rendersMarkdownBody 单独决定。找不到对应流条目时
-// （绝大多数工具根本不发流）直接返回，绝不凭空造条目。
+// design / deepthinking 的 StreamHandler 只发 ai_chunk（没有 ai_stream_start，也没有对应 From
+// 的 ai_stream_end / ai_response），于是该条目 streaming 恒为 true 且永远拿不到 markdown。
+// 工具的调用结束是这段流唯一正确的终点；找不到对应流条目时直接返回，绝不凭空造条目。
 func (m *model) finalizeStreamingEntryForTool(toolName string) {
 	if toolName == "" {
 		return
 	}
 
-	// 要收尾的条目有两路：① 该工具名下的活动槽位 —— 尾部缓冲只能通过槽位找回它的条目；
-	// ② 按来源名匹配、仍在流式中的条目 —— 槽位已被别的事件摘掉、条目却还挂着 streaming
-	// 的形状（取消或异常打断流时正是这个样子）。
+	// 要收尾的条目有两路：该工具名下的活动槽位，以及按来源名匹配、仍挂着 streaming 的条目。
 	targets := make(map[int]struct{})
 	for key, idx := range m.aiStreamActiveEntries {
 		if streamSlotBelongsToTool(key, toolName) && idx >= 0 && idx < len(m.logEntries) {
@@ -104,9 +91,7 @@ func (m *model) finalizeStreamingEntryForTool(toolName string) {
 		return
 	}
 
-	// 尾部不丢：先把缓冲里没到节流阈值的最后几个 chunk 落地，再置定稿 —— 顺序反过来，
-	// renderStreamEntry 读到的 streamContent 就少了那截尾巴。语义与 flushStreamBuffers
-	// 相同，区别是不等 maxAge：流已经结束，这截文字必须立刻进正文。
+	// 尾部不丢：先把缓冲里没到节流阈值的最后几个 chunk 落地，再置定稿（反过来 streamContent 就少一截）。
 	for key, buf := range m.aiChunkBuffers {
 		if buf == nil || buf.content == "" || !streamSlotBelongsToTool(key, toolName) {
 			continue
@@ -155,11 +140,8 @@ func (m *model) finalizeStreamingEntryForTool(toolName string) {
 	m.viewportDirty = true
 }
 
-// streamSlotBelongsToTool 判断 streamSlotKey 造出的键是否属于某个工具。
-// 键要么是纯来源名（无委派坐标 —— design / deepthinking 的流就是这个形状，
-// toMessageEvent 不搬 DelegationID），要么是"来源名#坐标"（并行委派分槽）。
-// '#' 只可能出现在我们自己拼的键里，Agent 名与工具名都不含它，所以前缀匹配
-// 不会把 "read_file" 误认成某个以它开头的来源。
+// streamSlotBelongsToTool 判断 streamSlotKey 造出的键是否属于某个工具：键要么是纯来源名
+// （design / deepthinking），要么是"来源名#坐标"（并行委派分槽）；'#' 只出现在我们自己拼的键里。
 func streamSlotBelongsToTool(slotKey, toolName string) bool {
 	if slotKey == toolName {
 		return true
@@ -172,20 +154,16 @@ func stringFromEventMap(m map[string]interface{}, key string) string {
 	return s
 }
 
-// addTimelineEntry 是 m.timelineEntries 唯一的追加入口。
-// 之前是七处各自 append + 手写一遍 m.timelineCacheKey = ""；漏掉那一行不报错，
-// 只留下"事件到了、浮层还停在旧内容"。
+// addTimelineEntry 是 m.timelineEntries 唯一的追加入口（曾经七处各自 append + 手写 timelineCacheKey）。
 func (m *model) addTimelineEntry(e *TimelineEntry) {
 	m.timelineEntries = append(m.timelineEntries, e)
 	m.timelineCacheKey = ""
-	// 全屏期间条目集变了，必须重派生可见树行（光标夹区间）；非全屏不付这个 O(n) 代价，
-	// 打开全屏时 toggleTimelineFullscreen 会统一 rebuild。绝不在每帧 View() 里重建。
+	// 全屏期间条目集变了必须重派生可见树行；打开全屏时 toggleTimelineFullscreen 会统一 rebuild。
 	if m.timelineFullscreenMode {
 		rebuildTimelineTreeRows(m)
 	}
 }
 
-// timelineCoords 把事件的归属抄进条目：谁产出的、属于哪一轮委派。
 func timelineCoords(event *messaging.MessageEvent) (agent, delegation string) {
 	if event == nil {
 		return "", ""
@@ -194,19 +172,14 @@ func timelineCoords(event *messaging.MessageEvent) (agent, delegation string) {
 }
 
 func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
-	// 这里曾经有一段"对话框打开时丢掉会再弹一层对话框的事件"：
-	// 并发委派同时问两个问题时，第二条 user_help_needed 被直接扔了（实测栈深 1→1），
-	// 而提问的 Agent 一直阻塞等回答 —— 屏幕上没有任何提示，也没有超时能解开它
-	// （ask_user_for_help 豁免工具超时）。现在求助走队列，不弹层也不丢。
+	// 求助走队列而不是弹层：第二条并发的 user_help_needed 曾被直接扔掉，提问的 Agent 就此卡住。
 
-	// 用户对求助/授权的回答由 TUI 自己发布，又会经消息总线回送一份：
-	// 它不是 agent 的输出，落到日志里只会变成一行 map[...] 噪音。
+	// 用户对求助/授权的回答由 TUI 自己发布、又经消息总线回送一份：落到日志里只会变成一行 map[...] 噪音。
 	if msg.event.Type == "user_help_response" {
 		return m, listenForEvents(m.eventCh)
 	}
 
-	// MCP 状态迁移：渲染成一行人类可读文本。不处理的话它会落到
-	// formatEventAsEntry 的 default 分支，界面上就是一行 map[...]。
+	// MCP 状态迁移渲染成一行人类可读文本；不处理它会落到 formatEventAsEntry 的 default 分支。
 	if msg.event.Type == "mcp_server_status" {
 		entry := logEntry{
 			timestamp: msg.event.Timestamp,
@@ -303,8 +276,7 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 				rt.CacheCreationInputTokens += cacheCreationVal
 				rt.TotalInputTokens += totalInputVal
 
-				// ContextTokens 是"最近一次调用的输入规模"，必须覆写而非累加：
-				// 压缩事件之后，下一次调用要立刻反映压缩结果而不是历史之和。
+				// ContextTokens 是"最近一次调用的输入规模"，必须覆写而非累加：压缩后下一次调用要立刻反映压缩结果。
 				if totalInputVal > 0 {
 					m.setContextTokens(agentName, totalInputVal)
 				}
@@ -325,9 +297,7 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 				agentUsage.TotalInputTokens += totalInputVal
 			}
 		}
-		// 三个发布方（executor / planner / meta）的 ai_response 总带 usage，所以这里
-		// 不再按 content 长度自估 —— 那条兜底分支不可达，且口径与上游不一致。
-		// 只失效不预渲染：预渲染会用上过期的 termWidth。
+		// 三个发布方的 ai_response 总带 usage，不再按 content 长度自估；只失效不预渲染（预渲染会用过期 termWidth）。
 		m.invalidateFooterCache()
 	}
 
@@ -382,7 +352,6 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 		if agentName == "" {
 			agentName = "default"
 		}
-		// 槽键带上委派坐标：并行委派同名 Agent 时只按名字分会把两股流粘成一段文字。
 		slotKey := streamSlotKey(msg.event, agentName)
 
 		entry := logEntry{
@@ -408,7 +377,6 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 		if agentName == "" {
 			agentName = "default"
 		}
-		// 槽键带上委派坐标：并行委派同名 Agent 时只按名字分会把两股流粘成一段文字。
 		slotKey := streamSlotKey(msg.event, agentName)
 
 		var content string
@@ -471,7 +439,6 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 		if agentName == "" {
 			agentName = "default"
 		}
-		// 槽键带上委派坐标：并行委派同名 Agent 时只按名字分会把两股流粘成一段文字。
 		slotKey := streamSlotKey(msg.event, agentName)
 
 		if idx, ok := m.aiStreamActiveEntries[slotKey]; ok && idx >= 0 && idx < len(m.logEntries) {
@@ -582,8 +549,7 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if msg.event.Type == "llm_call_end" {
-		// 时长先解析、先记账：llm_call_start 被总线丢掉时，配不上那一行、
-		// 日志也没得更新，但这次调用真的花了那么多时间 —— 不该因此从分布里消失。
+		// 时长先解析、先记账：llm_call_start 被总线丢掉时配不上那一行，但这次调用真的花了那么多时间。
 		var llmDur time.Duration
 		if durationRaw, ok := msg.event.Metadata["duration_seconds"]; ok {
 			if dur, ok := durationRaw.(float64); ok {
@@ -598,8 +564,7 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 
 			for i := len(m.timelineEntries) - 1; i >= 0; i-- {
 				te := m.timelineEntries[i]
-				// 按坐标配对，而不是"最后一条 running 的 LLMCall"：并行委派下
-				// A 的 llm_call_end 会关掉 B 那一行，两条流的时长就此互串。
+				// 按坐标配对，而不是"最后一条 running 的 LLMCall"：并行委派下 A 的 end 会关掉 B 那一行。
 				if te.Kind == TimelineKindLLMCall && te.Status == ToolStatusRunning &&
 					te.Agent == agent && te.DelegationID == delegation {
 					te.Status = ToolStatusSuccess
@@ -727,13 +692,10 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if msg.event.Type == "user_help_needed" {
-		// 求助不再弹层，而是进队列（ask-panel-redesign §4/§9）：面板是 footer 的一块，
-		// transcript 保持可见，第二条并发求助也不会被丢掉。
+		// 求助进队列而不是弹层（ask-panel-redesign §4/§9）：面板是 footer 的一块，transcript 保持可见。
 		var startCmd tea.Cmd
 		if content, ok := msg.event.Content.(map[string]interface{}); ok {
-			// 需要自由文本时切到 INSERT：否则按键会先被 NORMAL 模式的命令行吃掉，
-			// 表现是"面板让你答，敲下去什么都没进"。主输入框本身从不 blur，
-			// 所以这里只需要切模式，不需要再聚焦一次。
+			// 需要自由文本时切到 INSERT：否则按键会先被 NORMAL 模式的命令行吃掉（主输入框从不 blur）。
 			if p := m.enqueueAsk(content, msg.event.From); p != nil && p.inputMode {
 				startCmd = m.enterInsertMode()
 			}
@@ -743,10 +705,7 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 				"question": fmt.Sprintf("%v", msg.event.Content),
 			}, msg.event.From)
 		}
-		// 到达时不写 transcript 痕迹：问题原文已经在 ask_user_for_help 的工具卡里
-		// （tool_call_start 的 arguments），答完那条会补上"问了什么 + 答了什么"。
-		// 今天在这里追加的是 `? HELP HELP: map[allow_custom:true …]` —— Go 逐字打出的 map，
-		// 读不出问题（设计稿 R5 第三条）。
+		// 到达时不写 transcript 痕迹：问题原文已经在 ask_user_for_help 的工具卡里，答完那条会补齐。
 		return m, tea.Batch(listenForEvents(m.eventCh), startCmd)
 	}
 
@@ -786,8 +745,7 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 			if compTokens := parseEventInt(contentMap["compressed_tokens"], 0); compTokens > 0 {
 				m.setContextTokens(msg.event.From, int64(compTokens))
 			}
-			// 三档的累计效果只在这个共享分支统计一次（它不 return）；
-			// 下面各档自己的分支只写日志与时间线，不再碰计数器。
+			// 三档的累计效果只在这个共享分支统计一次（它不 return）；各档自己的分支只写日志与时间线。
 			m.recordCompression(string(msg.event.Type), contentMap)
 		}
 	}
@@ -805,8 +763,7 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 			var detailLines []string
 			detailLines = append(detailLines, fmt.Sprintf("Context compressed: %d → %d tokens (saved %d tokens, %.1f%%)", origTokens, compTokens, savedTokens, savedPercent))
 			detailLines = append(detailLines, fmt.Sprintf("Truncated %d tool result(s):", truncCount))
-			// 两个发布方给的是 []map[string]interface{}，只断言 []interface{} 会让这段
-			// 明细在真机上永远只剩一行 "Truncated N tool result(s):" 后面空着。
+			// 两个发布方给的是 []map[string]interface{}，只断言 []interface{} 会让明细在真机上永远是空的。
 			for _, tm := range compressionToolEntries(contentMap) {
 				toolName := ""
 				if tn, ok := tm["tool_name"].(string); ok {
@@ -922,8 +879,7 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 				Kind:    stringFromEventMap(contentMap, "kind"),
 				Agent:   stringFromEventMap(contentMap, "agent"),
 				Content: stringFromEventMap(contentMap, "content"),
-				// 实时事件既没有 rollout 坐标（这次会话还没落盘、更谈不上第几条），也没有内存切点
-				// （条目是从消息块重建的才会带 MemCut，实时条目没有那条消息的下标）⇒ 不可 fork。
+				// 实时事件既没有 rollout 坐标（会话还没落盘）也没有内存切点（没有消息下标）⇒ 不可 fork。
 				RolloutOrdinal: -1,
 			}
 			if e.Agent == "" {
@@ -955,10 +911,7 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 
 	if msg.event.Type == "tool_call_result" {
 		toolName := getToolNameFromEventContent(msg.event.Content)
-		// 先收尾该工具自己发出去的那段流（design / deepthinking 只有 ai_chunk，
-		// 没有对应 From 的 ai_stream_end / ai_response 会替它们定稿）。放在三条分派
-		// 路径之前而不是每个 return 前各抄一遍：按 callID 配对、按名字配对、
-		// 以及都没配对上落到下面的通用条目，三条都从这里过。
+		// 先收尾该工具自己发出去的那段流（design / deepthinking 只有 ai_chunk）：三条分派路径都从这里过。
 		m.finalizeStreamingEntryForTool(toolName)
 
 		callID := getToolCallIDFromEventContent(msg.event.Content)
@@ -996,8 +949,7 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 								sub.Status = ToolStatusError
 							}
 							sub.Detail = extractToolSummary(toolEntry.Call.Name, toolEntry.Call.Arguments)
-							// 合并组里每一条都要单独进窗口：只给整组记一次的话，
-							// "近 20 次"会变成"近 20 组"，分布的分母就不是事件数了。
+							// 合并组里每一条都要单独进窗口：只给整组记一次的话，"近 20 次"会变成"近 20 组"。
 							m.recordToolLatency(msg.event, callID, toolEntry.Call.Name, sub.Timestamp, sub.Duration)
 							found = true
 							break
@@ -1098,8 +1050,7 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 		merged := false
 		if len(m.timelineEntries) > 0 {
 			lastEntry := m.timelineEntries[len(m.timelineEntries)-1]
-			// 合并还要求同一 Agent、同一轮委派：并行委派下两个 Coding 的 read_file
-			// 会串成同一个节点，而那两件事对"哪一轮慢"是完全不同的答案。
+			// 合并还要求同一 Agent、同一轮委派：并行委派下两个 Coding 的 read_file 会串成同一个节点。
 			if lastEntry.Kind == TimelineKindTool &&
 				lastEntry.Name == entry.toolName &&
 				lastEntry.Agent == agent &&
@@ -1142,8 +1093,7 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 
 func (m *model) handleTaskCompleteMsg(msg taskCompleteMsg) (tea.Model, tea.Cmd) {
 	m.taskRunning = false
-	// 收尾这一刻把 total 定格（含把"正停着"那段先结算掉）。不定格的话空闲态
-	// 每秒仍在重画整段面板，而停 tick 的条件永远不满足。
+	// 收尾这一刻把 total 定格（含把"正停着"那段先结算掉），否则空闲态每秒仍在重画整段面板。
 	m.freezeTotal(time.Now())
 	m.viewportDirty = true
 	// 任务结束（含取消/异常）后 tick 链可能就此停下，缓冲里的尾部文字再无机会落地。
@@ -1159,10 +1109,7 @@ func (m *model) handleTaskCompleteMsg(msg taskCompleteMsg) (tea.Model, tea.Cmd) 
 	if m.taskCancelled {
 		m.taskCancelled = false
 		if m.currentTask != nil {
-			// 旧 cancel 必须先调用再替换：直接覆盖的话那份 ctx 再也没有人能给它的
-			// 上游取消，于是每取消一次任务就漏一个永远活着的 context —— 不报错，
-			// 只是内存慢慢涨。新的这份必须挂在 shutdown.Root() 下（与 NewTaskContext
-			// 同一个根）：挂在 Background 上就等于"这条任务从此不随信号取消"。
+			// 旧 cancel 必须先调用再替换（否则漏一个永远活着的 context），新的这份必须挂在 shutdown.Root() 下。
 			if m.currentTask.CancelFunc != nil {
 				m.currentTask.CancelFunc()
 			}
@@ -1192,20 +1139,12 @@ func (m *model) handleTaskCompleteMsg(msg taskCompleteMsg) (tea.Model, tea.Cmd) 
 		m.dialogStack.Push(d)
 	}
 
-	// 这里**不**清输入框：清空是提交那一步的事（tui_tasks.go 的两条 submit 路径）。
-	// 运行期间输入框一直可以打字（用来起草下一条指令），收尾时抹一遍就是白打人一段。
+	// 这里**不**清输入框：清空是提交那一步的事；运行期间输入框一直可以打字起草下一条指令。
 	return m, nil
 }
 
-// streamSlotKey 是流式缓冲 / 活动条目 / 已完成条目三张表共用的键。
-//
-// 只按 Agent 名分槽在并行委派下会把两股流粘成一段文字：两个 Coding 同时输出时
-// 它们的 ai_chunk 都落到同一个 buf，而 buf 绑的是先建起来的那条 logEntry。
-// 委派坐标（delegate_* 的 tool_call_id）由 C5 起随事件信封带下来。
-//
-// 坐标为空时退回按名字 —— Director 自己的输出、以及 /resume 恢复出来的存量
-// rollout（旧事件没有这个字段）都走这条路，与改动前逐字一致。
-// 注意：这个键**不能**当显示名用（le.from / currentAgent 一律用 agentName）。
+// streamSlotKey 是流式缓冲 / 活动条目 / 已完成条目三张表共用的键：只按 Agent 名分槽在并行
+// 委派下会把两股流粘成一段（坐标为空时退回按名字）。这个键**不能**当显示名用。
 func streamSlotKey(event *messaging.MessageEvent, agentName string) string {
 	if event == nil || event.DelegationID == "" {
 		return agentName
@@ -1213,9 +1152,7 @@ func streamSlotKey(event *messaging.MessageEvent, agentName string) string {
 	return agentName + "#" + event.DelegationID
 }
 
-// formatMCPStatusEvent 把 mcp_server_status 的 payload 渲染成一行。
-// 措辞必须与 Manager.StatusLines 同源：这里只把 payload 还原成 ServerHealth，
-// 真正拼字符串的是 mcp.FormatServerLine（各写一份就是同一件事两种说法）。
+// formatMCPStatusEvent 把 payload 还原成 ServerHealth，真正拼字符串的是 mcp.FormatServerLine。
 func formatMCPStatusEvent(content interface{}) string {
 	m, ok := content.(map[string]interface{})
 	if !ok {
@@ -1233,8 +1170,7 @@ func formatMCPStatusEvent(content interface{}) string {
 	return mcp.FormatServerLine(h)
 }
 
-// intFromEventMap 读一个数值字段。总线上的数字可能是 int（进程内直传）
-// 或 float64（过了一遍 JSON），两种都要认。
+// intFromEventMap 读一个数值字段：总线上的数字可能是 int（进程内直传），也可能是 float64。
 func intFromEventMap(m map[string]interface{}, key string) int {
 	switch v := m[key].(type) {
 	case int:

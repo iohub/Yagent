@@ -14,8 +14,7 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// computeFooterHeight 返回 viewport 以下所有区块的总行数。
-// 必须与 View() 中 footer 的实际拼接逐行对应，否则 viewport 高度算错会导致整屏抖动。
+// computeFooterHeight 返回 viewport 以下所有区块的总行数，必须与 View() 的 footer 拼接逐行对应。
 func (m *model) computeFooterHeight() int {
 	if m.footerHeightValid {
 		return m.cachedFooterHeight
@@ -23,15 +22,12 @@ func (m *model) computeFooterHeight() int {
 
 	height := 0
 
-	// 时间线浮层紧贴视口最后一行之下：View() 里那个 "\n" 只是终止视口的最后一行，
-	// 并不产生空行，所以这里只算面板自身的高度。
+	// 时间线浮层紧贴视口最后一行之下：View() 里那个 "\n" 只是终止视口的最后一行，不产生空行。
 	height += m.timelineFooterRows()
 
 	// 日志与输入面板之间的空行
 	height += 1
-	// 正文之后的第一块：求助/授权面板（View 里拼在输入面板之前）。
-	// 加的是同一个字符串的高度 —— askPanelBlock 渲染一次、缓存一份，
-	// 所以这里与 View 的拼接不可能差一行（见 ask_panel.go 的头注）。
+	// 正文之后的第一块：求助/授权面板（View 里拼在输入面板之前），加的是同一个字符串的高度。
 	height += m.askPanelHeight()
 	height += m.editorBlockHeight()
 
@@ -56,15 +52,10 @@ func (m *model) computeFooterHeight() int {
 	return height
 }
 
-// timelineFooterRows 是正文与输入面板之间那块时间线浮层占的行数（0 = 不出现）。
-//
-// 全仓只准有这一处算法：computeFooterHeight 加它，ask_budget 的固定段也扣它。
-// 漏扣的表现不是"难看"而是整屏行数超出 termHeight —— 而且只在侧栏不可见的宽度
-// （<120 列）上出现，240 列一切正常，这种"某些宽度正好、某些多四行"就是它的签名。
+// timelineFooterRows 是正文与输入面板之间那块时间线浮层占的行数（0 = 不出现）。全仓只准这一处
+// 算法：computeFooterHeight 加它、ask_budget 的固定段扣它；漏扣只在 <120 列时超出 termHeight。
 func (m *model) timelineFooterRows() int {
-	// 有待答求助时整块让位：面板取代的就是"此刻正在发生什么、需要我做什么"这块位置，
-	// 两个表面抢同一份行数的话，被挤掉的会是唯一能让 Agent 继续跑下去的那个。
-	// 时间线本身没有丢：ctrl+l 的全屏视图照旧，正文里的工具卡也照旧。
+	// 有待答求助时整块让位：两个表面抢同一份行数的话，被挤掉的是唯一能让 Agent 继续跑下去的那个。
 	if m.pendingAsk() != nil {
 		return 0
 	}
@@ -78,8 +69,7 @@ func (m *model) timelineFooterRows() int {
 	return lipgloss.Height(tl)
 }
 
-// editorBlockHeight 是输入面板区块的行数（不含前后空行）：
-// 上下两条手绘边框 + 编辑模式的 textarea / 命令行展开时的正文行。
+// editorBlockHeight 是输入面板区块的行数（不含前后空行）：上下两条手绘边框 + 正文行。
 func (m *model) editorBlockHeight() int {
 	if m.commandMode {
 		return m.cmdlineHeight()
@@ -92,9 +82,7 @@ func (m *model) editorBlockHeight() int {
 	return h
 }
 
-// tokenDashboardBlock 返回状态栏上方的 token 面板；dashboard 可见或无用量时为空。
-// 前置一个空行：它和输入面板是上下两个圆角框，直接贴在一起会显得挤压。
-// 缓存分支也要走同一条加空隙的路径，否则命中缓存与否会改变 footer 行数导致抖动。
+// tokenDashboardBlock 返回状态栏上方的 token 面板（含前置空行）；缓存分支也走同一条加空隙的路径。
 func (m *model) tokenDashboardBlock() string {
 	if m.dashboardVisible() {
 		return ""
@@ -123,8 +111,7 @@ func (m *model) invalidateFooterCache() {
 	m.tokenDashboardValid = false
 	m.dashboardCache = ""
 	m.dashboardCacheKey = ""
-	// 面板的行数就是它渲染出来的那一串的行数，所以缓存必须和 footer 一起作废；
-	// 漏掉的表现是"焦点动了、面板还是旧的那一串"。
+	// 面板的行数就是它渲染出来的那一串的行数，所以缓存必须和 footer 一起作废。
 	m.askBlockCache = ""
 	m.askBlockValid = false
 }
@@ -157,8 +144,7 @@ func (m *model) getGlamourRenderer(width int) *glamour.TermRenderer {
 	return r
 }
 
-// resizeViewport 把 viewport 尺寸对齐到 computeBodyLayout。这里曾经是另一套公式
-// （不扣滚动条列、也不扣 tab 栏），View 每一轮都要纠正它并重排整段正文。
+// resizeViewport 把 viewport 尺寸对齐到 computeBodyLayout（原先另有一套公式，不扣滚动条列也不扣 tab 栏）。
 func (m *model) resizeViewport() {
 	l := m.computeBodyLayout(m.bodyTotalLines())
 	m.viewport.SetWidth(l.contentWidth)
@@ -193,8 +179,7 @@ func (m *model) buildViewportContent() {
 	m.updateViewportCache()
 }
 
-// rebuildViewportScrollLock 重排正文；原本贴底就继续贴底（新内容把尾巴推出视野时，
-// 最后一条消息会被留在屏幕外）。
+// rebuildViewportScrollLock 重排正文；原本贴底就继续贴底（否则新内容会把最后一条推出视野）。
 func (m *model) rebuildViewportScrollLock() {
 	if m.termWidth <= 0 || m.termHeight <= 0 {
 		return
@@ -209,12 +194,10 @@ func (m *model) rebuildViewportScrollLock() {
 	m.updateViewportCache()
 }
 
-// streamRepaintInterval 是流式追加能合并多久再重排一次正文。它必须小于 tick 周期
-// （tickCmd 的 100ms），否则"下一拍 tick"永远赶不上窗口到点，尾巴要迟一拍才出现。
+// streamRepaintInterval 是流式追加能合并多久再重排一次正文；必须小于 tick 周期（100ms）。
 const streamRepaintInterval = 80 * time.Millisecond
 
-// streamDirtyHeld 报告当前的脏是不是"只有正在流式的条目被追加了文本"、且合并窗口还没到点。
-// 只有那种脏可以推迟：新条目、工具结果、流式定稿、尺寸变化都必须立刻落地。
+// streamDirtyHeld 报告当前的脏是不是"只有流式条目被追加了文本"且合并窗口还没到点（只有那种脏可推迟）。
 func (m *model) streamDirtyHeld() bool {
 	if time.Since(m.lastViewportRepaint) >= streamRepaintInterval {
 		return false
@@ -234,9 +217,7 @@ func (m *model) streamDirtyHeld() bool {
 	return true
 }
 
-// rebuildContentCache 只重排"变过的条目"的正文文本，然后把行索引与窗口落地。
-// 它不再拼整段 transcript：拼接与 viewport.SetContent 都是 O(全部历史)，
-// 而虚拟化要省掉的正是这个（见 tui_body.go）。
+// rebuildContentCache 只重排"变过的条目"的正文文本，然后把行索引与窗口落地（不再拼整段 transcript）。
 func (m *model) rebuildContentCache() {
 	if m.termWidth <= 0 || m.termHeight <= 0 {
 		return
@@ -272,16 +253,9 @@ func (m *model) rebuildContentCache() {
 
 	contentChanged := false
 
-	// 两条硬约束，分支顺序不许调换：
-	// ① 只能整段重排的两种情况：显式要求全量重建，或者 contentParts 比条目还长 ——
-	//    多出来的那截是**另一批条目**的残留（从历史里恢复了一个更短的会话就是这个形状），
-	//    逐条补尾部永远修不掉它，留着它下一次排版就会按虚高的条目数去索引 logEntries。
-	// ② 增量路径里**先对齐长度、再处理脏下标**（下面那两个 if 的先后）。脏下标写的是
-	//    contentParts 这份派生缓存，缓存长度必须先行可信：先跑脏循环就是拿 idx 裸索引一个
-	//    可能还没覆盖到它的切片（新条目一边被 markEntryDirty、一边正文还没 append，正是
-	//    同一拍）。代价只是"追加与置脏落在同一拍"的那条新条目重复渲染一次；两切片等长的
-	//    流式热路径仍然只走脏循环，每消息的增量成本一点没变。
-	//    守卫：TestRebuildContentCache_AppendedDirtyEntryAlignsFirst。
+	// 分支顺序不许调换：**先对齐 contentParts 长度、再处理脏下标**（脏下标写的就是这份派生缓存，
+	// 长度必须先行可信）；contentParts 比条目还长时只能整段重排，多出来那截是另一批条目的残留。
+	// 守卫：TestRebuildContentCache_AppendedDirtyEntryAlignsFirst。
 	if m.needFullRebuild || len(m.contentParts) > len(m.logEntries) {
 		renderAll()
 		m.needFullRebuild = false
@@ -306,14 +280,12 @@ func (m *model) rebuildContentCache() {
 		if len(m.dirtyEntryIndices) > 0 {
 			for idx := range m.dirtyEntryIndices {
 				if idx < 0 || idx >= len(m.logEntries) {
-					// 下标指向一条已经不存在的条目（另一批条目留下的脏）。它永远渲染不出来，
-					// 留着会让 hasDirtyEntries() 永远为真、tick 永远不肯停 —— 只能丢。
+					// 下标指向一条已经不存在的条目（另一批条目留下的脏）：留着会让 tick 永远不肯停，只能丢。
 					delete(m.dirtyEntryIndices, idx)
 					continue
 				}
 				if idx >= len(m.contentParts) {
-					// 上面的长度对齐之后不该到这里；真到了就把这个脏下标**留给下一拍**。
-					// 在这里 delete 掉等于留下一段永远不会重排的陈旧正文。
+					// 长度对齐之后不该到这里；真到了就留给下一拍 —— delete 掉等于留下永不重排的陈旧正文。
 					continue
 				}
 				entry := &m.logEntries[idx]
@@ -333,11 +305,7 @@ func (m *model) rebuildContentCache() {
 
 // 正文虚拟化之后，"条目 → 文本"由 tui_body.go 的排版块负责，这里只留渲染单条目的入口。
 
-// rendersMarkdownBody 是"哪个来源的正文要按 Markdown 排版"的唯一判据。
-// 之前这条判据在同一个函数里硬编码过一遍（toolEntry 分支），流式条目那边压根没有，
-// 于是 design/deepthinking 自己发出去的那段流永远停在原文渲染上。
-// 新增成员只改这一处；toolspec 里没有对应声明（那里的 Display 管的是"要不要展开结果正文"，
-// 不是"用什么排版"），所以判据留在本包。
+// rendersMarkdownBody 是"哪个来源的正文要按 Markdown 排版"的唯一判据（toolspec 的 Display 管的是要不要展开）。
 func rendersMarkdownBody(name string) bool {
 	switch name {
 	case "design", "deepthinking":
@@ -360,15 +328,11 @@ func (m *model) renderSingleEntry(entry *logEntry, width int) string {
 			// 流式中不缓存、也不套样式：正文每帧都在追加。
 			return renderStreamEntry(entry, width)
 		}
-		// 定稿的流式条目和普通条目一样进渲染缓存：它的内容不会再变，
-		// 每次整段重排都重拆重画纯属白做。
+		// 定稿的流式条目和普通条目一样进渲染缓存：它的内容不会再变。
 		if cached, ok := entry.getCachedRender(width); ok {
 			return cached
 		}
-		// 工具自己发出去的那段流（design / deepthinking 只有 ai_chunk，永远等不到
-		// ai_response）在定稿这一刻才第一次、也是唯一一次套上 markdown 样式 ——
-		// 与 ai_response 那条节奏一致：流式中一律原文。来源名优先 from，为空退 agentName
-		// （ai_chunk 建条目时两者同值）。
+		// 工具自己发出去的那段流（design / deepthinking 只有 ai_chunk）在定稿这一刻才第一次套上 markdown。
 		src := entry.from
 		if src == "" {
 			src = entry.agentName
@@ -443,14 +407,11 @@ func (m *model) renderSingleEntry(entry *logEntry, width int) string {
 	return formatted
 }
 
-// thinklinkPanelGutter 主页面 thought 面板相对 viewport.Width() 让出的列数：
-// 视口左右 padding(2) + 2 列留白，与用户消息框同宽。
+// thinklinkPanelGutter 主页面 thought 面板相对 viewport.Width() 让出的列数：padding(2) + 2 列留白。
 const thinklinkPanelGutter = 4
 
-// renderStreamEntry 渲染流式条目：已闭合的 <thought> 块提前渲染成面板（与 markdown
-// 只在 ai_response 定稿时才套样式的既有节奏一致），未闭合的尾巴保持原文。
-// 面板按块 memo —— 块数量随步数增长，每次刷新整段重画就是二次的开销；
-// 输出与"一次性渲染全部块"逐字相同（TestTUI_StreamPanelsMatchOneShot）。
+// renderStreamEntry 渲染流式条目：已闭合的 <thought> 块渲染成面板，未闭合的尾巴保持原文。面板按块
+// memo，输出与一次性渲染全部块逐字相同（TestTUI_StreamPanelsMatchOneShot）。
 func renderStreamEntry(entry *logEntry, width int) string {
 	content := entry.streamContent
 	if entry.streaming && content != "" {
@@ -473,8 +434,7 @@ func renderStreamEntry(entry *logEntry, width int) string {
 	return joinThinklinkPanels(strings.Join(entry.streamPanels, "\n"), rest)
 }
 
-// sameThoughtBlockPrefix 校验已画的面板对应的那批块还是同一批（流式正文只追加，
-// 正常情况下只有末尾会多出来）。
+// sameThoughtBlockPrefix 校验已画的面板对应的那批块还是同一批（流式正文正常只追加）。
 func sameThoughtBlockPrefix(done, blocks []string) bool {
 	if len(done) > len(blocks) {
 		return false
@@ -487,10 +447,7 @@ func sameThoughtBlockPrefix(done, blocks []string) bool {
 	return true
 }
 
-// renderAssistantContent 渲染 assistant 正文：结构化 thought 块渲染成与 thinklink 全屏
-// 详情一致的面板，排在正文之前（"先思考后回答"的阅读顺序），其余正文走 markdown。
-// 没有 thought 块时与旧实现逐字一致；markdown 渲染失败且没有面板可依附时返回
-// ok=false，由调用方退回单行兜底渲染。
+// renderAssistantContent 渲染 assistant 正文：thought 块渲染成面板排在正文之前，其余走 markdown。
 func (m *model) renderAssistantContent(content string, width int) (string, bool) {
 	blocks, body := thinklink.SplitThoughtBlocks(content)
 	hasBlocks := len(blocks) > 0
@@ -509,8 +466,7 @@ func (m *model) renderAssistantContent(content string, width int) (string, bool)
 	return joinThinklinkPanels(panels, rendered), true
 }
 
-// renderMarkdownBody 渲染去掉 thought 块之后的正文。glamour 不可用或渲染失败时
-// 返回原文与 ok=false —— 有 thought 面板时正文宁可原样显示，也不丢整条消息。
+// renderMarkdownBody 渲染去掉 thought 块之后的正文；glamour 不可用或失败时返回原文与 ok=false。
 func (m *model) renderMarkdownBody(body string) (string, bool) {
 	if body == "" {
 		return "", true
@@ -529,9 +485,7 @@ func (m *model) renderMarkdownBody(body string) (string, bool) {
 	return rendered, true
 }
 
-// renderThinklinkPanels 把 thought 块逐个渲染成圆角面板（多个块纵向堆叠）。
-// 面板形态**不参与** alt+h 折叠：它是交付物的一部分，不是过程噪音
-// （docs/thinking-collapse-design.md §2）。
+// renderThinklinkPanels 把 thought 块逐个渲染成圆角面板；面板形态**不参与** alt+h 折叠（docs/thinking-collapse-design.md §2）。
 func renderThinklinkPanels(blocks []string, panelW int) string {
 	panels := make([]string, 0, len(blocks))
 	for _, block := range blocks {
@@ -540,8 +494,7 @@ func renderThinklinkPanels(blocks []string, panelW int) string {
 	return strings.Join(panels, "\n")
 }
 
-// renderThinklinkPanel 是单个已闭合块的面板 —— 面板之间互不依赖，所以流式条目可以
-// 只画新增的那一个（见 renderStreamEntry）。
+// renderThinklinkPanel 是单个已闭合块的面板 —— 面板之间互不依赖，流式条目可以只画新增的那个。
 func renderThinklinkPanel(block string, panelW int) string {
 	innerW := panelW - 4 // 边框(2) + 内边距(2)
 	if innerW < 10 {
@@ -554,7 +507,6 @@ func renderThinklinkPanel(block string, panelW int) string {
 	return strings.Join(rows, "\n")
 }
 
-// joinThinklinkPanels 把面板与正文纵向拼接，去掉正文尾部多余的空行。
 func joinThinklinkPanels(panels, body string) string {
 	body = strings.TrimRight(body, "\n")
 	switch {
@@ -570,9 +522,7 @@ func joinThinklinkPanels(panels, body string) string {
 // thinkRailGutter 展开态思考块的编号+导轨列宽："  1 │ " 与 "    │ " 都是 6 列。
 const thinkRailGutter = 6
 
-// renderThinkingBlock 渲染一条 thinking 条目：折叠态一行（💭 ×N │ preview…），
-// 展开态逐段编号折行、不截断。形态由 m.thinkDetailOpen 决定
-// （docs/thinking-collapse-design.md §2）。width 是 viewport 外宽，正文排版一律按内宽。
+// renderThinkingBlock 渲染 thinking 条目：折叠态一行、展开态逐段编号折行，形态由 m.thinkDetailOpen 决定。
 func (m *model) renderThinkingBlock(entry *logEntry, width int) string {
 	inner := width - 2 // viewport 的 Padding(0,1)
 	if inner < 20 {
@@ -584,7 +534,6 @@ func (m *model) renderThinkingBlock(entry *logEntry, width int) string {
 	return renderThinkingCollapsed(entry.content, inner)
 }
 
-// thinkingParagraphs 把合并进同一条目的多段思考切开（空段丢弃）。
 func thinkingParagraphs(content string) []string {
 	var out []string
 	for _, p := range strings.Split(content, "\n") {
@@ -634,9 +583,7 @@ func renderThinkingExpanded(content string, inner int) string {
 	return strings.Join(out, "\n")
 }
 
-// toggleThinkDetail 切换 thinking 条目的折叠（alt+h）。thought 面板不参与（它恒是面板），
-// 所以流式 memo 不用动。两种形态行数不同，全部渲染缓存要作废；
-// 滚动位置按"贴底的继续贴底"保持。
+// toggleThinkDetail 切换 thinking 条目的折叠（alt+h）；两种形态行数不同，全部渲染缓存要作废。
 func (m *model) toggleThinkDetail() {
 	m.thinkDetailOpen = !m.thinkDetailOpen
 	for i := range m.logEntries {
@@ -666,7 +613,6 @@ func (m *model) renderDeepThinkingEntry(entry *logEntry) string {
 	return addToolCallBorders(header, maxWidth) + "\n" + renderedBody
 }
 
-// appendLogEntry 追一条已定稿的日志：渲染它的正文，然后把行索引从这一条起补上并落地窗口。
 func (m *model) appendLogEntry(entry *logEntry) {
 	m.viewportDirty = true
 	oldLen := len(m.contentParts)
