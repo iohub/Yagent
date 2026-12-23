@@ -151,4 +151,9 @@ type ThinklinkEntry struct {
 	Content   string    // 用户原始输入 或 Thought & Plan 块原文
 	Timestamp time.Time // 记录时间
 	Step      int       // 记录发生时该 Agent 的步数（无则为 0）
+	// RolloutOrdinal 是这条 entry 在其来源 rollout 文件里是第几条 thinklink_entry（0-based）——
+	// fork（全屏按 b）靠它定位切点行，memory.ReadRolloutMemoryToThinklink 停在同一行上。
+	// 只有 /resume 从 RolloutInfo.ThinklinkEntries 转换出来的条目带有效值（= 该条的下标）；
+	// 实时事件与从消息块重建的条目一律 -1 —— 它们没有可截断的文件，因此不可 fork。
+	RolloutOrdinal int
 }

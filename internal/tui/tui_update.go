@@ -32,6 +32,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Suspend
 	}
 
+	// fork 的前缀读结果在任何守卫之前落地（thinklink 全屏那条路由除外：它自己接这一条，
+	// 因为要先退出全屏再开新 tab，见 thinklinkFullscreenUpdate）。它会撞上弹窗、timeline /
+	// 求助 / 历史 / resume 覆盖层或引导向导 —— 被那些守卫的 default 吞掉，表现都一样：
+	// forkPending 一挂永不清（此后每次 b 都只报"已经在进行中"），那一次 fork 无声消失。
+	if fm, ok := msg.(forkRolloutMsg); ok && !m.thinklinkMode {
+		m.handleForkRolloutMsg(fm)
+		return m, nil
+	}
+
 	// 引导向导独占键盘（/setup、首次启动、配置坏掉时）。放在弹窗守卫之前：
 	// 它是全屏模式而不是对话框，叠加优先级要与 timeline/thinklink 一致。
 	if m.setupActive {

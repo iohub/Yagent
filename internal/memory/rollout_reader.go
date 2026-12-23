@@ -182,12 +182,51 @@ func (i RolloutInfo) FinishState() RolloutFinishState {
 	}
 }
 
+// ErrThinklinkOrdinalOutOfRange 是 ReadRolloutMemoryToThinklink 的切点越界信号：
+// ordinal 为负，或扫到文件末尾仍凑不出 ordinal+1 条 thinklink_entry。
+var ErrThinklinkOrdinalOutOfRange = errors.New("thinklink ordinal out of range")
+
 func ReadRolloutMemory(path string, opts RolloutReadOptions) (*ConversationMemory, RolloutInfo, error) {
 	opts = opts.normalizeOpts()
 	p := newRolloutParser(opts)
 	if err := p.stream(path); err != nil {
 		return nil, p.info, err
 	}
+	return p.finish(path)
+}
+
+// ReadRolloutMemoryToThinklink 读 rollout 的一个**前缀**：解析逻辑与 ReadRolloutMemory 逐行相同，
+// 但在处理完第 ordinal 个（0-based）thinklink_entry 事件之后立即停止解析后续行 —— 该行本身照样
+// 解析并计入 info.ThinklinkEntries，它后面的每一行都被忽略。然后照常走 finalize
+// （含 normalizeToolPairing 与 Messages/AssistantTurns 记账）。
+//
+// 唯一用途：TUI 的 thinklink 全屏按 b 键 fork 新会话时，把"截至该节点"的历史喂给新会话。
+// 不设切点时继续用 ReadRolloutMemory —— 它的签名与默认行为不因本函数改变。
+//
+// 越界（ordinal < 0，或整份文件不足 ordinal+1 条 thinklink_entry）返回裸哨兵
+// ErrThinklinkOrdinalOutOfRange（errors.Is 与 == 都认）；此时第二个返回值仍是已解析到的
+// 那部分 info，方便调用方报一句人话。
+func ReadRolloutMemoryToThinklink(path string, ordinal int, opts RolloutReadOptions) (*ConversationMemory, RolloutInfo, error) {
+	if ordinal < 0 {
+		return nil, RolloutInfo{}, ErrThinklinkOrdinalOutOfRange
+	}
+	opts = opts.normalizeOpts()
+	p := newRolloutParser(opts)
+	p.stopThinklinkOrdinal = ordinal
+	if err := p.stream(path); err != nil {
+		return nil, p.info, err
+	}
+	// 切点没落到的唯一情形就是文件里没有这么多条：判据是 stopped（读循环的跳出原因），
+	// 不是 "len(ThinklinkEntries) == ordinal+1" —— 扫到文件末尾时那个数同样可能恰好相等。
+	if !p.stopped {
+		return nil, p.info, ErrThinklinkOrdinalOutOfRange
+	}
+	return p.finish(path)
+}
+
+// finish 是两条读路径共用的收尾：finalize → 装 ConversationMemory → 回填 info.Messages。
+// 切点读也走它，免得整读侧以后往 finalize 里加的东西（配对修复、SubAgent 标记）只有一半路径有。
+func (p *rolloutParser) finish(path string) (*ConversationMemory, RolloutInfo, error) {
 	msgs, err := p.finalize()
 	info := p.info
 	info.Messages = len(msgs)
@@ -237,10 +276,16 @@ type rolloutParser struct {
 	lastTs                  time.Time
 	metaSeen                bool
 	pendingReasoningSummary string
+	// stopThinklinkOrdinal 是"读到第 N 个 thinklink_entry 就停"的切点（0-based）；
+	// -1 = 不设切点（ReadRolloutMemory 的默认行为，逐字不变）。
+	stopThinklinkOrdinal int
+	// stopped 是切点已命中的事实：两条扫行路径据此跳出，而不是靠 len(ThinklinkEntries)
+	// 反推 —— 扫到文件末尾时那个数同样会等于 ordinal+1。
+	stopped bool
 }
 
 func newRolloutParser(opts RolloutReadOptions) *rolloutParser {
-	return &rolloutParser{opts: opts}
+	return &rolloutParser{opts: opts, stopThinklinkOrdinal: -1}
 }
 
 func (p *rolloutParser) reset() {
@@ -249,6 +294,7 @@ func (p *rolloutParser) reset() {
 	p.lastTs = time.Time{}
 	p.metaSeen = false
 	p.pendingReasoningSummary = ""
+	p.stopped = false
 }
 
 func (p *rolloutParser) stream(path string) error {
@@ -261,6 +307,9 @@ func (p *rolloutParser) stream(path string) error {
 	scanner.Buffer(make([]byte, 1024*1024), 16*1024*1024)
 	for scanner.Scan() {
 		p.handleLine(scanner.Text())
+		if p.stopped {
+			break // 切点命中：后面的行一概不解析（ReadRolloutMemory 恒不命中）
+		}
 	}
 	scanErr := scanner.Err()
 	f.Close()
@@ -289,6 +338,9 @@ func (p *rolloutParser) streamWithReader(path string) error {
 	for {
 		line, readErr := reader.ReadString('\n')
 		p.handleLine(line)
+		if p.stopped {
+			return nil // 与 scanner 那条路同一条判据：切点命中即停
+		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
 				return nil
@@ -430,6 +482,11 @@ func (p *rolloutParser) handleEventMsg(em EventMsg) {
 			Content: em.Text,
 			Step:    em.StepNumber,
 		})
+		// 切点读（ReadRolloutMemoryToThinklink）：第 ordinal 条落地即停，本条已经进了
+		// info.ThinklinkEntries —— 用户选中的那个节点必须留在结果里。
+		if p.stopThinklinkOrdinal >= 0 && len(p.info.ThinklinkEntries) > p.stopThinklinkOrdinal {
+			p.stopped = true
+		}
 	}
 }
 

@@ -481,6 +481,16 @@ type model struct {
 	thinklinkDetailActive bool
 	// thinklinkAgentFilter 为空表示不过滤；非空时只显示该 Agent 的条目（`f` 循环）。
 	thinklinkAgentFilter string
+	// thinklinkNotice 是全屏视图底栏的一条提示（b 键 fork 被拒绝的原因等）。用独立字段而不是
+	// m.infoMsg：全屏视图不画 footer，写在那儿用户看不见，得退出后才知道刚才按错了什么。
+	thinklinkNotice string
+
+	// rolloutSourcePath 是当前 tab 那份 rollout 的物理路径：b 键 fork 时按它重读前缀。
+	// 只有 /resume 恢复出来的会话有值（见 restoreFromRollout），:hist 载入与全新会话都是空串 ——
+	// 没有文件就没有可截断的历史，fork 只能用提示拒绝。
+	rolloutSourcePath string
+	// forkPending 是"前缀读的 cmd 还在飞"的旗标：连按 b 不许并发发起两次 fork。
+	forkPending bool
 
 	// thinkDetailOpen 是 thinking 条目折叠的全局旗标（alt+h）：false = 每个 thinking 条目
 	// 一行（💭 ×N │ 首段预览），true = 逐段编号折行。thought 面板**不参与**这个旗标。

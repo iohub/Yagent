@@ -355,10 +355,16 @@ func restoreFromRollout(m *model, mem *memory.ConversationMemory, info memory.Ro
 				Kind:    e.Kind,
 				Content: e.Content,
 				Step:    e.Step,
+				// 下标就是该条在 rollout 里的物理序号（读侧按文件序 append 进 ThinklinkEntries），
+				// b 键拿它当前缀读的切点：边界落在同一条事件上。
+				RolloutOrdinal: i,
 			})
 		}
 		m.thinklinkEntries = restored
 	}
+	// 这份会话的 fork 切点来源。只有 /resume 恢复出来的 tab 有它 —— applyRestoredMemory 清场时
+	// 会置空（:hist 载入的会话与全新会话因此都不可 fork，b 键只能用提示拒绝）。
+	m.rolloutSourcePath = path
 
 	if state := info.FinishState(); state == memory.FinishInterrupted {
 		if task, ok := m.taskManager.GetTask(taskID); ok {
@@ -584,6 +590,9 @@ func applyRestoredMemory(m *model, mem *memory.ConversationMemory, taskID, proje
 	m.timelineCacheKey = ""
 	m.thinklinkEntries = nil
 	m.thinklinkAgentFilter = ""
+	// 清场同时吊销 fork 资格：新载入的会话还没拿到自己的 rollout 路径，
+	// 留着上一个会话的路径就会拿错文件当前缀读（restoreFromRollout 恢复流程末尾再写回来）。
+	m.rolloutSourcePath = ""
 	if m.toolCallEntries == nil {
 		m.toolCallEntries = make(map[string]*ToolEntry)
 	} else {
@@ -651,6 +660,8 @@ func applyRestoredMemory(m *model, mem *memory.ConversationMemory, taskID, proje
 				Kind:      "user_input",
 				Content:   msg.Content,
 				Timestamp: msg.Timestamp,
+				// 从消息块重建的条目没有 rollout 序号 —— 不可 fork（fork 切点只认落盘事件行）。
+				RolloutOrdinal: -1,
 			})
 
 		case memory.MessageTypeAssistant:
@@ -675,6 +686,8 @@ func applyRestoredMemory(m *model, mem *memory.ConversationMemory, taskID, proje
 					Content:   block,
 					Timestamp: msg.Timestamp,
 					Step:      assistantTurn,
+					// 同 user_input：消息块重解析出的条目没有 rollout 序号。
+					RolloutOrdinal: -1,
 				})
 			}
 			for _, tc := range msg.ToolCalls {

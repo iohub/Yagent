@@ -61,6 +61,12 @@ type sessionTab struct {
 	runAgent                 string
 	compress                 compressStats
 	latency                  latencyStats
+
+	// thinklink 日志与 fork 切点来源都跟着 tab 走：fork 出来的 tab 正是靠这份快照与来源路径
+	// 继续 fork，不随 tab 保存恢复的话切一次 tab 就丢（"刚才那个 tab 还能 fork，回来按 b 说不支持"）。
+	thinklinkEntries     []ThinklinkEntry
+	thinklinkAgentFilter string
+	rolloutSourcePath    string
 }
 
 func (m *model) initSessionTabs() {
@@ -182,6 +188,13 @@ func (m *model) saveActiveSession() {
 	// 耗时账同理：环数组与轮次表都被事件原地改写，共用底层数组就是两个标签页共享一份耗时。
 	tab.latency = m.latency.clone()
 
+	// thinklink 用整份拷贝落袋：条目里带 RolloutOrdinal，fork tab 的快照必须与它自己的
+	// 日志一一对应，共用一个底层数组会让原 tab 的追写改掉 fork tab 的切点坐标。
+	tab.thinklinkEntries = make([]ThinklinkEntry, len(m.thinklinkEntries))
+	copy(tab.thinklinkEntries, m.thinklinkEntries)
+	tab.thinklinkAgentFilter = m.thinklinkAgentFilter
+	tab.rolloutSourcePath = m.rolloutSourcePath
+
 	if m.currentTask != nil && !m.taskRunning {
 		m.saveAndFlushTaskMemory()
 	}
@@ -244,6 +257,13 @@ func (m *model) restoreSessionTab(idx int) {
 	m.runAgent = tab.runAgent
 	m.compress = tab.compress.clone()
 	m.latency = tab.latency.clone()
+
+	// thinklink 日志与 fork 切点来源跟着 tab 走（整份拷贝，不与 tab 共享底层数组）。
+	// 上一条浏览提示不跟着走：它是"这一次按键"的反馈，切回来时早已过期。
+	m.thinklinkEntries = append([]ThinklinkEntry(nil), tab.thinklinkEntries...)
+	m.thinklinkAgentFilter = tab.thinklinkAgentFilter
+	m.rolloutSourcePath = tab.rolloutSourcePath
+	m.thinklinkNotice = ""
 
 	// viewport 尺寸必须在任务状态恢复之后才算：dashboard 占不占那一列取决于 taskRunning 与 token 用量，早算用的是上一个标签页的状态。
 	l := m.computeBodyLayout(m.bodyTotalLines())
@@ -320,6 +340,12 @@ func (m *model) clearCurrentSession() {
 	m.runAgent = ""
 	m.compress = compressStats{}
 	m.latency = latencyStats{}
+	// 清空会话 = 换话题：thinklink 日志、浏览提示与 fork 切点来源一并作废（新会话没有
+	// 可截断的文件，留着上一条路径就会拿旧 rollout 当切点来源）。
+	m.thinklinkEntries = nil
+	m.thinklinkAgentFilter = ""
+	m.thinklinkNotice = ""
+	m.rolloutSourcePath = ""
 	m.input.SetValue("")
 
 	m.sessionTabs[m.activeSessionIdx].title = m.generateTabTitle(m.sessionTabs[m.activeSessionIdx].id)

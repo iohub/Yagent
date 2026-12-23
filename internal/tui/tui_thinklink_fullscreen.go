@@ -39,6 +39,9 @@ var (
 	thinklinkDimStyle    = lipgloss.NewStyle().Foreground(tlDimFg)
 	thinklinkHairStyle   = lipgloss.NewStyle().Foreground(tlHairFg)
 	thinklinkBorderStyle = lipgloss.NewStyle().Foreground(tlBorderFg)
+	// thinklinkNoticeStyle 是全屏底栏那句"这个按键为什么没生效"：暖金（与 PLAN chip 同色），
+	// 与 dim 键帽区分开 —— 提示不是装饰，是用户刚按下去那次的回答。
+	thinklinkNoticeStyle = lipgloss.NewStyle().Bold(true).Foreground(tlPlanChip)
 
 	tlFieldLabelStyle = lipgloss.NewStyle().Bold(true).Foreground(tlAccent)
 	tlGoalValueStyle  = lipgloss.NewStyle().Foreground(tlGoalFg)
@@ -77,6 +80,7 @@ func enterThinklinkMode(m *model) tea.Cmd {
 		m.thinklinkCursor = 0
 	}
 	m.thinklinkDetailActive = false
+	m.thinklinkNotice = ""
 	initThinklinkViewport(m)
 	syncThinklinkDetail(m)
 	m.invalidateFooterCache()
@@ -89,6 +93,7 @@ func exitThinklinkMode(m *model) {
 	m.thinklinkVP = nil
 	m.thinklinkDetailActive = false
 	m.thinklinkAgentFilter = ""
+	m.thinklinkNotice = ""
 	m.invalidateFooterCache()
 }
 
@@ -468,6 +473,7 @@ var thinklinkHintCells = [][2]string{
 	{"enter", "scroll detail"},
 	{"g", "top"},
 	{"f", "filter agent"},
+	{"b", "fork"},
 	{"esc/q", "close"},
 }
 
@@ -485,6 +491,21 @@ func thinklinkHintLine(width int) string {
 		used += w
 	}
 	return thinklinkDimStyle.Render(sb.String())
+}
+
+// thinklinkFooterLine 是底栏那一行：有提示就显示提示（b 键为什么没生效、fork 读回来的失败原因），
+// 否则显示键帽。两者共用同一行，所以 renderThinklinkFullscreenView 里的行预算（那个 -5）一格都不用改 ——
+// 另加一行就是整屏多一行，在 AltScreen 里被截掉的是详情面板底边。
+func thinklinkFooterLine(m *model, width int) string {
+	if m.thinklinkNotice == "" {
+		return thinklinkHintLine(width)
+	}
+	text := " ⚠ " + m.thinklinkNotice
+	if width > 0 && cellWidth(text) > width {
+		head, _ := cutCells(text, width)
+		text = head
+	}
+	return thinklinkNoticeStyle.Render(text)
 }
 
 func thinklinkHeader(m *model, width int) string {
@@ -518,6 +539,9 @@ func thinklinkHeader(m *model, width int) string {
 func thinklinkFullscreenUpdate(msg tea.Msg, m *model) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
+		// 任意按键先清掉上一条提示：提示是"上一次按键的回答"，不该粘在屏幕上。
+		// 本次仍不成立时下面的分支会重新写回一条。
+		m.thinklinkNotice = ""
 		switch msg.String() {
 		case "esc", "q":
 			exitThinklinkMode(m)
@@ -545,6 +569,10 @@ func thinklinkFullscreenUpdate(msg tea.Msg, m *model) (tea.Model, tea.Cmd) {
 			// 一次委派里 Director/Coding/Browser 的块会混排，Browser 一轮就能贡献上百条，不过滤基本没法读。
 			cycleThinklinkAgentFilter(m)
 			return m, nil
+		case "b":
+			// fork：以当前光标这一条为切点开新会话。前置条件不满足时 startThinklinkFork 只写一条
+			// thinklinkNotice（渲染在底栏），cmd 为 nil —— 与其它局部按键一致，不碰监听链。
+			return m, m.startThinklinkFork()
 		case "g":
 			if m.thinklinkDetailActive && m.thinklinkVP != nil {
 				m.thinklinkVP.GotoTop()
@@ -560,6 +588,13 @@ func thinklinkFullscreenUpdate(msg tea.Msg, m *model) (tea.Model, tea.Cmd) {
 		initThinklinkViewport(m)
 		syncThinklinkDetail(m)
 		m.invalidateFooterCache()
+		return m, nil
+	case forkRolloutMsg:
+		// 前缀读回来了：先退出全屏（新 tab 的正文不该压在全屏下面），再交给统一 handler。
+		// 这里不补监听链：这条 msg 不是"消费掉一条事件"，链上那个 pending 的 listenForEvents 还在，
+		// 补了就是两个 goroutine 抢同一个通道。
+		exitThinklinkMode(m)
+		m.handleForkRolloutMsg(msg)
 		return m, nil
 	case taskEventMsg:
 		// 必须透传：handler 内部有防御检查并自行续链 listenForEvents（一次性 cmd、没有重放队列），丢弃事件会让退出全屏后的主界面永久断流。
@@ -613,7 +648,7 @@ func renderThinklinkFullscreenView(m *model) tea.View {
 		for i := top + 1; i < midRows; i++ {
 			b.WriteString("\n")
 		}
-		b.WriteString(thinklinkHintLine(width))
+		b.WriteString(thinklinkFooterLine(m, width))
 		return tea.View{AltScreen: true, Content: b.String()}
 	}
 
@@ -652,7 +687,7 @@ func renderThinklinkFullscreenView(m *model) tea.View {
 		b.WriteString(l + "\n")
 	}
 
-	b.WriteString(thinklinkHintLine(width))
+	b.WriteString(thinklinkFooterLine(m, width))
 
 	return tea.View{AltScreen: true, Content: b.String()}
 }
