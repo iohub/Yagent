@@ -12,6 +12,8 @@ import (
 // with a custom system prompt, independent of the current conversation context.
 type MicroAgentTool struct {
 	LLM llm.Engine
+
+	StreamHandler llm.StreamHandler // 可选的流式处理器，如果设置则使用流式推理
 }
 
 // NewMicroAgentTool creates a new MicroAgentTool with the given LLM client.
@@ -43,7 +45,15 @@ func (t *MicroAgentTool) Execute(ctx context.Context, params map[string]interfac
 		},
 	}
 
-	resp, err := t.LLM.GenerateContent(ctx, messages, nil, nil)
+	// 如果设置了 StreamHandler，则使用流式推理（引擎按 opts.StreamHandler != nil 分流，
+	// 与 design / deepthinking 同一条链路）；未设置时 CallOptions 不携带 StreamHandler，
+	// 行为与非流式调用完全一致。
+	opts := &llm.CallOptions{}
+	if t.StreamHandler != nil {
+		opts.StreamHandler = t.StreamHandler
+	}
+
+	resp, err := t.LLM.GenerateContent(ctx, messages, nil, opts)
 	if err != nil {
 		return nil, fmt.Errorf("micro_agent LLM call failed: %w", err)
 	}

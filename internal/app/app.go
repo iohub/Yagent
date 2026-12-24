@@ -107,6 +107,30 @@ func checkRegistry(validate func() []string, logger *slog.Logger) {
 	}
 }
 
+// aiChunkStreamHandler 构造"把工具自己那次 LLM 调用的正文流发到 ai_chunk 事件总线"的
+// StreamHandler：deepthinking / design / micro_agent 三处共用，三者的现有行为（事件类型、
+// 载荷键、agent 名与 From 名）逐字相同，差异只有工具名。
+//
+// publisher 为 nil（未装配总线）时返回 nil：工具据此不设置 StreamHandler，退回非流式调用，
+// 与抽取前"if publisher != nil 才赋值"的结果一致。
+//
+// TUI 侧不需要任何改动：ai_chunk 以 event.From 建流式条目，该工具的 tool_call_result
+// 会经 finalizeStreamingEntryForTool(name) 收尾（internal/tui/tui_update_tasks.go）。
+func aiChunkStreamHandler(publisher *messaging.MessagePublisher, name string) llm.StreamHandler {
+	if publisher == nil {
+		return nil
+	}
+	return func(ctx context.Context, chunk []byte) error {
+		if len(chunk) > 0 {
+			publisher.Publish("ai_chunk", map[string]interface{}{
+				"content": string(chunk),
+				"agent":   name,
+			}, name)
+		}
+		return nil
+	}
+}
+
 func (ca *Yagent) Init(engine llm.Engine, workDir string) {
 	ca.setEngine(engine)
 
@@ -248,33 +272,13 @@ func (ca *Yagent) Init(engine llm.Engine, workDir string) {
 			UserConfirmMgr: userConfirmMgr,
 			DeepThinkingTool: func() *tools.DeepThinkingTool {
 				dt := tools.NewDeepThinkingTool(deepthinkingEngine)
-				if publisher != nil {
-					dt.StreamHandler = func(ctx context.Context, chunk []byte) error {
-						if len(chunk) > 0 {
-							publisher.Publish("ai_chunk", map[string]interface{}{
-								"content": string(chunk),
-								"agent":   "deepthinking",
-							}, "deepthinking")
-						}
-						return nil
-					}
-				}
+				dt.StreamHandler = aiChunkStreamHandler(publisher, "deepthinking")
 				return dt
 			}(),
 
 			DesignTool: func() *tools.DesignTool {
 				design := tools.NewDesignTool(designEngine)
-				if publisher != nil {
-					design.StreamHandler = func(ctx context.Context, chunk []byte) error {
-						if len(chunk) > 0 {
-							publisher.Publish("ai_chunk", map[string]interface{}{
-								"content": string(chunk),
-								"agent":   "design",
-							}, "design")
-						}
-						return nil
-					}
-				}
+				design.StreamHandler = aiChunkStreamHandler(publisher, "design")
 				return design
 			}(),
 
@@ -285,6 +289,11 @@ func (ca *Yagent) Init(engine llm.Engine, workDir string) {
 			EnhancedCommander: ca.config.EnhancedCommander,
 		}
 		ca.globalCtx = &gctx
+
+		// micro_agent 自己那次 LLM 调用也走流式：与 deepthinking / design 共用同一个
+		// ai_chunk 处理器工厂（该字段只在装配期注入一次，Execute 里只读）。
+		// publisher 为 nil（未装配总线）时拿到 nil，工具退回非流式调用。
+		gctx.MicroAgentTool.StreamHandler = aiChunkStreamHandler(publisher, "micro_agent")
 
 		userConfirmMgr.SetPublisher(publisher)
 		gctx.FlowOps.UserConfirmMgr = userConfirmMgr
