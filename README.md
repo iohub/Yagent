@@ -299,6 +299,7 @@ mode    = "headless"            # headless | headful | attach
 ./yagent tui --taskfile TASK.md
 ./yagent -p "explain the build system"    # non-interactive single shot
 ./yagent http --port 0          # HTTP + WebSocket, port auto-detected from 9800
+./yagent acp                    # ACP agent over stdio (External Agent for Zed and other IDE clients)
 ```
 
 Flags: `-d/--disable-agents` · `-c/--config` · `-y/--yolo` · `-Y/--full-yolo` · `-Q/--force-quit`.
@@ -335,6 +336,7 @@ go test ./internal/... -count=1      # ~970 tests across 129 files, seconds not 
 | [config-guide.md](docs/config-guide.md) | Configuration guide |
 | [anthropic-config.md](docs/anthropic-config.md) | Anthropic provider configuration |
 | [llm-fallback-config.md](docs/llm-fallback-config.md) | Fallback and circuit-breaker configuration |
+| [zed-acp.md](docs/zed-acp.md) | Using yagent as an ACP agent in Zed |
 
 > **Repository knowledge, one channel:** the blueprint (`internal/blueprint`, `[blueprint]` config,
 > `read_blueprint`) is the only persistent per-repo knowledge. The older knowledge subsystem —

@@ -289,6 +289,7 @@ mode    = "headless"             # headless | headful | attach
 ./yagent tui --taskfile TASK.md
 ./yagent -p "解释一下构建系统"     # 非交互单轮
 ./yagent http --port 0          # HTTP + WebSocket，端口从 9800 起自动探测
+./yagent acp                    # ACP agent（stdio），给 Zed 等 IDE 当 External Agent
 ```
 
 通用 flag：`-d/--disable-agents` · `-c/--config` · `-y/--yolo` · `-Y/--full-yolo` · `-Q/--force-quit`。
@@ -325,6 +326,7 @@ go test ./internal/... -count=1      # 约 970 个用例 / 129 个测试文件�
 | [config-guide.md](docs/config-guide.md) | 完整配置参考手册 |
 | [anthropic-config.md](docs/anthropic-config.md) | Anthropic 供应商配置 |
 | [llm-fallback-config.md](docs/llm-fallback-config.md) | 熔断与故障转移配置 |
+| [zed-acp.md](docs/zed-acp.md) | 在 Zed 中通过 ACP 使用 yagent |
 
 > **仓库级知识只有一条通道**：蓝图（`internal/blueprint`、`[blueprint]` 配置、`read_blueprint`）是
 > 唯一的仓库级持久知识。更早的那套知识机制——`internal/knowledge/` 注入、带后台整理 worker 的仓库级
