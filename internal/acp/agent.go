@@ -157,27 +157,30 @@ func newSessionID() (acpsdk.SessionId, error) {
 
 // Prompt 跑一轮。顺序固定，每一步的理由都在下面那段注释里。
 func (a *Agent) Prompt(ctx context.Context, params acpsdk.PromptRequest) (acpsdk.PromptResponse, error) {
-	// 1. 进程级 turn 互斥（见 turnToken）。等锁期间被取消 → 照样是 cancelled，不是错误。
-	select {
-	case a.turnToken <- struct{}{}:
-		defer func() { <-a.turnToken }()
-	case <-ctx.Done():
-		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonCancelled}, nil
-	}
-
-	// 2. 会话
+	// 1. 会话：先查存在性再取 turn 锁。连接 ctx 已取消时（例如 stdin 立即 EOF），
+	//    turnToken 分支与 ctx.Done() 分支同时就绪，Go 的 select 随机选 —— 未知会话
+	//    会概率性返回 stopReason=cancelled 而不是 -32002。把 session/内容校验放在
+	//    取 turn 锁之前，保证未知会话在连接已取消时也确定性返回 -32002。
 	s := a.session(params.SessionId)
 	if s == nil {
 		return acpsdk.PromptResponse{}, acpsdk.NewRequestError(unknownSessionCode,
 			"session not found", map[string]interface{}{"sessionId": string(params.SessionId)})
 	}
 
-	// 3. 内容块 → 一条用户消息
+	// 2. 内容块 → 一条用户消息
 	text := blocksToText(params.Prompt)
 	if strings.TrimSpace(text) == "" {
 		return acpsdk.PromptResponse{}, acpsdk.NewInvalidParams(map[string]interface{}{
 			"error": "prompt has no usable content block (text / resource / resource_link)",
 		})
+	}
+
+	// 3. 进程级 turn 互斥（见 turnToken）。等锁期间被取消 → 照样是 cancelled，不是错误。
+	select {
+	case a.turnToken <- struct{}{}:
+		defer func() { <-a.turnToken }()
+	case <-ctx.Done():
+		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonCancelled}, nil
 	}
 
 	// 4. 任务 ctx：唯一装配点 http.NewTaskContext（TUI/HTTP 同款）。暂停闸门、steering 邮箱、

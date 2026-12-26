@@ -321,6 +321,31 @@ func TestPromptUnknownSession(t *testing.T) {
 	}
 }
 
+// TestPromptUnknownSessionDeterministicWhenCtxCanceled 钉住 Prompt 的入口顺序：
+// session/内容校验在取 turn 锁之前，所以连接已取消（例如 stdin 立即 EOF 让连接 ctx
+// 先被取消）时，未知会话也必须每次都返回 -32002，而不是 select 随机选到 ctx.Done()
+// 分支的 stopReason=cancelled。重复多次是为了让"随机选"的旧实现稳定暴露。
+func TestPromptUnknownSessionDeterministicWhenCtxCanceled(t *testing.T) {
+	agent := NewAgent(fakeRunner{fn: func(context.Context, *Session, string) (string, error) {
+		return "", nil
+	}})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for i := 0; i < 20; i++ {
+		_, err := agent.Prompt(ctx, acpsdk.PromptRequest{
+			SessionId: "sess_missing",
+			Prompt:    []acpsdk.ContentBlock{acpsdk.TextBlock("hi")},
+		})
+		if err == nil {
+			t.Fatalf("第 %d 次：ctx 已取消时未知会话仍应返回 -32002，实际返回 nil（cancelled 响应）", i)
+		}
+		if code := requestErrorCode(err); code != unknownSessionCode {
+			t.Fatalf("第 %d 次：错误码 = %d，期望 %d（-32002）", i, code, unknownSessionCode)
+		}
+	}
+}
+
 // —— 用例 B：取消 ——
 
 func TestPromptCancelStopsTurn(t *testing.T) {
