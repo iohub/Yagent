@@ -132,7 +132,9 @@ func newState(hasDelegated bool) *RunState {
 // newTestPlanner 用真实 thinklink.Store 作 Journal、固定 system prompt。
 // pub/journal 取接口类型而不是具体指针：传 nil 字面量时接口才是真 nil
 // （具体类型指针装箱后产生 typed-nil，使 p.cfg.Publisher != nil 误判为 true）。
-func newTestPlanner(maxSteps int, state *RunState, eng *fakePlannerLLM, tools *fakePlannerTools, pub EventPublisher, journal ThinklinkStore) *Planner {
+// eng 同理取 LLMClient 接口：包内另有一批按调用序号投递 steering 的 fake 要接进来
+// （planner_steer_test.go 的 steeringPlannerLLM 包装了 fakePlannerLLM）。
+func newTestPlanner(maxSteps int, state *RunState, eng LLMClient, tools *fakePlannerTools, pub EventPublisher, journal ThinklinkStore) *Planner {
 	return NewPlanner(PlannerConfig{
 		LLM:        eng,
 		Publisher:  pub,

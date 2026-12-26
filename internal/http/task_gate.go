@@ -10,6 +10,10 @@ package http
 // 每个建任务 ctx 的地方都必须走这个函数：漏一处就是那条路径上的任务永久无法暂停。
 // 那不会静默失败（/pause 会拒绝并说"这个任务的 ctx 没有闸门"），但也修不回来 —— 表现是
 // "这一条路径上的任务从来停不了"，而它正是最常被新增的那条路径。
+//
+// steering 邮箱（internal/steering）在这里与闸门一起挂上，理由相同：执行侧只认 ctx，
+// 外部（TUI / HTTP）经 task.Context 投递转向指令。漏挂的表现是"这条路径上的任务
+// 转不了向"，同样不报错。
 
 import (
 	"context"
@@ -17,6 +21,7 @@ import (
 
 	"yagent/internal/pause"
 	"yagent/internal/shutdown"
+	"yagent/internal/steering"
 	"yagent/internal/supervise"
 )
 
@@ -40,6 +45,9 @@ func NewTaskContext(timeout time.Duration) (context.Context, context.CancelFunc)
 		ctx, cancel = context.WithCancel(base)
 	}
 	ctx = pause.WithGate(ctx, pause.NewGate())
+	// 与闸门同生共死：执行侧只认 ctx，外部（TUI/HTTP）通过 task.Context 投递转向指令。
+	// 两处都只挂这一个通道，不另存结构体字段（同 Task.Gate() 的理由）。
+	ctx = steering.WithMailbox(ctx, steering.NewMailbox())
 	// 这个域装的是"这个任务起的后台工作"（周期保存、事件桥……），任务收尾时一起被等。
 	// 跑任务的那条 goroutine 自己**不放进域里** —— 否则它收尾时会等自己。
 	_, ctx = supervise.New(ctx, "task")

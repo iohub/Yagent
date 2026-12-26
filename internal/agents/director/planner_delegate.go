@@ -43,6 +43,12 @@ type plannerToolOutcome struct {
 // 继续下一步（原本循环里那个 continue）。
 func (p *Planner) finishStepOrDelegate(step *plannerStep, i int, choice llm.Choice, assistantMsg llm.Message) (PlanResult, error, bool) {
 	if len(choice.ToolCalls) == 0 {
+		// 实时 steering：这期间来了新指令，就注入并继续下一步，而不是收尾/提醒。
+		// 用户刚说了话，模型得先看到它再决定要不要收尾 —— 否则一次 plain_text 收尾
+		// 就把转向指令吞掉了（它只进 messages，下一条人类消息之前都不会被看见）。
+		if p.injectSteering(step) > 0 {
+			return PlanResult{}, nil, false
+		}
 		if !p.state.HasDelegated && p.state.NonDelegationPrompts < MaxNonDelegationPrompts {
 			p.state.NonDelegationPrompts++
 			var forceMsg string

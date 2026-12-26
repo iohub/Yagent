@@ -14,18 +14,24 @@ func TestScanSelfGolden(t *testing.T) {
 	if snap.ModulePath != "yagent" {
 		t.Fatalf("ModulePath = %q, 要 %q", snap.ModulePath, "yagent")
 	}
-	if len(snap.Leaves) != 47 {
-		// 47：P10 新增顶层 `plasma/` Python 包（contract/state/sampling/generate/explain/cli 等
+	if len(snap.Leaves) != 48 {
+		// 48：新增 internal/steering（实时 steering 邮箱，只 import 标准库）多出一片。
+		// 上一版 47：P10 新增顶层 `plasma/` Python 包（contract/state/sampling/generate/explain/cli 等
 		// 13 个文件）—— 它是仓库里第一个 .py 代码片，因此多出一片；`plasma/tests` 与
 		// `plasma/testdata` 不单独成片（前者折叠进父片、后者被 testdata 规则排除）。
 		// 边数不变（155/155，P10 当时）：Python 不产生 Go import 边。
-		t.Fatalf("片数 = %d, golden 是 47 —— 形状变了，先确认变化来源再更新数字", len(snap.Leaves))
+		t.Fatalf("片数 = %d, golden 是 48 —— 形状变了，先确认变化来源再更新数字", len(snap.Leaves))
 	}
 	out, in := 0, 0
 	for i := range snap.Leaves {
 		out += snap.Leaves[i].EdgesOutTotal
 		in += snap.Leaves[i].EdgesInTotal
 	}
+	// 165/165：实时 steering 的第一批改动带来两条**新增依赖**，两个包都只多
+	// internal/steering 这一条（steering 只 import 标准库，不回指，不成环），逐条用
+	// `go list -f '{{.Imports}}'` 确认过来源：
+	//   ① internal/http（task_gate.go 在任务 ctx 上挂 mailbox，与暂停闸门同一个装配点）；
+	//   ② internal/agents/director（planner_steer.go 在 step 边界与收尾判定前注入）。
 	// 163/163：P0-3 的「长工具参数生成进度」把 status_update(phase=tool_args) 的消费侧
 	// 接到了两处，各带来一条**新增依赖**（逐条用 `go list` 确认过来源，两处都只多
 	// internal/llm 这一条，llm 不回指它们，不成环）：
@@ -66,8 +72,8 @@ func TestScanSelfGolden(t *testing.T) {
 	// 148/148：新增 internal/plasma（P0）带来 plasma→toolspec、plasma→util、agents→util
 	//（`toSnakeCase` 单源化成 `util.SnakeCase`）。更新前用 go list -f '{{.Imports}}' 逐条确认过。
 	// 更早 145/145：求助与授权从弹窗改成 footer 面板，components/user_help_dialog.go 随之删除。
-	if out != 163 || in != 163 {
-		t.Fatalf("模块级边数 out=%d in=%d, golden 是 163/163 —— 形状变了，先确认变化来源", out, in)
+	if out != 165 || in != 165 {
+		t.Fatalf("模块级边数 out=%d in=%d, golden 是 165/165 —— 形状变了，先确认变化来源", out, in)
 	}
 	for i := 1; i < len(snap.Leaves); i++ {
 		if snap.Leaves[i-1].Dir >= snap.Leaves[i].Dir {

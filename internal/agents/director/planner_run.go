@@ -10,6 +10,7 @@ import (
 	"yagent/internal/llm"
 	"yagent/internal/memory"
 	"yagent/internal/pause"
+	"yagent/internal/steering"
 )
 
 // MaxNonDelegationPrompts 是没委派任何子 Agent 时允许注入"强制委派"提醒的次数。
@@ -34,6 +35,9 @@ type plannerStep struct {
 	writeComplete  func(stopReason string)
 	writeAborted   func(reason, stopReason string)
 	writeCompacted func(kind, summary string, before, after, saved int)
+	// steerCursor 是本轮已注入到的 steering Seq（游标由调用方持有，邮箱不消费）。
+	// 起点是 Run 开始时的 mb.Cursor()：本轮之前到达的指令不在本轮重新注入。
+	steerCursor int64
 }
 
 func (p *Planner) Run(ctx context.Context, in PlanInput) (PlanResult, error) {
@@ -152,10 +156,13 @@ func (p *Planner) Run(ctx context.Context, in PlanInput) (PlanResult, error) {
 
 	// 一步之内的三段职责按文件切分：LLM 调用与响应记账在 planner_llm.go，
 	// 收尾判定与委派编排在 planner_delegate.go。它们共用下面这份状态束。
+	// steering 游标以本轮的起点打底（Cursor 对 nil 邮箱返回 0）：本轮开始之前的
+	// 历史指令不是新指令，不许在本轮被当成转向注入。
 	step := &plannerStep{
 		ctx: ctx, mem: in.Mem, journal: &journal, rollout: directorRolloutWriter,
 		messages: &messages, writeComplete: writeComplete,
 		writeAborted: writeAborted, writeCompacted: writeCompacted,
+		steerCursor: steering.From(ctx).Cursor(),
 	}
 
 	for i := 0; i < p.cfg.MaxSteps; i++ {
@@ -168,6 +175,11 @@ func (p *Planner) Run(ctx context.Context, in PlanInput) (PlanResult, error) {
 		}
 
 		p.state.Step = i + 1
+
+		// 实时 steering：把上一个 step 期间到达的转向指令注入本步上下文（与强制委派
+		// 提醒同一条路：只进 messages 与 journal，不写 ConversationMemory）。与闸门同一个
+		// 边界、排在熔断之前：停在闸门上等的那段时间里用户提交的指令，放开后的这一步必须先看到。
+		p.injectSteering(step)
 
 		if p.cfg.Recovery != nil && p.cfg.Recovery.IsCircuitBreakerOpen() {
 			slog.Error("Circuit breaker open, too many consecutive LLM failures", "step", i)
