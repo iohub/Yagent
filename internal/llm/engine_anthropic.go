@@ -599,7 +599,11 @@ func (e *AnthropicEngine) parseStreamResponse(ctx context.Context, body io.Reade
 					case "text":
 						contentBuilder.WriteString(cb.Text)
 						if handler != nil && cb.Text != "" {
-							handler(ctx, []byte(cb.Text))
+							// 契约与 OpenAI 侧一致：handler 返回 error 直接中止本次生成
+							// 并把错误原样冒泡（steering.ErrInterrupt 靠这条放弃半截生成）。
+							if herr := handler(ctx, []byte(cb.Text)); herr != nil {
+								return nil, herr
+							}
 						}
 					case "thinking":
 						reasoningBuilder.WriteString(cb.Thinking)
@@ -637,7 +641,9 @@ func (e *AnthropicEngine) parseStreamResponse(ctx context.Context, body io.Reade
 					if json.Unmarshal(evt.Delta, &d) == nil {
 						contentBuilder.WriteString(d.Text)
 						if handler != nil && d.Text != "" {
-							handler(ctx, []byte(d.Text))
+							if herr := handler(ctx, []byte(d.Text)); herr != nil {
+								return nil, herr
+							}
 						}
 					}
 				case "thinking_delta":

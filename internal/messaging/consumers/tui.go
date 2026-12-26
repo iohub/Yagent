@@ -218,6 +218,11 @@ func (t *TUIConsumer) Consume(event *messaging.MessageEvent) error {
 		// 流式结束：换行
 		fmt.Fprintln(t.writer)
 		return nil
+	case "ai_stream_discard":
+		// 生成途中被 steering 打断：这段生成被放弃了。纯文本终端印不出"撤回"，
+		// 但绝不能让它落到 default 分支打成一行 map[...]；换行收掉那半行即可。
+		fmt.Fprintln(t.writer)
+		return nil
 	case "tool_call":
 		toolName = getToolNameFromContent(event.Content)
 		prefixRendered = toolPrefixStyle.Render("🛠️  Tool") + " " + buildToolBadge(toolName)

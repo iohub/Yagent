@@ -22,6 +22,7 @@ import (
 	"yagent/internal/memory"
 	"yagent/internal/messaging"
 	"yagent/internal/pause"
+	"yagent/internal/steering"
 	"yagent/internal/supervise"
 	"yagent/internal/tokenutil"
 	"yagent/internal/tools"
@@ -344,18 +345,6 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 
 	opts := &llm.CallOptions{AgentName: cfg.AgentName}
 
-	if cfg.Publisher != nil {
-		opts.StreamHandler = func(ctx context.Context, chunk []byte) error {
-			if len(chunk) > 0 {
-				cfg.Publisher.Publish("ai_chunk", map[string]interface{}{
-					"content": string(chunk),
-					"agent":   cfg.AgentName,
-				}, cfg.AgentName)
-			}
-			return nil
-		}
-	}
-
 	if cfg.OnAgentStart != nil {
 		if err := cfg.OnAgentStart(ctx); err != nil {
 			return ExecutorResult{}, fmt.Errorf("OnAgentStart hook failed: %w", err)
@@ -463,6 +452,10 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 	// 也不进 ConversationMemory（executor 没有 memory）。注入点见 executor_steer.go。
 	steer := newAgentSteering(ctx, &cfg, &messages, &history, writeRollout)
 
+	// opts.StreamHandler 不在这里赋值：它必须带上**这一次调用**的 steering 游标快照，
+	// 所以每一步在调 LLM 之前用 steer.streamHandler() 装一次（见下面的 attempt 循环）。
+	// 它无条件赋值（不只是 cfg.Publisher 非 nil 时）—— 中断判据看的是邮箱，不是事件发布。
+
 	maxParallel := NormalizeMaxParallelReadOnlyTools(cfg.MaxParallelReadOnlyTools)
 
 	var measured compression.Prefix
@@ -483,6 +476,9 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 		maxRetries := cfg.StepRetries
 		var resp *llm.Response
 		var err error
+		// steerInterrupted 标记"这一步的这次生成被转向打断"：跳出重试循环之后要
+		// 回到外层顶部（注入 + 重调），而不是走 err != nil 那条终止出口。
+		var steerInterrupted bool
 
 		for attempt := 0; attempt <= maxRetries; attempt++ {
 			if attempt > 0 {
@@ -652,6 +648,11 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 
 			activity.Heartbeat(ctx, "llm:start")
 
+			// 流式回调带的是**这一次调用**的 steering 游标快照（回调在引擎的读循环里
+			// 被调，游标只在外层循环里推进）。中断判据在它里面：邮箱有新指令 →
+			// steering.ErrInterrupt（见 executor_steer.go 的 streamHandler）。
+			opts.StreamHandler = steer.streamHandler()
+
 			llmCtx, llmCancel := context.WithTimeout(ctx, llmTimeout)
 			// 闭包里 defer：engine panic 时也要把进度 goroutine 停掉（stop 是幂等的）。
 			resp, err = func() (*llm.Response, error) {
@@ -664,6 +665,17 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 			measured = measured.Refresh(resp, err, len(messages))
 
 			activity.Heartbeat(ctx, "llm:done")
+
+			// 用户在生成途中插了转向指令（StreamHandler 返回 steering.ErrInterrupt）：
+			// 放弃本次生成。不重试（这是政策不是故障）、不记 stopKind、不写 checkpoint
+			// （中断不是终止，硬约束 12）；发 ai_stream_discard 让 TUI 丢掉半截条目 +
+			// llm_call_end 收掉那行，然后 break 出重试循环、continue 外层回到顶部 ——
+			// 那里 steer.inject 会把指令注入 messages 并重新调 LLM。
+			if errors.Is(err, steering.ErrInterrupt) {
+				steerInterrupted = true
+				publishSteerInterrupt(&cfg, cfg.LLM.Model(), time.Since(llmStartTime).Seconds())
+				break
+			}
 
 			if cfg.Publisher != nil {
 				metadata := map[string]interface{}{
@@ -721,6 +733,13 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 			llm.LogLLMError("AgentExecutor LLM error, will retry",
 				"agent", cfg.AgentName, "error", err, "step", i, "attempt", attempt,
 			)
+		}
+
+		if steerInterrupted {
+			// 回到外层循环顶部：pause 闸门 → stepNumber++ → steer.inject（把转向指令
+			// 放进 messages/history）→ 重新调 LLM。noActionCount 不推进 —— 这不是
+			// 模型的一次"纯文本收尾"，不该吃掉无动作重试配额。
+			continue
 		}
 
 		if err != nil {

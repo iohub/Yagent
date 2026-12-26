@@ -469,6 +469,19 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(listenForEvents(m.eventCh), m.ensureTick())
 	}
 
+	// 生成途中被 steering 打断：执行侧放弃了那半段生成（发的是 ai_stream_discard 而不是
+	// ai_stream_end），这条槽位上的流式条目必须整条丢掉 —— 留在 transcript 里的是
+	// 一段已经被推翻的正文。槽位不存在（中断发生在 ai_stream_start 之前、或槽已被清）
+	// 时安全 no-op。
+	if msg.event.Type == "ai_stream_discard" {
+		agentName := msg.event.From
+		if agentName == "" {
+			agentName = "default"
+		}
+		m.discardStreamEntry(streamSlotKey(msg.event, agentName))
+		return m, listenForEvents(m.eventCh)
+	}
+
 	if msg.event.Type == "ai_response" {
 		agentName := msg.event.From
 		if agentName == "" {

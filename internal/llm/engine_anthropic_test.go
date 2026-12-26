@@ -736,6 +736,33 @@ func TestAnthropicEngine_StreamingRequestShape(t *testing.T) {
 	}
 }
 
+// handler 返回错误必须中止并把错误冒泡 —— 与 OpenAI 侧同一条契约（steering 的
+// "生成途中打断"靠它：StreamHandler 返回 steering.ErrInterrupt，GenerateContent 当场
+// return nil, err）。只在这里"忽略返回值"会让那条路径在 Anthropic 上静默失效。
+func TestAnthropicEngine_StreamHandlerErrorAborts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		_, _ = io.WriteString(w, "event: content_block_delta\n"+
+			`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`+"\n\n")
+	}))
+	defer srv.Close()
+
+	e := anthropicEngine(srv.URL, config.LLMConfig{})
+	wantErr := errors.New("handler 拒绝")
+	resp, err := e.GenerateContent(context.Background(), []Message{{Role: RoleUser, Content: "x"}}, nil,
+		&CallOptions{StreamHandler: func(context.Context, []byte) error { return wantErr }})
+	if err == nil {
+		t.Fatal("handler 错误被吞掉了（GenerateContent 当作成功返回）")
+	}
+	if resp != nil {
+		t.Errorf("resp = %+v, want nil（handler 报错就是放弃本次生成）", resp)
+	}
+	if !errors.Is(err, wantErr) {
+		t.Errorf("err = %v, want 能 errors.Is 到 handler 的原始错误（调用方靠它判 steering.ErrInterrupt）", err)
+	}
+}
+
 // 错误响应体必须带出 provider 的 type/message；400 一类客户端错误不重试。
 func TestAnthropicEngine_ErrorPaths(t *testing.T) {
 	t.Run("400 原样冒泡且不重试", func(t *testing.T) {

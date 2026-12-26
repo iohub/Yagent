@@ -15,12 +15,14 @@ package director
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
 	"yagent/internal/compression"
 	"yagent/internal/llm"
 	"yagent/internal/memory"
+	"yagent/internal/steering"
 	"yagent/internal/tools"
 )
 
@@ -45,7 +47,11 @@ func (p *Planner) toolsForStep() []llm.ToolDef {
 // 熔断的配对契约在这里维持：每一步都"查询（planner_run.go）→ 调用（这里）→ 回报
 // （这里最后那段 RecordLLMSuccess/RecordLLMFailure）"，多一个只查不报的调用点会消费掉
 // half-open 的那一次试探（见本包 AGENTS.md 硬约束 11）。
-func (p *Planner) callLLMWithRetry(step *plannerStep, i int) (resp *llm.Response, llmErr error, aborted bool) {
+// 第四个返回值 steered=true 表示"用户在这段生成里插了实时指令，我们主动放弃了它"
+// （steering.ErrInterrupt）：不重试、不记熔断失败，Run 回到循环顶部先注入再重调
+// （见 planner_steer_interrupt.go）。它与 aborted 是两回事：aborted 是 ctx 取消，
+// 终止事件已经写好；steered 不是终止，Run 照常往下跑。
+func (p *Planner) callLLMWithRetry(step *plannerStep, i int) (resp *llm.Response, llmErr error, aborted bool, steered bool) {
 	maxRetries := 0
 	if p.cfg.Recovery != nil {
 		maxRetries = p.cfg.Recovery.LLMRetries()
@@ -60,7 +66,7 @@ func (p *Planner) callLLMWithRetry(step *plannerStep, i int) (resp *llm.Response
 			select {
 			case <-step.ctx.Done():
 				step.writeAborted(step.ctx.Err().Error(), StopKindOf(step.ctx.Err(), step.ctx))
-				return nil, nil, true
+				return nil, nil, true, false
 			case <-time.After(wait):
 			}
 		}
@@ -75,18 +81,9 @@ func (p *Planner) callLLMWithRetry(step *plannerStep, i int) (resp *llm.Response
 
 		slog.Debug("DirectorAgent calling LLM", "step", i, "messages", *step.messages)
 
-		opts := &llm.CallOptions{}
-		if p.cfg.Publisher != nil {
-			opts.StreamHandler = func(ctx context.Context, chunk []byte) error {
-				if len(chunk) > 0 {
-					_ = p.cfg.Publisher.Publish("ai_chunk", map[string]interface{}{
-						"content": string(chunk),
-						"agent":   "director",
-					}, "director")
-				}
-				return nil
-			}
-		}
+		// StreamHandler **无条件**赋值（不只是 Publisher 非 nil 时）：生成途中收到 steering
+		// 靠它返回 steering.ErrInterrupt 打断本次生成，与事件发布无关（planner_steer_interrupt.go）。
+		opts := &llm.CallOptions{StreamHandler: p.steerStreamHandler(step)}
 
 		if p.cfg.Publisher != nil {
 			_ = p.cfg.Publisher.Publish("llm_call_start", map[string]interface{}{
@@ -110,6 +107,14 @@ func (p *Planner) callLLMWithRetry(step *plannerStep, i int) (resp *llm.Response
 			return p.cfg.LLM.GenerateContent(llmCtx, p.messagesForLLMCall(*step.messages), p.toolsForStep(), opts)
 		}()
 		llmCancel()
+
+		// 转向打断：用户在生成途中插了新指令 → 放弃本次生成（不重试、不记熔断失败、
+		// 不发 ai_stream_end）。回到主循环顶部先注入再重调，见 planner_steer_interrupt.go。
+		// 计量刻意不刷新：被放弃的那段不是一次成功响应，不能进下一轮的压缩判据。
+		if errors.Is(llmErr, steering.ErrInterrupt) {
+			p.interruptedBySteering(i, llmErr, time.Since(llmStartTime))
+			return nil, llmErr, false, true
+		}
 
 		// 计量刷新点。sentLen 取**外层** messages 的长度：送出去的那份还末尾附了便签索引，
 		// 它不在外层列表里 —— 偏差方向是更早触发，与工具声明同源（见 compression.Prefix）。
@@ -182,7 +187,7 @@ func (p *Planner) callLLMWithRetry(step *plannerStep, i int) (resp *llm.Response
 			"consecutive_failures", consecutiveFailures)
 	}
 
-	return resp, llmErr, false
+	return resp, llmErr, false, false
 }
 
 // accountAssistantResponse 把这一句 assistant 回复落到该落的所有地方，不决定"要不要停"

@@ -31,6 +31,13 @@ var (
 	ErrEmptyText = errors.New("steering: empty text")
 	// ErrTextTooLong 表示超过 MaxTextLen 字符。文本不截断，原样拒绝。
 	ErrTextTooLong = errors.New("steering: text too long")
+	// ErrInterrupt 由流式回调（llm.StreamHandler）返回，表示"用户在这段生成里插入了
+	// 实时指令，放弃本次生成"。它是**政策**而不是故障：执行侧看到它不许重试、不许记
+	// 熔断失败，而是回到循环顶部先把指令注入上下文再重调 LLM —— 生成的其余部分已经
+	// 没有意义，让它跑完只是白烧 token。
+	//
+	// 两端都用 errors.Is 判（引擎会把它原样冒泡上来，中间可能被 fmt.Errorf("%w") 包一层）。
+	ErrInterrupt = errors.New("steering: interrupt generation")
 )
 
 // Message 是邮箱里的一条转向指令。

@@ -770,7 +770,7 @@ func formatEventAsEntry(event *messaging.MessageEvent) logEntry {
 	}
 
 	switch event.Type {
-	case "ai_stream_start", "ai_chunk", "ai_stream_end":
+	case "ai_stream_start", "ai_chunk", "ai_stream_end", "ai_stream_discard":
 		return entry
 	}
 

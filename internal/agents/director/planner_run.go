@@ -190,9 +190,15 @@ func (p *Planner) Run(ctx context.Context, in PlanInput) (PlanResult, error) {
 
 		// 重试、事件发布、计量刷新与压缩都在 planner_llm.go。aborted 表示取消打断的是重试
 		// 等待：终止事件已按 cancelled 写好，这里只负责出口（与 llm_error 不是同一个停点）。
-		resp, llmErr, aborted := p.callLLMWithRetry(step, i)
+		resp, llmErr, aborted, steered := p.callLLMWithRetry(step, i)
 		if aborted {
 			return PlanResult{Steps: p.state.Step, StopReason: "cancelled"}, ctx.Err()
+		}
+		// 生成途中被用户转向打断：这一轮没有响应可记账（不是失败、也不是终止）。
+		// 回到循环顶部 —— 暂停闸门与 injectSteering 都在那里，转向指令会以一条 user
+		// 消息进上下文，然后重新调 LLM。
+		if steered {
+			continue
 		}
 
 		if llmErr != nil {

@@ -80,3 +80,56 @@ func (s *agentSteering) inject(stepNumber int) int {
 	}
 	return len(msgs)
 }
+
+// streamHandler 返回这一步的流式回调：**先问邮箱、再发 chunk**。
+//
+// 每收到一个 chunk 就问一次"游标之后还有没有新指令"，有就返回 steering.ErrInterrupt ——
+// 引擎当场 return nil, err 放弃本次生成（不改上限：让那半段被推翻的正文说完只是白烧
+// token，而且它会先一步落成 ai_response 冲进 transcript）。外层循环看到这个错误不重试，
+// 直接回到顶部让 inject 把指令放进上下文再重调。
+//
+// 邮箱与游标在这里各取一次快照：回调在引擎的读循环里被调，而 cursor 只在外层循环里
+// 推进（inject）。回调里**不读** s.cursor 字段。
+//
+// 没有邮箱（单测 / --prompt）时 s.mailbox 为 nil，Pending 对 nil receiver 返回 0，
+// 这条路径于是退化成"只发 ai_chunk"的原样行为。
+func (s *agentSteering) streamHandler() llm.StreamHandler {
+	if s == nil {
+		return nil
+	}
+	mb := s.mailbox
+	cursor := s.cursor
+	return func(_ context.Context, chunk []byte) error {
+		if mb.Pending(cursor) > 0 {
+			return steering.ErrInterrupt
+		}
+		if len(chunk) > 0 && s.cfg.Publisher != nil {
+			s.cfg.Publisher.Publish("ai_chunk", map[string]interface{}{
+				"content": string(chunk),
+				"agent":   s.cfg.AgentName,
+			}, s.cfg.AgentName)
+		}
+		return nil
+	}
+}
+
+// publishSteerInterrupt 收口"生成途中被转向打断"的那次 LLM 调用：发 ai_stream_discard
+// （TUI 据此把该槽位的半截流式条目整条丢掉）与 llm_call_end（llm_call_start 那行靠它
+// 收尾，漏了就是永远转圈）。**不发** ai_stream_end —— 那条的语义是"这段生成到此定稿"。
+//
+// 事件照旧经 cfg.Publisher 发：RunAgentLoop 开头早把 ForDelegation 绑好的作用域装进了
+// cfg.Publisher，所以 TUI 算出的 slotKey 与其它事件是同一个。不碰 stopKind / 终止记账 /
+// checkpoint（硬约束 12：中断不是终止）。
+func publishSteerInterrupt(cfg *ExecutorConfig, model string, durationSeconds float64) {
+	if cfg.Publisher == nil {
+		return
+	}
+	cfg.Publisher.Publish("ai_stream_discard", map[string]interface{}{
+		"agent": cfg.AgentName,
+	}, cfg.AgentName)
+	cfg.Publisher.PublishWithMetadata("llm_call_end", "", cfg.AgentName, map[string]interface{}{
+		"model":            model,
+		"agent":            cfg.AgentName,
+		"duration_seconds": durationSeconds,
+	})
+}
