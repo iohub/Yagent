@@ -458,6 +458,14 @@ func (m *model) airlineRightSegments() []airlineSegment {
 				bg: airlineColorInfoBg, fg: airlineColorInfoFg, text: formatTimelineDuration(elapsed),
 			})
 		}
+		// 已投递、还没看到注入回执的 steering（postSteer +1 / steer_injected -1）：
+		// 它是运行期唯一能回答"我说的话生效了没有"的地方，排在 spinner 之前、耗时之后。
+		if n := m.pendingSteerCount; n > 0 {
+			segs = append(segs, airlineSegment{
+				bg: airlineColorRunBg, fg: airlineColorRunFg, bold: true,
+				text: fmt.Sprintf("⇢ STEER %d", n),
+			})
+		}
 		// 暂停时 spinner 是假的"还在干活"：换成暂停标记并区分"正在停"与"已停住"（在飞的工具最长要等 defaultToolTimeout(180s) 才到 step 边界）。
 		if label := m.airlinePauseLabel(); label != "" {
 			segs = append(segs, airlineSegment{

@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"yagent/internal/app"
 	"yagent/internal/datamanager"
 	"yagent/internal/memory"
+	"yagent/internal/steering"
 	"yagent/internal/supervise"
 
 	"github.com/gin-gonic/gin"
@@ -106,6 +108,9 @@ func (s *Server) setupRoutes() {
 	s.router.POST("/api/cancel_task", s.handleCancelTask)
 	s.router.POST("/api/pause_task", s.handlePauseTask)
 	s.router.POST("/api/continue_task", s.handleContinueTask)
+
+	// 运行中投递转向指令（实时 steering）
+	s.router.POST("/api/steer_task", s.handleSteerTask)
 
 	// 获取特定类型消息的API
 	s.router.GET("/api/memory/:type", s.handleGetMemoryByType)
@@ -456,6 +461,53 @@ func (s *Server) handleContinueTask(c *gin.Context) {
 		"task_id": req.TaskID,
 		"status":  TaskStatusRunning,
 		"message": "Task resumed from the step boundary",
+	})
+}
+
+// handleSteerTask 向运行中的任务投递一条实时转向指令（steering）。
+//
+// 与 /api/cancel_task 的差别是"不重来"：取消之后那一轮的副作用已经落了一半，重开等于
+// 把它们再做一遍；steering 只是往任务 ctx 的邮箱里追加一条消息，执行侧（Director 的
+// planner 主循环、子 Agent 的 RunAgentLoop）在下一个 step 边界把它注入成一条 user 消息。
+//
+// 拒绝必须是真的拒绝（同 pause 那一组的判据）：任务不存在 → 404；ctx 上没有邮箱
+// （绕过 NewTaskContext 建的旧路径）→ 409；文本被 Post 拒绝（空 / 超过 MaxTextLen）→ 400。
+func (s *Server) handleSteerTask(c *gin.Context) {
+	var req struct {
+		TaskID  string `json:"task_id"`
+		Message string `json:"message"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(400, gin.H{"error": "invalid request body"})
+		return
+	}
+	if req.TaskID == "" {
+		c.JSON(400, gin.H{"error": "task_id is required"})
+		return
+	}
+	if strings.TrimSpace(req.Message) == "" {
+		c.JSON(400, gin.H{"error": "message is required"})
+		return
+	}
+
+	task, ok := s.taskManager.GetTask(req.TaskID)
+	if !ok {
+		c.JSON(404, gin.H{"error": "task not found"})
+		return
+	}
+	mb := steering.From(task.Context)
+	if mb == nil {
+		c.JSON(409, gin.H{"error": "this task's ctx carries no steering mailbox"})
+		return
+	}
+	if _, err := mb.Post(req.Message, "http"); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	slog.Info("Steering queued", "task_id", req.TaskID)
+	c.JSON(200, gin.H{
+		"task_id": req.TaskID,
+		"message": "steering queued",
 	})
 }
 

@@ -268,6 +268,8 @@ func (m *model) setRun(rt AgentRunTokens) {
 func (m *model) resetRunTokens() {
 	m.runTokensPerAgent = make(map[string]*AgentRunTokens)
 	m.runAgent = ""
+	// 新一轮开始：上一轮的待生效 steering 计数作废（那一轮已经结束，它的 steering 不会再有回执）。
+	m.pendingSteerCount = 0
 	m.invalidateFooterCache()
 }
 

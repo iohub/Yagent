@@ -422,6 +422,12 @@ type model struct {
 	tokenDashboardValid  bool
 	cachedStatusBar      string
 	statusBarValid       bool
+	// pendingSteerCount 是"已投递、还没看到注入回执"的 steering 条数（状态栏右段显示它）。
+	// postSteer 成功 +1，收到 steer_injected -1（下限 0）。它是**近似**而不是邮箱的精确
+	// 待读数：TUI 看不见执行侧的游标，而一条指令可能被 Director 与子 Agent 各注入一次
+	// （各自持有游标）—— 多出来的回执只会让它更早归零，不会凭空变正。
+	pendingSteerCount int
+
 	// statusBarElapsedSec 是上一条状态栏里显示的 elapsed 整秒数：整秒一变就作废缓存，
 	// 否则动画帧没变时（animChanged=false）那一格会一直停在上一秒。
 	statusBarElapsedSec int

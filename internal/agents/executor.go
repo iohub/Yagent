@@ -458,6 +458,11 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 		writeRollout(userMsg)
 	}
 
+	// 实时 steering：游标用邮箱当前值打底（本轮开始之前的历史消息不是"新指令"）。
+	// 注入只同步 messages/history/rollout 三处，不碰 stopKind 与终止记账，
+	// 也不进 ConversationMemory（executor 没有 memory）。注入点见 executor_steer.go。
+	steer := newAgentSteering(ctx, &cfg, &messages, &history, writeRollout)
+
 	maxParallel := NormalizeMaxParallelReadOnlyTools(cfg.MaxParallelReadOnlyTools)
 
 	var measured compression.Prefix
@@ -469,6 +474,9 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 		}
 
 		stepNumber++
+		// 上一个 step 期间到达的转向指令在这里进上下文：暂停闸门之后、这一次 LLM
+		// 调用之前（与 Director 的 step 边界注入同形，闸门仍只在这一处）。
+		steer.inject(stepNumber)
 		activity.Heartbeat(ctx, fmt.Sprintf("step:%d", stepNumber))
 		slog.Debug("AgentExecutor calling LLM", "agent", cfg.AgentName, "step", i)
 
@@ -823,6 +831,12 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 		writeRollout(assistantMsg)
 
 		if len(choice.ToolCalls) == 0 {
+			// 用户在运行中刚说了话：先把 steering 注入、重问一次模型，再考虑收尾。
+			// 不这么做的话一次纯文本收尾就把转向指令吞掉了（同 director 侧在收尾判定
+			// 之前的注入）。游标已推进，下一次走到这里时 inject 返回 0，不会再挡。
+			if steer.inject(stepNumber) > 0 {
+				continue
+			}
 			if cfg.NoActionRetryLimit > 0 && noActionCount < cfg.NoActionRetryLimit {
 				noActionCount++
 				slog.Warn("LLM returned text-only response, retrying", "agent", cfg.AgentName, "step", i, "no_action_count", noActionCount)

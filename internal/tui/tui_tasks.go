@@ -31,13 +31,18 @@ func (m *model) ensureSessionID() {
 	}
 }
 
-// 运行中静默忽略：此时输入框仍然可打字，用于排队写下一条指令。
+// 运行中提交 = 投递 steering（实时转向），不再静默丢弃。
+//
+// 任务跑着的时候输入框仍然可打字：这时候提交的文本是"对正在跑的这一轮的修正"，
+// 走 steering 邮箱（见 tui_steer.go 的 postSteer），由执行侧在下一个 step 边界注入。
+// 空闲态那两条路（submitTask / submitFollowUp）一个字没动。
 func (m *model) submitFromEditor() tea.Cmd {
-	if m.taskRunning {
-		return nil
-	}
 	taskDesc := strings.TrimSpace(m.input.Value())
 	if taskDesc == "" {
+		return nil
+	}
+	if m.taskRunning {
+		m.postSteer(taskDesc)
 		return nil
 	}
 	if ok, errStr := validateInputs(m.projectDir, taskDesc); !ok {

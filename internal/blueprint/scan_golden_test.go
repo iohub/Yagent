@@ -27,6 +27,12 @@ func TestScanSelfGolden(t *testing.T) {
 		out += snap.Leaves[i].EdgesOutTotal
 		in += snap.Leaves[i].EdgesInTotal
 	}
+	// 167/167：实时 steering 的第二批改动（子 Agent 注入点 + TUI 运行中提交）带来两条
+	// **新增依赖**，两个包都只多 internal/steering 这一条（steering 只 import 标准库，
+	// 不回指，不成环），逐条用 `go list -f '{{.Imports}}'` 确认过来源：
+	//   ① internal/agents（executor_steer.go 在 RunAgentLoop 的 step 边界与无 tool_calls
+	//      分支注入子 Agent 自己的上下文）；
+	//   ② internal/tui（tui_steer.go 把运行中提交的文本 Post 到任务 ctx 上的邮箱）。
 	// 165/165：实时 steering 的第一批改动带来两条**新增依赖**，两个包都只多
 	// internal/steering 这一条（steering 只 import 标准库，不回指，不成环），逐条用
 	// `go list -f '{{.Imports}}'` 确认过来源：
@@ -72,8 +78,8 @@ func TestScanSelfGolden(t *testing.T) {
 	// 148/148：新增 internal/plasma（P0）带来 plasma→toolspec、plasma→util、agents→util
 	//（`toSnakeCase` 单源化成 `util.SnakeCase`）。更新前用 go list -f '{{.Imports}}' 逐条确认过。
 	// 更早 145/145：求助与授权从弹窗改成 footer 面板，components/user_help_dialog.go 随之删除。
-	if out != 165 || in != 165 {
-		t.Fatalf("模块级边数 out=%d in=%d, golden 是 165/165 —— 形状变了，先确认变化来源", out, in)
+	if out != 167 || in != 167 {
+		t.Fatalf("模块级边数 out=%d in=%d, golden 是 167/167 —— 形状变了，先确认变化来源", out, in)
 	}
 	for i := 1; i < len(snap.Leaves); i++ {
 		if snap.Leaves[i-1].Dir >= snap.Leaves[i].Dir {

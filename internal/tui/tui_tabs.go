@@ -35,6 +35,9 @@ type sessionTab struct {
 	taskRunning   bool
 	taskStarted   bool
 	taskCancelled bool
+	// pendingSteerCount 跟着 tab 走：它是"这个任务已投递、还没见到注入回执"的条数，
+	// 存在全局字段里的话切到另一个 tab 会看到别人的计数。
+	pendingSteerCount int
 
 	timelineEntries  []*TimelineEntry
 	timelineExpanded bool
@@ -135,6 +138,7 @@ func (m *model) saveActiveSession() {
 	tab.taskRunning = m.taskRunning
 	tab.taskStarted = m.taskStarted
 	tab.taskCancelled = m.taskCancelled
+	tab.pendingSteerCount = m.pendingSteerCount
 
 	tab.timelineEntries = make([]*TimelineEntry, len(m.timelineEntries))
 	copy(tab.timelineEntries, m.timelineEntries)
@@ -225,6 +229,7 @@ func (m *model) restoreSessionTab(idx int) {
 	m.taskRunning = tab.taskRunning
 	m.taskStarted = tab.taskStarted
 	m.taskCancelled = tab.taskCancelled
+	m.pendingSteerCount = tab.pendingSteerCount
 
 	m.timelineEntries = tab.timelineEntries
 	m.timelineExpanded = tab.timelineExpanded
@@ -319,6 +324,7 @@ func (m *model) clearCurrentSession() {
 	m.taskRunning = false
 	m.taskStarted = false
 	m.taskCancelled = false
+	m.pendingSteerCount = 0
 	m.timelineEntries = nil
 	m.toolCallEntries = make(map[string]*ToolEntry)
 	m.llmCallActiveEntries = make(map[string]int)

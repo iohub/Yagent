@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"yagent/internal/pause"
+	"yagent/internal/steering"
 	"yagent/internal/supervise"
 )
 
@@ -93,6 +94,42 @@ func TestTaskContextCarriesGate(t *testing.T) {
 	var nilTask *Task
 	if nilTask.Gate() != nil {
 		t.Error("nil Task 的 Gate() 必须返回 nil 而不是 panic")
+	}
+}
+
+// TestTaskContextCarriesMailbox 钉住任务 ctx 上的 steering 邮箱（与暂停闸门同一个装配点）：
+// 外部（TUI / HTTP）经 task.Context 投递转向指令，执行侧经同一个 ctx 读回它 ——
+// 两处认的必须是同一个邮箱，否则"投递成功"只是写进了一个没人在读的对象。
+// 没挂邮箱的 ctx 必须读出 nil（调用方据此拒绝，而不是拿到一个新建的假邮箱）。
+func TestTaskContextCarriesMailbox(t *testing.T) {
+	ctx, cancel := NewTaskContext(0)
+	defer cancel()
+
+	mb := steering.From(ctx)
+	if mb == nil {
+		t.Fatal("NewTaskContext 返回的 ctx 上没有 steering 邮箱")
+	}
+
+	task := &Task{ID: "steer", Context: ctx}
+	posted, err := steering.From(task.Context).Post("别改代码，只做只读分析", "http")
+	if err != nil {
+		t.Fatalf("Post: %v", err)
+	}
+	if posted.Seq != 1 {
+		t.Errorf("第一条 steering 的 Seq = %d, 要 1", posted.Seq)
+	}
+	// 投递方与执行侧读的是同一个邮箱：cursor 0 之后必须正好是那一条。
+	got := mb.Since(0)
+	if len(got) != 1 || got[0].Text != "别改代码，只做只读分析" || got[0].Source != "http" {
+		t.Fatalf("Since(0) = %+v, 要一条 http 来源的 steering", got)
+	}
+	if n := mb.Pending(0); n != 1 {
+		t.Errorf("Pending(0) = %d, 要 1", n)
+	}
+
+	// 绕过 NewTaskContext 的 ctx 必须读出 nil，而不是返回一个新建的假邮箱。
+	if steering.From(context.Background()) != nil {
+		t.Error("没有邮箱的 ctx 必须读出 nil")
 	}
 }
 

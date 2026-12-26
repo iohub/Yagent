@@ -180,6 +180,13 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 		return m, listenForEvents(m.eventCh)
 	}
 
+	// 实时转向已注入某个 Agent 的上下文：指令原文在提交那一刻就写进正文了（postSteer），
+	// 所以这里不落日志行，只更新瞬时提示；不处理它会落到 formatEventAsEntry 的 default 分支。
+	if msg.event.Type == "steer_injected" {
+		m.noteSteerInjected(msg.event)
+		return m, listenForEvents(m.eventCh)
+	}
+
 	// MCP 状态迁移渲染成一行人类可读文本；不处理它会落到 formatEventAsEntry 的 default 分支。
 	if msg.event.Type == "mcp_server_status" {
 		entry := logEntry{
@@ -1103,6 +1110,8 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 
 func (m *model) handleTaskCompleteMsg(msg taskCompleteMsg) (tea.Model, tea.Cmd) {
 	m.taskRunning = false
+	// 任务结束：没等到回执的 steering 计数一并作废（那一轮的循环已经退出，回执不会再来了）。
+	m.pendingSteerCount = 0
 	// 收尾这一刻把 total 定格（含把"正停着"那段先结算掉），否则空闲态每秒仍在重画整段面板。
 	m.freezeTotal(time.Now())
 	m.viewportDirty = true
