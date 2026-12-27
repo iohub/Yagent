@@ -297,8 +297,8 @@ func TestTokenPanel_FooterFitsTermWidth(t *testing.T) {
 
 // TestTokenPanel_WideDashboardCollapsedMinimizesFooter 钉住"原 alt+t 已并入 alt+d"：
 // 宽屏侧栏展开（dashboardCollapsed=false）时底部 token 面板整块让位（空串）；
-// 按 alt+d 折叠侧栏后，底部面板直接以最小化单行（原 alt+t 折叠态）呈现 ——
-// 只含 collapsedTokenLine，不追加 ⧉/⧗ 摘要行，整块高度 3 行（上下边框 + 1 行内容）。
+// 按 alt+d 折叠侧栏后，底部面板直接以最小化形态呈现 —— 只含 collapsedTokenLine，
+// 不追加 ⧉/⧗ 摘要行，且不再是圆角边框盒：整块就是 1 行全宽状态横带。
 func TestTokenPanel_WideDashboardCollapsedMinimizesFooter(t *testing.T) {
 	testLang(t)
 	m := chromeTestModel(t, 140, 40)
@@ -330,15 +330,15 @@ func TestTokenPanel_WideDashboardCollapsedMinimizesFooter(t *testing.T) {
 		t.Errorf("侧栏展开时底部 token 面板必须让位，实际：\n%s", stripANSI(got))
 	}
 
-	// 折叠态：dashboardCollapsed=true → 侧栏隐藏 → 底部面板以最小化单行出现。
+	// 折叠态：dashboardCollapsed=true → 侧栏隐藏 → 底部面板以 1 行全宽横带出现。
 	m.dashboardCollapsed = true
 	m.invalidateFooterCache()
 	if m.dashboardVisible() {
 		t.Fatal("dashboardCollapsed=true 时侧栏必须隐藏")
 	}
 	panel := m.renderFooterTokenPanel()
-	if got := lipgloss.Height(panel); got != 3 {
-		t.Errorf("最小化面板高度 = %d, want 3（上下边框 + 单行内容）\n----\n%s----", got, stripANSI(panel))
+	if got := lipgloss.Height(panel); got != 1 {
+		t.Errorf("最小化面板高度 = %d, want 1（1 行全宽状态横带，不再是上下边框 + 内容）\n----\n%s----", got, stripANSI(panel))
 	}
 	plain := stripANSI(panel)
 	for _, want := range []string{"⛁", "Σ", "alt+d"} {
@@ -354,6 +354,103 @@ func TestTokenPanel_WideDashboardCollapsedMinimizesFooter(t *testing.T) {
 	block := m.tokenDashboardBlock()
 	if got, want := lipgloss.Height(block), lipgloss.Height(panel)+1; got != want {
 		t.Errorf("tokenDashboardBlock 高度 = %d, want %d（前置空行 + 面板）", got, want)
+	}
+}
+
+// TestTokenPanel_CollapsedBandCoversEveryCell 钉住折叠态新形态的几何与配色承诺：
+// 高度 1 行、宽度恰好 termWidth（与展开态边框外沿同宽）、两端各 1 列带内空白、
+// 左端是「◆ 」dashboard glyph、整行每一格都压在 dashSectionBg 上（bandGaps 不许露缝），
+// 右端键帽右对齐到带子右缘。
+func TestTokenPanel_CollapsedBandCoversEveryCell(t *testing.T) {
+	testLang(t)
+	seq := bandSeq(t)
+	for _, w := range []int{60, 80, 100, 119, 140, 200} {
+		m := chromeTestModel(t, w, 40)
+		m.taskStarted = true
+		m.inputTokens = 120000
+		m.outputTokens = 34000
+		m.totalInputTokens = 154000
+		m.contextWindow = 200000
+		m.tokenUsagePerAgent = map[string]*AgentTokenUsage{
+			"Director": {AgentName: "Director", TotalInputTokens: 154000, InputTokens: 50000, OutputTokens: 34000},
+		}
+		m.setRun(AgentRunTokens{AgentName: "Director", TotalInputTokens: 1200, InputTokens: 1000, OutputTokens: 200, ContextTokens: 45000})
+		m.dashboardCollapsed = true
+		m.invalidateFooterCache()
+
+		panel := m.renderFooterTokenPanel()
+		if got := lipgloss.Height(panel); got != 1 {
+			t.Fatalf("w=%d 折叠带高度 = %d, want 1\n----\n%s----", w, got, stripANSI(panel))
+		}
+		if got := lipgloss.Width(panel); got != w {
+			t.Errorf("w=%d 折叠带宽度 = %d, want %d（全宽横带）\n%q", w, got, w, stripANSI(panel))
+		}
+		if gaps := bandGaps(panel, seq); gaps != "" {
+			t.Errorf("w=%d 折叠带有 %d 格没压在横带上：%q\n原始串 %q",
+				w, len([]rune(gaps)), gaps, panel)
+		}
+		plain := stripANSI(panel)
+		if !strings.HasPrefix(plain, " ◆ ") {
+			t.Errorf("w=%d 折叠带左端应是带内空白 + 「◆ 」dashboard glyph，实际 %q", w, plain)
+		}
+		if !strings.HasSuffix(plain, " ") {
+			t.Errorf("w=%d 折叠带右端应有 1 列带内空白，实际 %q", w, plain)
+		}
+		// 键帽右对齐到带子右缘：带尾 = 键帽自带的尾空格 + 右端那 1 列带内空白。
+		if w >= 100 && !strings.HasSuffix(plain, "alt+d expand  ") {
+			t.Errorf("w=%d 折叠带右端键帽应右对齐到带子右缘：%q", w, plain)
+		}
+		for _, want := range []string{"⛁", "Σ", "alt+d"} {
+			if !strings.Contains(plain, want) {
+				t.Errorf("w=%d 折叠带缺少 %q：%q", w, want, plain)
+			}
+		}
+		for _, banned := range []string{"⧉", "⧗", "╭", "╰", "│"} {
+			if strings.Contains(plain, banned) {
+				t.Errorf("w=%d 折叠带不该出现 %q（折叠态不再是圆角边框盒）：%q", w, banned, plain)
+			}
+		}
+	}
+}
+
+// TestTokenPanel_BandedCollapsedFillsInner 直接钉 buildTokenPanel(collapsed+banded)：
+// 带内折叠行恒为 1 行，且**恰好** inner 宽（横带靠补白连成一条，短一格就是裂缝），
+// 同时仍是同一套 C0→C4 降级口径（宽档给全量、窄档只剩 ⛁ 与 Σ）。
+func TestTokenPanel_BandedCollapsedFillsInner(t *testing.T) {
+	snap := s1Model().tokenSnapshot()
+	for _, inner := range []int{20, 24, 32, 46, 60, 80, 120} {
+		rows := buildTokenPanel(snap, tokenPanelSpec{
+			innerWidth:  inner,
+			keycapKey:   "alt+d",
+			keycapLabel: "expand",
+			collapsed:   true,
+			banded:      true,
+		})
+		if len(rows) != 1 {
+			t.Fatalf("inner=%d 带内折叠形态应恰好 1 行，实际 %d 行", inner, len(rows))
+		}
+		if w := lipgloss.Width(rows[0]); w != inner {
+			t.Errorf("inner=%d 带内折叠行宽度 = %d，want 恰好 %d（补白必须铺满）: %q",
+				inner, w, inner, stripANSI(rows[0]))
+		}
+	}
+
+	wide := stripANSI(buildTokenPanel(snap, tokenPanelSpec{innerWidth: 120, collapsed: true, banded: true})[0])
+	for _, want := range []string{"[director]", "⛁", "128.4k/200.0k", "▰", "%", "  ·  ", "Σ 2.41m"} {
+		if !strings.Contains(wide, want) {
+			t.Errorf("带内宽档缺少 %q：%q", want, wide)
+		}
+	}
+	narrow := stripANSI(buildTokenPanel(snap, tokenPanelSpec{innerWidth: 24, collapsed: true, banded: true})[0])
+	for _, want := range []string{"⛁", "128.4k", "Σ 2.41m"} {
+		if !strings.Contains(narrow, want) {
+			t.Errorf("带内窄档缺少 %q：%q", want, narrow)
+		}
+	}
+	for _, banned := range []string{"[director]", "▰", "%", "/200.0k"} {
+		if strings.Contains(narrow, banned) {
+			t.Errorf("带内窄档不该有 %q：%q", banned, narrow)
+		}
 	}
 }
 

@@ -293,6 +293,9 @@ type tokenPanelSpec struct {
 	keycapKey   string // 键帽按键（"alt+d"）；两段都空 = 不给键帽
 	keycapLabel string // 键帽说明文案
 	collapsed   bool
+	// banded 只对 collapsed 生效：整行铺 dashSectionBg（dashboard 折叠后的全宽状态横带）。
+	// 零值 false 时输出与历史上的折叠行逐字节等价，键帽也仍走带外的 dashKeycap。
+	banded bool
 }
 
 // keycapText 交出键帽的两段文本渲染出的样子：类别行压在横带上（band=true），
@@ -669,8 +672,62 @@ func tokenAgentsSummary(snap tokenSnapshot, count int) string {
 	return tokenMoreStyle.Render(line)
 }
 
+// collapsedLineStyles 是折叠行（C0→C4 降级链）的样式集：带外（旧的折叠单行）与带内
+// （dashboard 折叠后的全宽状态横带）共用同一套降级链与文案，只有每段的配色/背景不同。
+//
+// pad 是段间与行尾的补白：带内的每一格都得涂上 dashSectionBg，否则 lipgloss 在每个
+// 内层样式末尾发的 \x1b[m 会把背景一起关掉，带子断成几截（tui_dashboard.go:36-41）。
+type collapsedLineStyles struct {
+	name  func(string) lipgloss.Style // agent 名（带外按 agent 分色，带内一律近白粗体）
+	dim   lipgloss.Style              // 标签/普通数字/括号
+	sigma lipgloss.Style              // Σ 的数值
+	glyph lipgloss.Style              // ⛁
+	sep   lipgloss.Style              // 两段之间的 "  ·  "
+	meter func(color.Color) lipgloss.Style
+	pad   func(int) string
+}
+
+var (
+	collapsedPlainStyles = collapsedLineStyles{
+		name:  dashNameStyle,
+		dim:   tokenLabelStyle,
+		sigma: tokenSigmaStyle,
+		glyph: tokenAccentStyle,
+		sep:   tokenSepStyle,
+		meter: meterColorStyle,
+		pad: func(n int) string {
+			if n <= 0 {
+				return ""
+			}
+			return strings.Repeat(" ", n)
+		},
+	}
+	collapsedBandStyles = collapsedLineStyles{
+		name:  func(string) lipgloss.Style { return dashBandName },
+		dim:   dashBandDim,
+		sigma: dashBandName,
+		glyph: dashBandGlyph,
+		sep:   dashBandDim,
+		meter: func(c color.Color) lipgloss.Style { return dashBand(meterColorStyle(c)) },
+		pad: func(n int) string {
+			if n <= 0 {
+				return ""
+			}
+			return dashBandFill.Render(strings.Repeat(" ", n))
+		},
+	}
+)
+
+// collapsedStylesFor 交出折叠行的样式集：banded 走带内（横带）那一套，零值走带外。
+func collapsedStylesFor(banded bool) collapsedLineStyles {
+	if banded {
+		return collapsedBandStyles
+	}
+	return collapsedPlainStyles
+}
+
 // collapsedTokenLine 是 dashboard 折叠后的单行摘要：只留当前运行 agent 的 ⛁ 上下文
-// 与所有 agent 的 Σ 累计，两段用 tokenSepStyle 的 "  ·  " 分隔。
+// 与所有 agent 的 Σ 累计，两段用 "  ·  " 分隔（样式由 spec.banded 选带外/带内那套）。
 //
 // 口径全部来自 tokenSnapshot（数字只在 tokenSnapshot 里算一次，排版层不碰 model
 // 计数器）：ctx 段只在 ctxTokens>0 时出现（即 ctxMeterParts 的 ok）；ctxWindow>0
@@ -684,13 +741,17 @@ func tokenAgentsSummary(snap tokenSnapshot, count int) string {
 //	C3: [Name] ⛁ 12.3k  ·  Σ 45.6k            （丢分母，连带 bar/pct）
 //	C4: ⛁ 12.3k  ·  Σ 45.6k                   （丢 agent 名，兜底）
 //
-// 全都放不下则取最简一条，交给末尾的 truncateCells 兜底。键帽先预留宽度再选档，
+// 全都放不下则取最简一条，交给末尾的截断兜底。键帽先预留宽度再选档，
 // 保证拼上键帽后整行仍 <= inner；ctx 不存在时正文只有 total 段（无分隔符）。
+//
+// spec.banded 只换样式集（见 collapsedLineStyles），并额外把行尾补到恰好 inner 宽
+// —— 横带要铺满整行，少一格就是一道视觉裂缝。
 func collapsedTokenLine(snap tokenSnapshot, spec tokenPanelSpec) string {
 	inner := spec.innerWidth
-	total := tokenLabelStyle.Render("Σ ") + tokenSigmaStyle.Render(formatToken(snap.totalIn+snap.totalOut))
+	st := collapsedStylesFor(spec.banded)
+	total := st.dim.Render("Σ ") + st.sigma.Render(formatToken(snap.totalIn+snap.totalOut))
 
-	keycap := spec.keycapText(false)
+	keycap := spec.keycapText(spec.banded)
 	avail := inner
 	if keycap != "" && lipgloss.Width(keycap)+1 < inner {
 		avail = inner - lipgloss.Width(keycap) - 1
@@ -698,8 +759,8 @@ func collapsedTokenLine(snap tokenSnapshot, spec tokenPanelSpec) string {
 
 	line := total
 	if ratio, _, barColor, ok := ctxMeterParts(snap); ok {
-		sep := tokenSepStyle.Render("  ·  ")
-		cands := collapsedCtxCandidates(snap, ratio, barColor)
+		sep := st.sep.Render("  ·  ")
+		cands := collapsedCtxCandidates(snap, ratio, barColor, st)
 		// 最简档先兜底，再逐档试富 —— 第一条放得进 avail 的就是答案。
 		line = cands[len(cands)-1] + sep + total
 		for _, c := range cands {
@@ -711,7 +772,14 @@ func collapsedTokenLine(snap tokenSnapshot, spec tokenPanelSpec) string {
 	}
 
 	if keycap != "" && lipgloss.Width(line)+1+lipgloss.Width(keycap) <= inner {
-		line = padRight(line, inner-lipgloss.Width(keycap)) + keycap
+		line += st.pad(inner-lipgloss.Width(keycap)-lipgloss.Width(line)) + keycap
+	}
+	if spec.banded {
+		// 带内：先按显示宽裁（截断后可能短一格），再用带内空白补齐到恰好 inner。
+		if lipgloss.Width(line) > inner {
+			line = lipgloss.NewStyle().MaxWidth(inner).Render(line)
+		}
+		return line + st.pad(inner-lipgloss.Width(line))
 	}
 	return truncateCells(line, inner)
 }
@@ -719,28 +787,29 @@ func collapsedTokenLine(snap tokenSnapshot, spec tokenPanelSpec) string {
 // collapsedCtxCandidates 按"由富到简"列出折叠行 ctx 段的候选：
 // 先丢进度条、再丢百分比、再丢分母、最后丢 agent 名（C0→C4）。
 // 只读 tokenSnapshot 字段，ctxWindow<=0 时天然只有无 bar/pct 的短档。
-func collapsedCtxCandidates(snap tokenSnapshot, ratio float64, barColor color.Color) []string {
+// 段间空格也走 st.pad：带内连空白都得压在横带上。
+func collapsedCtxCandidates(snap tokenSnapshot, ratio float64, barColor color.Color, st collapsedLineStyles) []string {
 	name := ""
 	if snap.active.name != "" {
-		name = tokenLabelStyle.Render("[") +
-			dashNameStyle(snap.active.name).Render(snap.active.name) +
-			tokenLabelStyle.Render("]") + " "
+		name = st.dim.Render("[") +
+			st.name(snap.active.name).Render(snap.active.name) +
+			st.dim.Render("]") + st.pad(1)
 	}
-	glyph := tokenAccentStyle.Render("⛁") + " "
-	short := glyph + tokenLabelStyle.Render(formatToken(snap.ctxTokens))
+	glyph := st.glyph.Render("⛁") + st.pad(1)
+	short := glyph + st.dim.Render(formatToken(snap.ctxTokens))
 	core := short
 	if snap.ctxWindow > 0 {
-		core += tokenLabelStyle.Render("/") + tokenLabelStyle.Render(formatToken(int64(snap.ctxWindow)))
+		core += st.dim.Render("/") + st.dim.Render(formatToken(int64(snap.ctxWindow)))
 	}
 
 	var cands []string
 	if snap.ctxWindow > 0 {
-		bar := meterColorStyle(barColor).Render(fillBar(ratio, tokenMeterCells))
-		pct := meterColorStyle(barColor).Render(ratioPct(ratio))
+		bar := st.meter(barColor).Render(fillBar(ratio, tokenMeterCells))
+		pct := st.meter(barColor).Render(ratioPct(ratio))
 		cands = append(cands,
-			name+core+" "+bar+" "+pct, // C0：完整
-			name+core+" "+pct,         // C1：丢进度条
-			name+core,                 // C2：丢百分比
+			name+core+st.pad(1)+bar+st.pad(1)+pct, // C0：完整
+			name+core+st.pad(1)+pct,               // C1：丢进度条
+			name+core,                             // C2：丢百分比
 		)
 	}
 	cands = append(cands, name+short) // C3：丢分母（连带 bar/pct）
@@ -753,6 +822,36 @@ func collapsedCtxCandidates(snap tokenSnapshot, ratio float64, barColor color.Co
 // footerInnerWidth 是底部面板的内容宽度：Width(termWidth-2) 再去掉边框 2 与 padding 2。
 func (m *model) footerInnerWidth() int { return m.termWidth - 6 }
 
+// renderCollapsedTokenBand 是 dashboard 折叠（alt+d）后的全宽单行状态横带：
+//
+//	◆ [director] ⛁ 128.4k/200.0k ▰▰▰▰▰▰▱▱▱▱ 64%  ·  Σ 2.41m              alt+d expand
+//
+// 折叠是为了把垂直空间还给正文，而圆角边框盒（上下边框 + 1 行内容 = 3 行）里那两行
+// 边框纯属装饰 —— 所以折叠态只留 1 行、整行铺 dashSectionBg，左右各 1 列带内空白，
+// 总宽仍是 termWidth（与展开态的边框外沿同宽，窄一列会在 footer 里露一截默认底色）。
+// 左端 "◆ " 与侧栏「◆ Tokens」同一个 glyph（dashBandGlyph），说明这是 dashboard 的
+// 折叠形态；正文与 C0→C4 降级链仍走 buildTokenPanel(collapsed+banded)，口径不分叉。
+// 行数只有 1 行，computeFooterHeight 照样按 lipgloss.Height 数，不必新增分支。
+func (m *model) renderCollapsedTokenBand(snap tokenSnapshot) string {
+	glyph := dashBandGlyph.Render("◆ ")
+	inner := m.termWidth - 2 - lipgloss.Width(glyph) // -2：左右各 1 列带内空白
+	if inner <= 0 {
+		return ""
+	}
+	rows := buildTokenPanel(snap, tokenPanelSpec{
+		innerWidth:  inner,
+		keycapKey:   "alt+d",
+		keycapLabel: langManager.GetText("DashboardExpandHint"),
+		collapsed:   true,
+		banded:      true,
+	})
+	if len(rows) == 0 {
+		return ""
+	}
+	// rows[0] 已被 banded 补到恰好 inner 宽，所以整条带子恒为 termWidth 格。
+	return dashBandFill.Render(" ") + glyph + rows[0] + dashBandFill.Render(" ")
+}
+
 // renderFooterTokenPanel 渲染状态栏上方的底部 token 面板 —— 只在侧栏不可见时使用，
 // 与侧栏走同一个 buildTokenPanel，所以 Σ / RUN / ⊕ / ⛁ 的口径不可能再分叉。
 func (m *model) renderFooterTokenPanel() string {
@@ -761,31 +860,27 @@ func (m *model) renderFooterTokenPanel() string {
 	if !snap.hasUsage() || inner <= 0 {
 		return ""
 	}
-	label := langManager.GetText("DashboardCollapseHint")
+	// 折叠态：侧栏收起，只剩 1 行全宽状态横带（不再是圆角边框盒）。
 	if m.dashboardCollapsed {
-		label = langManager.GetText("DashboardExpandHint")
+		return m.renderCollapsedTokenBand(snap)
 	}
 	rows := buildTokenPanel(snap, tokenPanelSpec{
 		innerWidth:  inner,
 		keycapKey:   "alt+d",
-		keycapLabel: label,
-		collapsed:   m.dashboardCollapsed,
+		keycapLabel: langManager.GetText("DashboardCollapseHint"),
 	})
 	if len(rows) == 0 {
 		return ""
 	}
 	// ⧉ 压缩摘要只给 1 行，且属于同一个面板（不另起边框、不前置空行）：
 	// 这样 lipgloss.Height 会自己跟着长，computeFooterHeight 不必新增分支。
-	// 折叠态一行都塞不下，直接不给。
-	if !m.dashboardCollapsed {
-		if summary := compressSummaryRow(m.compressSnapshot(), inner); summary != "" {
-			rows = append(rows, summary)
-		}
-		// ⧗ 那行同理：同一个面板、不另起边框、不前置空行，让 lipgloss.Height
-		// 自己跟着长，computeFooterHeight 不必新增分支。
-		if summary := latencySummaryRow(m.latencySnapshot(), inner); summary != "" {
-			rows = append(rows, summary)
-		}
+	if summary := compressSummaryRow(m.compressSnapshot(), inner); summary != "" {
+		rows = append(rows, summary)
+	}
+	// ⧗ 那行同理：同一个面板、不另起边框、不前置空行，让 lipgloss.Height
+	// 自己跟着长，computeFooterHeight 不必新增分支。
+	if summary := latencySummaryRow(m.latencySnapshot(), inner); summary != "" {
+		rows = append(rows, summary)
 	}
 	return lipgloss.NewStyle().
 		BorderStyle(lipgloss.RoundedBorder()).
