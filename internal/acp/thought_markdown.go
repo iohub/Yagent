@@ -68,7 +68,13 @@ func RenderThoughtMarkdown(inner string) string {
 				line = "> - [x] " + text
 			case thinklink.PlanCurrent:
 				// 进行中条目用粗体 + 箭头标出来：IDE 里扫一眼就知道现在卡在哪一步。
-				line = "> - [ ] **" + text + "** ⟵ 进行中"
+				// 空文本不加粗也不带箭头："**** ⟵ 进行中" 是空粗体，箭头也指不出东西，
+				// 退成普通待办行（与 PlanDone 空文本同等对待，不留尾随空格）。
+				if text == "" {
+					line = "> - [ ]"
+				} else {
+					line = "> - [ ] **" + text + "** ⟵ 进行中"
+				}
 			default:
 				line = "> - [ ] " + text
 			}
@@ -93,17 +99,47 @@ func quoteBlock(inner string) string {
 	return strings.Join(out, "\n")
 }
 
+// thoughtTextBlock 是 FormatThoughtsInText 里一个待渲染的块：start/end 是含定界标签的
+// 整块区间（尾部未闭合块的 end 是 len(content)），inner 是标签内的正文。
+type thoughtTextBlock struct {
+	start, end int
+	inner      string
+}
+
 // FormatThoughtsInText 把整段正文里的 <thought>...</thought> 块按出现顺序替换成渲染后的
 // markdown 引用块，块之外的正文原样保留。非流式引擎（没有 ai_chunk 的那种）靠它把全文交出去。
 //
+// 尾部未闭合的 <thought>（模型漏写 </thought>）也按块宽容渲染到文本末尾 —— 与流式
+// thoughtStreamFilter.Flush 的兜底同一个口径，否则非流式路径会把裸标签原样吐给 IDE。
+//
 // 无块时返回原文（连空行都不动）：没写思考块的普通回答不该被这一层改写。
 func FormatThoughtsInText(content string) string {
-	matches := thoughtBlockRe.FindAllStringSubmatchIndex(content, -1)
-	if len(matches) == 0 {
+	blocks := make([]thoughtTextBlock, 0, 4)
+	for _, mm := range thoughtBlockRe.FindAllStringSubmatchIndex(content, -1) {
+		// mm[0]:mm[1] 是含标签的整块，mm[2]:mm[3] 是标签内的正文。
+		blocks = append(blocks, thoughtTextBlock{start: mm[0], end: mm[1], inner: content[mm[2]:mm[3]]})
+	}
+	// 未闭合块：正则是"开标签 → 最早闭标签"的非贪婪配对，所以没配上的开标签只可能出现在
+	// 最后一个完整块之后。取游标后的**第一个**开标签（而不是最后一个）当块首 —— 与流式
+	// filter 的"块内只找闭标签"一致：进了块，后续的开标签只是块内文，不是新块。
+	tail := 0
+	if n := len(blocks); n > 0 {
+		tail = blocks[n-1].end
+	}
+	if i := indexFoldASCII(content[tail:], thoughtOpenLower); i >= 0 {
+		open := tail + i
+		blocks = append(blocks, thoughtTextBlock{
+			start: open,
+			end:   len(content),
+			// 尾部半截闭标签同流式 Flush 口径剥掉：两条路径对同一段文本必须给出同一渲染。
+			inner: trimPartialCloseTag(content[open+len(thinklink.ThoughtOpenTag):]),
+		})
+	}
+	if len(blocks) == 0 {
 		return content
 	}
 
-	parts := make([]string, 0, len(matches)*2+1)
+	parts := make([]string, 0, len(blocks)*2+1)
 	var outside strings.Builder // 块外正文先攒着：空块 <thought></thought> 不该把两侧正文拆开加空行
 	flushOutside := func() {
 		if s := strings.Trim(outside.String(), "\n"); strings.TrimSpace(s) != "" {
@@ -112,14 +148,13 @@ func FormatThoughtsInText(content string) string {
 		outside.Reset()
 	}
 	cursor := 0
-	for _, mm := range matches {
-		// mm[0]:mm[1] 是含标签的整块，mm[2]:mm[3] 是标签内的正文。
-		outside.WriteString(content[cursor:mm[0]])
-		if rendered := RenderThoughtMarkdown(content[mm[2]:mm[3]]); rendered != "" {
+	for _, b := range blocks {
+		outside.WriteString(content[cursor:b.start])
+		if rendered := RenderThoughtMarkdown(b.inner); rendered != "" {
 			flushOutside()
 			parts = append(parts, rendered)
 		}
-		cursor = mm[1]
+		cursor = b.end
 	}
 	outside.WriteString(content[cursor:])
 	flushOutside()
@@ -182,15 +217,19 @@ func (f *thoughtStreamFilter) Feed(chunk string) []string {
 	return out
 }
 
-// Flush 在流结束时冲刷残留：块没闭合（模型漏写 </thought>）就宽容地按块渲染；
-// 只剩半截标签前缀（"<tho"）则原样吐出 —— 宁可多几个字符，也不能吞掉模型写过的正文。
-// 冲刷后清空全部状态，下一轮不必再靠 Reset 兜底。
+// Flush 在流结束时冲刷残留：块没闭合（模型漏写 </thought>）就宽容地按块渲染 —— 先剥掉
+// 尾部半截闭合标签（流正好断在 "</thou" 上，它不是块内正文）；只剩半截开标签前缀（"<tho"）
+// 则原样吐出 —— 宁可多几个字符，也不能吞掉模型写过的正文。冲刷后清空全部状态，
+// 下一轮不必再靠 Reset 兜底。
 func (f *thoughtStreamFilter) Flush() []string {
 	var out []string
 	inBlock, buf := f.inBlock, f.buf
 	f.inBlock, f.buf = false, ""
 	if inBlock {
-		f.emitBlock(&out, buf)
+		// 尾部可能残留被流截断的闭标签：不剥的话 ParseThoughtPlan 会把它当续行拼进最后
+		// 一个字段（空块时还被 quoteBlock 原样渲染），破坏"半截标签绝不出现在输出里"的
+		// 不变量。
+		f.emitBlock(&out, trimPartialCloseTag(buf))
 	} else if buf != "" {
 		f.emitText(&out, buf)
 	}
@@ -287,4 +326,18 @@ func partialTagSuffixLen(s, tag string) int {
 		}
 	}
 	return 0
+}
+
+// trimPartialCloseTag 去掉 buf 尾部的半截闭合标签（"</thou"）：未闭合块（流式 Flush 与
+// 非流式 FormatThoughtsInText 的尾部块）共用 —— 被截断的标签不是块内正文，不剥会被
+// ParseThoughtPlan 当续行拼进最后一个字段（空块时还被 quoteBlock 原样渲染）。
+// 循环剥：重复出现的半截标签（"</thou</thou"）也要剥干净。
+func trimPartialCloseTag(buf string) string {
+	for {
+		n := partialTagSuffixLen(buf, thoughtCloseLower)
+		if n == 0 {
+			return buf
+		}
+		buf = buf[:len(buf)-n]
+	}
 }

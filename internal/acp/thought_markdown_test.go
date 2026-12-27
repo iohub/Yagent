@@ -61,6 +61,20 @@ func TestRenderThoughtMarkdown(t *testing.T) {
 			want:  "> **🧠 思考**\n>\n> **Goal:** g\n>\n> - [x]",
 		},
 		{
+			name:  "进行中条目空文本不加粗也不带箭头",
+			inner: "goal: g\nplan:\n- [>]",
+			want:  "> **🧠 思考**\n>\n> **Goal:** g\n>\n> - [ ]",
+		},
+		{
+			name:  "进行中空文本与其它状态混排时不破坏列表",
+			inner: "plan:\n- [x] 完成\n- [>]\n- [ ] 待办",
+			want: "> **🧠 思考**\n" +
+				">\n" +
+				"> - [x] 完成\n" +
+				"> - [ ]\n" +
+				"> - [ ] 待办",
+		},
+		{
 			name:  "无结构化字段时兜底成普通引用块",
 			inner: "随便想了想\n\n还是没想明白\n最后一行",
 			want:  "> 随便想了想\n>\n> 还是没想明白\n> 最后一行",
@@ -139,6 +153,31 @@ func TestFormatThoughtsInText(t *testing.T) {
 			content: "<thought>goal: g</thought>",
 			want:    block("goal: g"),
 		},
+		{
+			name:    "尾部未闭合块按块宽容渲染到文本末尾",
+			content: "前言<thought>goal: 漏了闭合",
+			want:    "前言\n\n" + block("goal: 漏了闭合"),
+		},
+		{
+			name:    "只有未闭合块时输出就是渲染结果",
+			content: "<thought>goal: 漏了闭合",
+			want:    block("goal: 漏了闭合"),
+		},
+		{
+			name:    "尾部未闭合块的大小写标签也识别",
+			content: "A<THOUGHT>goal: 大写未闭合",
+			want:    "A\n\n" + block("goal: 大写未闭合"),
+		},
+		{
+			name:    "已闭合块之后再有未闭合块：保序且都渲染",
+			content: "<thought>goal: 一</thought>B<thought>goal: 二",
+			want:    block("goal: 一") + "\n\nB\n\n" + block("goal: 二"),
+		},
+		{
+			name:    "尾部开标签内文为空时按空块丢弃",
+			content: "正文<thought>",
+			want:    "正文",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -187,6 +226,21 @@ func TestThoughtStreamFilter(t *testing.T) {
 			name:   "未闭合块由 Flush 渲染",
 			chunks: []string{"<thought>goal: 漏了闭合标签"},
 			want:   block("goal: 漏了闭合标签"),
+		},
+		{
+			name:   "未闭合块尾部的半截闭合标签由 Flush 剥掉",
+			chunks: []string{"<thought>goal: g</thou"},
+			want:   block("goal: g"),
+		},
+		{
+			name:   "未闭合块尾部重复的半截闭合标签都剥掉",
+			chunks: []string{"<thought>goal: g</thou</thou"},
+			want:   block("goal: g"),
+		},
+		{
+			name:   "未闭合块只有半截闭合标签时 Flush 不发空段",
+			chunks: []string{"<thought></thou"},
+			want:   "",
 		},
 		{
 			name:   "半截标签前缀由 Flush 原样吐出",
@@ -267,6 +321,31 @@ func TestThoughtStreamFilterByteByByte(t *testing.T) {
 	}
 
 	want := FormatThoughtsInText(full)
+	if got := b.String(); got != want {
+		t.Errorf("逐字节流式输出 = %q，期望与非流式一致：%q", got, want)
+	}
+}
+
+// TestThoughtStreamFilterByteByByteUnclosed 未闭合块（含尾部被截断的半截闭合标签）：
+// 流式 Flush 的宽容渲染必须与非流式 FormatThoughtsInText 的尾部未闭合块同一口径。
+func TestThoughtStreamFilterByteByByteUnclosed(t *testing.T) {
+	full := "开场白<thought>goal: 未闭合\nstep: 尾巴断在</thou"
+
+	f := &thoughtStreamFilter{}
+	var b strings.Builder
+	for i := 0; i < len(full); i++ {
+		for _, seg := range f.Feed(full[i : i+1]) {
+			b.WriteString(seg)
+		}
+	}
+	for _, seg := range f.Flush() {
+		b.WriteString(seg)
+	}
+
+	want := FormatThoughtsInText(full)
+	if strings.Contains(want, "</thou") {
+		t.Fatalf("非流式渲染泄漏了半截闭合标签：%q", want)
+	}
 	if got := b.String(); got != want {
 		t.Errorf("逐字节流式输出 = %q，期望与非流式一致：%q", got, want)
 	}
