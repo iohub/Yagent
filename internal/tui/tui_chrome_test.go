@@ -595,7 +595,7 @@ func TestView_ExactHeightWithPanels(t *testing.T) {
 			m.taskStarted = true
 			m.inputTokens = 120000
 			m.outputTokens = 34000
-			m.tokenDashboardCollapsed = true
+			m.dashboardCollapsed = true
 			m.setRun(AgentRunTokens{AgentName: "Director", InputTokens: 120000, OutputTokens: 34000})
 		}},
 		{"token-dashboard-expanded", func(m *model) {

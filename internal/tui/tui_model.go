@@ -356,8 +356,6 @@ type model struct {
 
 	tokenUsagePerAgent map[string]*AgentTokenUsage
 
-	tokenDashboardCollapsed bool
-
 	dashboardCollapsed bool
 
 	// runTokensPerAgent 是"本轮（自最近一次提交）每个 agent 的用量"，dashboard 的 RUN 列依赖它；
@@ -734,7 +732,6 @@ func initialModel(preloadedTaskContent string, ca *app.Yagent, tm *http.TaskMana
 		anim:                     NewAnim(10),
 		tokenUsagePerAgent:       make(map[string]*AgentTokenUsage),
 		runTokensPerAgent:        make(map[string]*AgentRunTokens),
-		tokenDashboardCollapsed:  false,
 
 		dialogStack:          ds,
 		layoutEngine:         le,
@@ -877,9 +874,6 @@ func buildHelpKeyOverrides(kb *config.KeybindingsConfig) map[string]string {
 	}
 	if kb.Command.CmdToggleHelp != "?" {
 		overrides["?"] = formatKeyDisplayName(kb.Command.CmdToggleHelp)
-	}
-	if kb.Command.ToggleTokenPanel != "alt+t" {
-		overrides["Alt+T"] = formatKeyDisplayName(kb.Command.ToggleTokenPanel)
 	}
 	if kb.Command.SwitchModel != "alt+m" {
 		overrides["Alt+M"] = formatKeyDisplayName(kb.Command.SwitchModel)

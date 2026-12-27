@@ -214,7 +214,7 @@ Provider 选择是**三级覆盖：工具 → Agent → 全局**，所以可以�
 - **最多 10 个并行 session 标签页**（`ctrl+t`、`alt+1..9`、`alt+w`），每个 tab 独立快照自己的会话、任务、时间线、token 计数与压缩统计，各自绑定一个 session ID
 - **真正的 vim 模态编辑**——`Esc`→NORMAL、`i`→INSERT、数字前缀（`10j`）、`/` 视口内搜索配合 `n`/`N`，以及完整的 `:` 命令行（`:q :h :mode :language :route :model :timeout :clear :hist :resume`）
 - **`/技能名`** 自动补全（来自 `SKILL.md` 注册表），**`@`** 直接调用内嵌 fzf 选文件
-- **Token 面板，单一渲染器**：Σ 总量、按 Agent 明细、`⊕` prompt 缓存命中率（OpenAI 与 Anthropic 口径已归一化）、`⛁` 上下文占窗口比例的绿/黄/红渐变计量，外加 `⧉` 压缩区块显示每一档的节省量（`alt+t` 折叠成一行）
+- **Token 面板，单一渲染器**：Σ 总量、按 Agent 明细、`⊕` prompt 缓存命中率（OpenAI 与 Anthropic 口径已归一化）、`⛁` 上下文占窗口比例的绿/黄/红渐变计量，外加 `⧉` 压缩区块显示每一档的节省量（`alt+d` 折叠侧栏仪表盘后，token 面板最小化成一行）
 - **`alt+m` 模型选择器**——运行时改绑全局默认、7 个 Agent 中的任意一个、`deepthinking` / `design`，或 LLM 超时；按 `space` 额外持久化选择
 - **`ctrl+g` thinklink 全屏**并按 Agent 过滤（`f`）、`ctrl+l` 时间线全屏，以及按项目和日期分组的 resume/历史浏览器
 - **`ctrl+z`** 挂起回 shell；`:language` 一键在中英之间切换整个界面

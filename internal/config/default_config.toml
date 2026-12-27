@@ -367,7 +367,6 @@ disable_completion = false
     page_up            = "b"
     edit_mode          = "i"
     toggle_help        = "?"
-    toggle_token_panel = "alt+t"
     toggle_dashboard   = "alt+d"
     switch_model       = "alt+m"
     quit               = "ctrl+c"

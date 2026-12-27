@@ -17,20 +17,21 @@ import (
 // TestRemovedKeysAreNamed 逐条验证登记表与夹具互为镜像。
 func TestRemovedKeysAreNamed(t *testing.T) {
 	fixtures := map[string]string{
-		"app.enable_streaming":                    "[app]\nenable_streaming = true\n",
-		"keywords.default_path":                   "[keywords]\ndefault_path = \"x\"\n",
-		"keywords.hot_reload":                     "[keywords]\nhot_reload = true\n",
-		"keywords.dict":                           "[[keywords.dict]]\nname = \"custom\"\n",
-		"agent.meta_max_steps":                    "[agent]\nmeta_max_steps = 5\n",
-		"enhanced_commander.enable":               "[enhanced_commander]\nenable = true\n",
-		"enhanced_commander.max_delegation_depth": "[enhanced_commander]\nmax_delegation_depth = 3\n",
-		"git_checkpoint.auto_checkpoint":          "[git_checkpoint]\nauto_checkpoint = true\n",
-		"git_checkpoint.checkpoint_interval":      "[git_checkpoint]\ncheckpoint_interval = 2\n",
-		"git_checkpoint.max_checkpoints":          "[git_checkpoint]\nmax_checkpoints = 9\n",
-		"tools.deferred.hot":                      "[tools.deferred]\nhot = [\"run_bash\"]\n",
-		"tools.deferred.cold":                     "[tools.deferred]\ncold = [\"print_dir_tree\"]\n",
-		"browser.enable_skills":                   "[browser]\nenable_skills = true\n",
-		"codeseek.knowledge":                      "[codeseek.knowledge]\nenabled = false\ninjection_max_tokens = 1\n",
+		"app.enable_streaming":                       "[app]\nenable_streaming = true\n",
+		"keywords.default_path":                      "[keywords]\ndefault_path = \"x\"\n",
+		"keywords.hot_reload":                        "[keywords]\nhot_reload = true\n",
+		"keywords.dict":                              "[[keywords.dict]]\nname = \"custom\"\n",
+		"agent.meta_max_steps":                       "[agent]\nmeta_max_steps = 5\n",
+		"enhanced_commander.enable":                  "[enhanced_commander]\nenable = true\n",
+		"enhanced_commander.max_delegation_depth":    "[enhanced_commander]\nmax_delegation_depth = 3\n",
+		"git_checkpoint.auto_checkpoint":             "[git_checkpoint]\nauto_checkpoint = true\n",
+		"git_checkpoint.checkpoint_interval":         "[git_checkpoint]\ncheckpoint_interval = 2\n",
+		"git_checkpoint.max_checkpoints":             "[git_checkpoint]\nmax_checkpoints = 9\n",
+		"tools.deferred.hot":                         "[tools.deferred]\nhot = [\"run_bash\"]\n",
+		"tools.deferred.cold":                        "[tools.deferred]\ncold = [\"print_dir_tree\"]\n",
+		"browser.enable_skills":                      "[browser]\nenable_skills = true\n",
+		"codeseek.knowledge":                         "[codeseek.knowledge]\nenabled = false\ninjection_max_tokens = 1\n",
+		"tui.keybindings.command.toggle_token_panel": "[tui.keybindings.command]\ntoggle_token_panel = \"alt+t\"\n",
 	}
 
 	for path := range fixtures {

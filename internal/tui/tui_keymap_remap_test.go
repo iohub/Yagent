@@ -86,6 +86,37 @@ func TestKeymapsWithNilConfig(t *testing.T) {
 	}
 }
 
+// alt+t 已随"token 面板折叠并入 alt+d"一起删除：键位表里它不该再绑定任何动作，
+// 按下时原样透传（不翻译成任何 switch 的规范键），也不改动任何状态。
+func TestAltTNoLongerBound(t *testing.T) {
+	cfg := &config.Config{}
+	cmd, _ := buildKeyMap(commandKeyBindings(cfg))
+	if _, ok := cmd["alt+t"]; ok {
+		t.Errorf("alt+t 不该再出现在 command 键位表里：%v", cmd)
+	}
+	if got := translateKey(cmd, "alt+t"); got != "alt+t" {
+		t.Errorf("alt+t → %q, want 原样透传（这个命令已删除）", got)
+	}
+	// alt+d 仍照常绑定 dashboard 折叠。
+	if got := translateKey(cmd, "alt+d"); got != "alt+d" {
+		t.Errorf("alt+d → %q, want 保持绑定", got)
+	}
+	edit, _ := buildKeyMap(editKeyBindings(cfg))
+	if _, ok := edit["alt+t"]; ok {
+		t.Errorf("edit 键位表也不该绑定 alt+t：%v", edit)
+	}
+
+	// 行为侧：NORMAL 键处理收到 alt+t 必须不认领、不改任何状态。
+	m := newTestModel()
+	m.dashboardCollapsed = false
+	if handled, _ := m.handleNormalGlobalKey("alt+t"); handled {
+		t.Error("handleNormalGlobalKey 仍认领 alt+t —— 命令没删干净")
+	}
+	if m.dashboardCollapsed {
+		t.Error("alt+t 改动了 dashboardCollapsed —— 命令没删干净")
+	}
+}
+
 // keyUnbound 绝不能匹配上任何 switch 的字面 case，否则"解绑"变成"触发某个动作"。
 func TestUnboundSentinelMatchesNothing(t *testing.T) {
 	if strings.HasPrefix(keyUnbound, "alt+") || strings.HasPrefix(keyUnbound, "ctrl+") {

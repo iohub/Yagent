@@ -167,7 +167,7 @@ var langMap = map[Language]translations{
 			"  其他:\n" +
 			"    ?               显示此帮助\n" +
 			"    ctrl+c          强制退出\n" +
-			"    alt+t         切换 token 仪表盘（折叠/展开）",
+			"    alt+d         收缩 / 展开仪表盘",
 		DeleteConfirmTitle:    "确认删除",
 		DeleteConfirmMessage:  "确定要删除这条历史记录吗？此操作不可恢复。",
 		DeleteSuccess:         "历史记录已删除",
@@ -187,9 +187,9 @@ var langMap = map[Language]translations{
 		TabCleared:            "会话已清空",
 		TabClosed:             "会话已关闭",
 		TabNewCreated:         "已创建新会话",
-		AskCustomOption:     "自由输入…",
-		AskFallbackQuestion: "需要你做一个决定",
-		AskEmptyAnswer:      "答案不能为空：写点什么，或按 esc 取消",
+		AskCustomOption:       "自由输入…",
+		AskFallbackQuestion:   "需要你做一个决定",
+		AskEmptyAnswer:        "答案不能为空：写点什么，或按 esc 取消",
 	},
 	LangEnglish: {
 		Title:                            "Yagent AI Assistant",
@@ -258,7 +258,7 @@ var langMap = map[Language]translations{
 			"  Other:\n" +
 			"    ?              show this help\n" +
 			"    ctrl+c         force quit\n" +
-			"    alt+t         toggle token dashboard (collapsed/expanded)",
+			"    alt+d         collapse / expand dashboard",
 		DeleteConfirmTitle:    "Confirm Delete",
 		DeleteConfirmMessage:  "Are you sure you want to delete this history entry? This action cannot be undone.",
 		DeleteSuccess:         "History entry deleted",
@@ -278,9 +278,9 @@ var langMap = map[Language]translations{
 		TabCleared:            "Session cleared",
 		TabClosed:             "Session closed",
 		TabNewCreated:         "New session created",
-		AskCustomOption:     "Custom input…",
-		AskFallbackQuestion: "A decision is needed",
-		AskEmptyAnswer:      "Answer cannot be empty: type something, or press esc to cancel",
+		AskCustomOption:       "Custom input…",
+		AskFallbackQuestion:   "A decision is needed",
+		AskEmptyAnswer:        "Answer cannot be empty: type something, or press esc to cancel",
 	},
 }
 

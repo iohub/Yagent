@@ -315,7 +315,6 @@ func buildHelpData(lang Language) helpData {
 					Title: "面板",
 					Items: []keyItem{
 						{[]string{"Alt+D"}, "收缩 / 展开仪表盘"},
-						{[]string{"Alt+T"}, "收缩 / 展开 Token 面板"},
 						{[]string{"Alt+M"}, "模型设置面板（Provider / 模型 / 超时）"},
 						{[]string{"Alt+R"}, "模型自动路由（auto / fixed）"},
 						{[]string{"/resume"}, "恢复会话（别名 /rs）"},
@@ -424,7 +423,6 @@ func buildHelpData(lang Language) helpData {
 				Title: "Panels",
 				Items: []keyItem{
 					{[]string{"Alt+D"}, "collapse / expand dashboard"},
-					{[]string{"Alt+T"}, "collapse / expand token panel"},
 					{[]string{"Alt+M"}, "model settings panel (provider / model / timeout)"},
 					{[]string{"Alt+R"}, "model auto-routing (auto / fixed)"},
 					{[]string{"/resume"}, "resume session (alias /rs)"},

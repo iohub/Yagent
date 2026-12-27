@@ -112,7 +112,6 @@ func commandKeyBindings(cfg *config.Config) []keyBinding {
 		{"b", k.PageUp},
 		{"i", k.EditMode},
 		{"?", k.CmdToggleHelp},
-		{"alt+t", k.ToggleTokenPanel},
 		{"alt+d", k.ToggleDashboard},
 		{"alt+m", k.SwitchModel},
 		{"ctrl+c", k.Quit},

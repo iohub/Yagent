@@ -699,7 +699,7 @@ func TestCompressPanel_SummaryWidthLadder(t *testing.T) {
 	}
 }
 
-// TestCompressPanel_CollapsedFooterHasNoSummary 折叠态（alt+t）不加行。
+// TestCompressPanel_CollapsedFooterHasNoSummary 折叠态（dashboard 折叠后的最小化单行）不加行。
 func TestCompressPanel_CollapsedFooterHasNoSummary(t *testing.T) {
 	testLang(t)
 	m := s1Model()
@@ -711,12 +711,12 @@ func TestCompressPanel_CollapsedFooterHasNoSummary(t *testing.T) {
 	}
 
 	m.termWidth = 100
-	m.tokenDashboardCollapsed = false
+	m.dashboardCollapsed = false
 	if got := stripANSI(m.renderFooterTokenPanel()); !strings.Contains(got, "⧉") {
 		t.Errorf("展开态底部面板应有压缩摘要\n----\n%s----", got)
 	}
 
-	m.tokenDashboardCollapsed = true
+	m.dashboardCollapsed = true
 	if got := stripANSI(m.renderFooterTokenPanel()); strings.Contains(got, "⧉") {
 		t.Errorf("折叠态不该有压缩摘要\n----\n%s----", got)
 	}

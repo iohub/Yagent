@@ -314,7 +314,9 @@ func (m *model) renderTimelinePanel(width int) string {
 	}
 
 	// 进度动画已由底部 airline 的 spinner 段表达，此折叠浮层不再重复渲染（与 dashboard 面板一致）。
-	content := RenderTimeline(m.timelineEntries, false, true, width-4, nil)
+	// 窄屏浮层只留一条最近活动（RenderTimelineNarrow）：它的每一行都是从正文里扣出来的，
+	// 宽屏侧栏那 3 条 + 2 行脊柱的形态在这里太贵。宽屏走 tui_dashboard.go 的 RenderTimeline。
+	content := RenderTimelineNarrow(m.timelineEntries, true, width-4, nil)
 	if content == "" {
 		return ""
 	}

@@ -916,7 +916,30 @@ func formatByteSize(n int) string {
 	}
 }
 
+// 折叠视图的条数名额。宽屏（dashboard 侧栏 Activity 段、全屏视图）留 3 条，
+// 窄屏底部的时间线浮层只留 1 条 —— 浮层的行数是从正文里扣出来的，窄终端要的是
+// "此刻在干什么"这一条，而不是一段活动流水。两条入口共用 selectCollapsedEntries
+// 的"运行中优先、否则取最近"语义，区别只在名额。
+const (
+	defaultCollapsedCount = 3
+	narrowCollapsedCount  = 1
+)
+
+// RenderTimeline 渲染时间线块（宽屏语义）：expanded=false 时按 defaultCollapsedCount 折叠。
 func RenderTimeline(entries []*TimelineEntry, expanded bool, showDetail bool, width int, anim *Anim) string {
+	return renderTimelineCore(entries, expanded, showDetail, width, anim, defaultCollapsedCount)
+}
+
+// RenderTimelineNarrow 是窄屏时间线浮层（侧栏不可见时的 renderTimelinePanel）的入口：
+// 始终折叠，且只留一条最近活动。浮层高度由 timelineFooterRows 按实际渲染行数算，
+// 少两条活动 + 两行脊柱就等于给正文腾回 4 行（窄屏正文本来就最窄）。
+func RenderTimelineNarrow(entries []*TimelineEntry, showDetail bool, width int, anim *Anim) string {
+	return renderTimelineCore(entries, false, showDetail, width, anim, narrowCollapsedCount)
+}
+
+// renderTimelineCore 是两条入口的唯一实现：collapsedCount 只在 expanded=false 时生效，
+// 挑选仍走 selectCollapsedEntries（不许另写一份挑选逻辑）。
+func renderTimelineCore(entries []*TimelineEntry, expanded bool, showDetail bool, width int, anim *Anim, collapsedCount int) string {
 	const maxTimelineEntries = 20
 	if width < 30 {
 		width = 30
@@ -935,8 +958,7 @@ func RenderTimeline(entries []*TimelineEntry, expanded bool, showDetail bool, wi
 		}
 		visible = entries[start:]
 	} else {
-		const defaultCollapsedCount = 3
-		visible = selectCollapsedEntries(entries, defaultCollapsedCount)
+		visible = selectCollapsedEntries(entries, collapsedCount)
 	}
 
 	var lines []string

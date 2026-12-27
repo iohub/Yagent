@@ -269,7 +269,7 @@ func TestTokenPanel_FooterFitsTermWidth(t *testing.T) {
 				"Director": {AgentName: "Director", TotalInputTokens: 140000, InputTokens: 50000, OutputTokens: 34000, CacheReadInputTokens: 90000},
 			}
 			m.setRun(AgentRunTokens{AgentName: "Director", TotalInputTokens: 1200, InputTokens: 1000, OutputTokens: 200, ContextTokens: 45000})
-			m.tokenDashboardCollapsed = collapsed
+			m.dashboardCollapsed = collapsed
 			m.invalidateFooterCache()
 
 			block := m.tokenDashboardBlock()
@@ -292,6 +292,68 @@ func TestTokenPanel_FooterFitsTermWidth(t *testing.T) {
 					sz.w, sz.h, collapsed, lines, sz.h)
 			}
 		}
+	}
+}
+
+// TestTokenPanel_WideDashboardCollapsedMinimizesFooter 钉住"原 alt+t 已并入 alt+d"：
+// 宽屏侧栏展开（dashboardCollapsed=false）时底部 token 面板整块让位（空串）；
+// 按 alt+d 折叠侧栏后，底部面板直接以最小化单行（原 alt+t 折叠态）呈现 ——
+// 只含 collapsedTokenLine，不追加 ⧉/⧗ 摘要行，整块高度 3 行（上下边框 + 1 行内容）。
+func TestTokenPanel_WideDashboardCollapsedMinimizesFooter(t *testing.T) {
+	testLang(t)
+	m := chromeTestModel(t, 140, 40)
+	m.taskStarted = true
+	m.taskRunning = true
+	m.inputTokens = 120000
+	m.outputTokens = 34000
+	m.totalInputTokens = 154000
+	m.contextWindow = 200000
+	m.tokenUsagePerAgent = map[string]*AgentTokenUsage{
+		"Director": {AgentName: "Director", TotalInputTokens: 154000, InputTokens: 50000, OutputTokens: 34000},
+	}
+	m.setRun(AgentRunTokens{AgentName: "Director", TotalInputTokens: 1200, InputTokens: 1000, OutputTokens: 200, ContextTokens: 45000})
+	m.compress = compressStats{
+		tiers: [compressTierCount]tierStat{{count: 1, saved: 180200, original: 1000000}},
+	}
+	base := time.Now()
+	m.latency.taskStart = base.Add(-210 * time.Second)
+	m.latency.endedAt = base
+	m.latency.observe(latencySample{id: "s", label: "read_file", dur: time.Second, ts: base, agent: "Director"})
+
+	// 展开态：宽屏侧栏在位 → 底部面板必须整块让位（二者互斥的唯一判据是 dashboardVisible）。
+	m.dashboardCollapsed = false
+	m.invalidateFooterCache()
+	if !m.dashboardVisible() {
+		t.Fatal("夹具本应让宽屏侧栏可见")
+	}
+	if got := m.tokenDashboardBlock(); got != "" {
+		t.Errorf("侧栏展开时底部 token 面板必须让位，实际：\n%s", stripANSI(got))
+	}
+
+	// 折叠态：dashboardCollapsed=true → 侧栏隐藏 → 底部面板以最小化单行出现。
+	m.dashboardCollapsed = true
+	m.invalidateFooterCache()
+	if m.dashboardVisible() {
+		t.Fatal("dashboardCollapsed=true 时侧栏必须隐藏")
+	}
+	panel := m.renderFooterTokenPanel()
+	if got := lipgloss.Height(panel); got != 3 {
+		t.Errorf("最小化面板高度 = %d, want 3（上下边框 + 单行内容）\n----\n%s----", got, stripANSI(panel))
+	}
+	plain := stripANSI(panel)
+	for _, want := range []string{"⛁", "Σ", "alt+d"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("最小化折叠行缺少 %q：\n%s", want, plain)
+		}
+	}
+	for _, banned := range []string{"⧉", "⧗"} {
+		if strings.Contains(plain, banned) {
+			t.Errorf("最小化折叠行不该有 %q 摘要行：\n%s", banned, plain)
+		}
+	}
+	block := m.tokenDashboardBlock()
+	if got, want := lipgloss.Height(block), lipgloss.Height(panel)+1; got != want {
+		t.Errorf("tokenDashboardBlock 高度 = %d, want %d（前置空行 + 面板）", got, want)
 	}
 }
 

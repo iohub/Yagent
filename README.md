@@ -214,7 +214,7 @@ Built on Bubble Tea **v2**, with a single hand-drawn panel language (rounded bor
 - **Up to 10 parallel session tabs** (`ctrl+t`, `alt+1..9`, `alt+w`), each snapshotting its own conversation, task, timeline, token counters and compression stats, keyed by its own session ID
 - **Real vim modal editing** — `Esc`→NORMAL, `i`→INSERT, count prefixes (`10j`), `/` in-buffer search with `n`/`N`, and a `:` command line (`:q :h :mode :language :route :model :timeout :clear :hist :resume`)
 - **`/skill-name`** autocompletion from a `SKILL.md` registry, and **`@`** to pick a file through the embedded fzf
-- **Token dashboard, one renderer**: Σ totals, per-agent breakdown, `⊕` prompt-cache hit rate (normalized across OpenAI and Anthropic accounting), `⛁` context-vs-window meter with green/yellow/red gradient, plus the `⧉` compression block showing per-tier savings (`alt+t` collapses it to one line)
+- **Token dashboard, one renderer**: Σ totals, per-agent breakdown, `⊕` prompt-cache hit rate (normalized across OpenAI and Anthropic accounting), `⛁` context-vs-window meter with green/yellow/red gradient, plus the `⧉` compression block showing per-tier savings (`alt+d` collapses the sidebar dashboard and minimizes the token panel to one line)
 - **`alt+m` model selector** — rebind the global default, any of the 7 agents, `deepthinking`/`design`, or the LLM timeout at runtime; `space` also persists the choice
 - **`ctrl+g` thinklink fullscreen** with a per-agent filter (`f`), `ctrl+l` timeline fullscreen, and a resume/history browser grouped by project and date
 - **`ctrl+z`** suspends to your shell, and `:language` toggles the whole interface between Chinese ⇄ English

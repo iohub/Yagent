@@ -821,7 +821,6 @@ the other stays on its own default, and everything dropped is collapsed into a s
 | `page_up` | `"b"` | Page up |
 | `edit_mode` | `"i"` | Enter edit mode |
 | `toggle_help` | `"?"` | Show help |
-| `toggle_token_panel` | `"alt+t"` | Toggle the token panel |
 | `toggle_dashboard` | `"alt+d"` | Collapse / expand the sidebar dashboard |
 | `switch_model` | `"alt+m"` | Model panel |
 | `quit` | `"ctrl+c"` | Quit |

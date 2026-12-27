@@ -622,13 +622,6 @@ func (m *model) handleNormalGlobalKey(key string) (bool, tea.Cmd) {
 		m.dialogStack.Push(d)
 		return true, nil
 
-	case "alt+t":
-		// 只 toggle + 失效：在这里预渲染会被紧接着的 invalidate 丢掉，
-		// 面板由 tokenDashboardBlock 按需重算。
-		m.tokenDashboardCollapsed = !m.tokenDashboardCollapsed
-		m.invalidateFooterCache()
-		return true, nil
-
 	case "alt+d":
 		m.toggleDashboard()
 		return true, nil

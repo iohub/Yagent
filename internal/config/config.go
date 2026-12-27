@@ -267,20 +267,21 @@ type Config struct {
 
 // 已删除的 TOML 路径 → 该改写什么（空串 = 功能已不存在），判据是解码器的 Undecoded()；键名一律小写，且只登记**会出现的最长路径**——父表本身不进 Undecoded()，子键靠向上归并落到父表这一行。
 var removedKeyHints = map[string]string{
-	"app.enable_streaming":                    "两个引擎恒走流式，这个键从来没有读者",
-	"keywords.default_path":                   "词典路径固定为 ~/.yagent/keywords.txt 与 <project>/.yagent/keywords.txt",
-	"keywords.hot_reload":                     "热加载代码已移除",
-	"keywords.dict":                           "词典名单一路径硬编码，自定义条目没有读者",
-	"agent.meta_max_steps":                    "Meta 是一次 LLM 调用，没有 step 循环；只有 meta_retry_count 有意义",
-	"enhanced_commander.enable":               "压缩只需 enable_context_compression 一个键（以前要两个布尔同时为真）",
-	"enhanced_commander.max_delegation_depth": "委派深度不由配置决定",
-	"git_checkpoint.auto_checkpoint":          "检查点由 git_checkpoint_create 工具在里程碑处创建",
-	"git_checkpoint.checkpoint_interval":      "自动检查点的钩子已删除",
-	"git_checkpoint.max_checkpoints":          "没有裁剪标签或分支的代码读它",
-	"tools.deferred.hot":                      "调档只走 toolspec 画像的 Promote/Demote",
-	"tools.deferred.cold":                     "调档只走 toolspec 画像的 Promote/Demote",
-	"browser.enable_skills":                   "站点 playbook 注入未实现",
-	"codeseek.knowledge":                      "知识注入/整理机制已整体删除，仓库级知识只走 blueprint",
+	"app.enable_streaming":                       "两个引擎恒走流式，这个键从来没有读者",
+	"keywords.default_path":                      "词典路径固定为 ~/.yagent/keywords.txt 与 <project>/.yagent/keywords.txt",
+	"keywords.hot_reload":                        "热加载代码已移除",
+	"keywords.dict":                              "词典名单一路径硬编码，自定义条目没有读者",
+	"agent.meta_max_steps":                       "Meta 是一次 LLM 调用，没有 step 循环；只有 meta_retry_count 有意义",
+	"enhanced_commander.enable":                  "压缩只需 enable_context_compression 一个键（以前要两个布尔同时为真）",
+	"enhanced_commander.max_delegation_depth":    "委派深度不由配置决定",
+	"git_checkpoint.auto_checkpoint":             "检查点由 git_checkpoint_create 工具在里程碑处创建",
+	"git_checkpoint.checkpoint_interval":         "自动检查点的钩子已删除",
+	"git_checkpoint.max_checkpoints":             "没有裁剪标签或分支的代码读它",
+	"tools.deferred.hot":                         "调档只走 toolspec 画像的 Promote/Demote",
+	"tools.deferred.cold":                        "调档只走 toolspec 画像的 Promote/Demote",
+	"browser.enable_skills":                      "站点 playbook 注入未实现",
+	"codeseek.knowledge":                         "知识注入/整理机制已整体删除，仓库级知识只走 blueprint",
+	"tui.keybindings.command.toggle_token_panel": "已并入 alt+d：仪表盘折叠时底部 token 面板直接以单行最小化呈现",
 }
 
 var removedProviderKeyHints = map[string]string{
@@ -881,9 +882,6 @@ func (c *Config) validate() error {
 	if c.TUI.Keybindings.Command.CmdToggleHelp == "" {
 		c.TUI.Keybindings.Command.CmdToggleHelp = "?"
 	}
-	if c.TUI.Keybindings.Command.ToggleTokenPanel == "" {
-		c.TUI.Keybindings.Command.ToggleTokenPanel = "alt+t"
-	}
 	if c.TUI.Keybindings.Command.SwitchModel == "" {
 		c.TUI.Keybindings.Command.SwitchModel = "alt+m"
 	}
@@ -1053,14 +1051,13 @@ type EditKeybindings struct {
 }
 
 type CommandKeybindings struct {
-	ScrollDown       string `toml:"scroll_down"`
-	ScrollUp         string `toml:"scroll_up"`
-	PageDown         string `toml:"page_down"`
-	PageUp           string `toml:"page_up"`
-	EditMode         string `toml:"edit_mode"`
-	CmdToggleHelp    string `toml:"toggle_help"`
-	ToggleTokenPanel string `toml:"toggle_token_panel"`
-	SwitchModel      string `toml:"switch_model"`
-	ToggleDashboard  string `toml:"toggle_dashboard"`
-	Quit             string `toml:"quit"`
+	ScrollDown      string `toml:"scroll_down"`
+	ScrollUp        string `toml:"scroll_up"`
+	PageDown        string `toml:"page_down"`
+	PageUp          string `toml:"page_up"`
+	EditMode        string `toml:"edit_mode"`
+	CmdToggleHelp   string `toml:"toggle_help"`
+	SwitchModel     string `toml:"switch_model"`
+	ToggleDashboard string `toml:"toggle_dashboard"`
+	Quit            string `toml:"quit"`
 }

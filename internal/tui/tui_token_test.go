@@ -589,7 +589,51 @@ func TestTokenPanel_CollapsedEmptyWhenNoUsage(t *testing.T) {
 	}
 }
 
+// TestTokenPanel_CollapsedOneLine 钉住折叠行（dashboard 折叠后的最小化单行）的新两段版：
+// ctx 段（[Name] ⛁ cur/win bar pct）+ "  ·  " + Σ 段，旧 RUN(▸)/缓存(⊕) 段已删。
 func TestTokenPanel_CollapsedOneLine(t *testing.T) {
+	m := newTestModel()
+	m.totalInputTokens = 1000
+	m.outputTokens = 200
+	m.contextWindow = 20000
+	m.tokenUsagePerAgent = map[string]*AgentTokenUsage{
+		"Director": {AgentName: "Director", TotalInputTokens: 1000, InputTokens: 1000, OutputTokens: 200},
+	}
+	m.setRun(AgentRunTokens{AgentName: "Director", TotalInputTokens: 1000, InputTokens: 1000, OutputTokens: 200, ContextTokens: 5000})
+
+	rows := buildTokenPanel(m.tokenSnapshot(), tokenPanelSpec{
+		innerWidth:  90,
+		collapsed:   true,
+		keycapKey:   "alt+d",
+		keycapLabel: "展开",
+	})
+	if len(rows) != 1 {
+		t.Fatalf("折叠形态应恰好 1 行，实际 %d 行", len(rows))
+	}
+	out := stripANSI(rows[0])
+	// 宽档应给全量：agent 名 + ctx 分子/分母 + 进度条 + 百分比 + Σ 累计。
+	for _, want := range []string{"[Director]", "⛁", "5.0k/20.0k", "▰", "25%", "  ·  ", "Σ", "1.2k"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("折叠行缺少 %q：%q", want, out)
+		}
+	}
+	// 旧折叠行的 RUN(▸) 与缓存(⊕) 段已删：折叠态只留上下文与 Σ。
+	for _, banned := range []string{"▸", "⊕"} {
+		if strings.Contains(out, banned) {
+			t.Errorf("折叠行不应再出现旧段 %q：%q", banned, out)
+		}
+	}
+	if strings.Contains(out, "Ctx:") {
+		t.Errorf("不应再出现旧样式 Ctx: 段：%q", out)
+	}
+	if w := lipgloss.Width(rows[0]); w > 90 {
+		t.Errorf("折叠行宽度 %d 超过 inner 90", w)
+	}
+}
+
+// TestTokenPanel_CollapsedNarrowDropsKeycap 窄宽下折叠行仍恰好 1 行、不越界，
+// 键帽整段丢弃（宽度让给正文，与底部面板的一贯降级方向一致）。
+func TestTokenPanel_CollapsedNarrowDropsKeycap(t *testing.T) {
 	m := newTestModel()
 	m.totalInputTokens = 1000
 	m.outputTokens = 200
@@ -599,26 +643,117 @@ func TestTokenPanel_CollapsedOneLine(t *testing.T) {
 	}
 	m.setRun(AgentRunTokens{AgentName: "Director", TotalInputTokens: 1000, InputTokens: 1000, OutputTokens: 200, ContextTokens: 5000})
 
-	rows := buildTokenPanel(m.tokenSnapshot(), tokenPanelSpec{
-		innerWidth:  90,
-		collapsed:   true,
-		keycapKey:   "alt+t",
-		keycapLabel: "展开",
-	})
+	for _, inner := range []int{24, 26, 28} {
+		rows := buildTokenPanel(m.tokenSnapshot(), tokenPanelSpec{
+			innerWidth:  inner,
+			collapsed:   true,
+			keycapKey:   "alt+d",
+			keycapLabel: "展开",
+		})
+		if len(rows) != 1 {
+			t.Fatalf("inner=%d 折叠形态应恰好 1 行，实际 %d 行", inner, len(rows))
+		}
+		if w := lipgloss.Width(rows[0]); w > inner {
+			t.Errorf("inner=%d 折叠行宽度 %d 超界：%q", inner, w, stripANSI(rows[0]))
+		}
+		if out := stripANSI(rows[0]); strings.Contains(out, "alt+d") {
+			t.Errorf("inner=%d 窄宽下键帽应整段丢弃：%q", inner, out)
+		}
+	}
+}
+
+// TestTokenPanel_CollapsedNoCtxShowsOnlySigma：ctxTokens=0 时折叠行只留 Σ 段，
+// 不含 ⛁ 与段间分隔符。
+func TestTokenPanel_CollapsedNoCtxShowsOnlySigma(t *testing.T) {
+	m := newTestModel()
+	m.totalInputTokens = 1000
+	m.outputTokens = 200
+	m.contextWindow = 200000
+	m.tokenUsagePerAgent = map[string]*AgentTokenUsage{
+		"Director": {AgentName: "Director", TotalInputTokens: 1000, InputTokens: 1000, OutputTokens: 200},
+	}
+	m.setRun(AgentRunTokens{AgentName: "Director", TotalInputTokens: 1000, InputTokens: 1000, OutputTokens: 200})
+
+	rows := buildTokenPanel(m.tokenSnapshot(), tokenPanelSpec{innerWidth: 60, collapsed: true})
 	if len(rows) != 1 {
 		t.Fatalf("折叠形态应恰好 1 行，实际 %d 行", len(rows))
 	}
 	out := stripANSI(rows[0])
-	for _, want := range []string{"[Director]", "▸1.2k", "⛁", "5.0k"} {
+	if !strings.Contains(out, "Σ 1.2k") {
+		t.Errorf("ctxTokens=0 时应只显示 Σ 段：%q", out)
+	}
+	if strings.Contains(out, "⛁") {
+		t.Errorf("ctxTokens=0 时不该出现 ⛁ 段：%q", out)
+	}
+	if strings.Contains(out, "·") {
+		t.Errorf("无 ctx 段时不该有分隔符：%q", out)
+	}
+	if w := lipgloss.Width(rows[0]); w > 60 {
+		t.Errorf("折叠行宽度 %d 超过 inner 60", w)
+	}
+}
+
+// TestTokenPanel_CollapsedNoWindowOmitsBarAndPct：有 ctxTokens 但不知道窗口时，
+// 折叠行只给数字（⛁ 5.0k），不显示进度条与百分比（0% 会误导）。
+func TestTokenPanel_CollapsedNoWindowOmitsBarAndPct(t *testing.T) {
+	m := newTestModel()
+	m.totalInputTokens = 1000
+	m.outputTokens = 200
+	m.contextWindow = 0
+	m.tokenUsagePerAgent = map[string]*AgentTokenUsage{
+		"Director": {AgentName: "Director", TotalInputTokens: 1000, InputTokens: 1000, OutputTokens: 200},
+	}
+	m.setRun(AgentRunTokens{AgentName: "Director", TotalInputTokens: 1000, InputTokens: 1000, OutputTokens: 200, ContextTokens: 5000})
+
+	rows := buildTokenPanel(m.tokenSnapshot(), tokenPanelSpec{innerWidth: 60, collapsed: true})
+	if len(rows) != 1 {
+		t.Fatalf("折叠形态应恰好 1 行，实际 %d 行", len(rows))
+	}
+	out := stripANSI(rows[0])
+	for _, want := range []string{"⛁", "5.0k", "Σ 1.2k"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("折叠行缺少 %q：%q", want, out)
+			t.Errorf("ctxWindow=0 时折叠行缺少 %q：%q", want, out)
 		}
 	}
-	if strings.Contains(out, "Ctx:") {
-		t.Errorf("不应再出现旧样式 Ctx: 段：%q", out)
+	for _, banned := range []string{"▰", "▱", "%", "/"} {
+		if strings.Contains(out, banned) {
+			t.Errorf("ctxWindow=0 时不该出现 %q：%q", banned, out)
+		}
 	}
-	if w := lipgloss.Width(rows[0]); w > 90 {
-		t.Errorf("折叠行宽度 %d 超过 inner 90", w)
+	if w := lipgloss.Width(rows[0]); w > 60 {
+		t.Errorf("折叠行宽度 %d 超过 inner 60", w)
+	}
+}
+
+// TestTokenPanel_CollapsedWidthLadder 扫宽度：折叠行恒 1 行且不越界，
+// 宽档给全量（名字/分母/进度条/百分比），窄档按 C0→C4 退化到只剩 ⛁ 数字与 Σ。
+func TestTokenPanel_CollapsedWidthLadder(t *testing.T) {
+	snap := s1Model().tokenSnapshot() // director: 128.4k / 200.0k，Σ 2.41m
+	for _, inner := range []int{24, 28, 32, 36, 40, 46, 60, 80, 120} {
+		rows := buildTokenPanel(snap, tokenPanelSpec{innerWidth: inner, collapsed: true})
+		if len(rows) != 1 {
+			t.Fatalf("inner=%d 折叠形态应恰好 1 行，实际 %d 行", inner, len(rows))
+		}
+		if w := lipgloss.Width(rows[0]); w > inner {
+			t.Errorf("inner=%d 折叠行宽度 %d 超界：%q", inner, w, stripANSI(rows[0]))
+		}
+	}
+	wide := stripANSI(buildTokenPanel(snap, tokenPanelSpec{innerWidth: 120, collapsed: true})[0])
+	for _, want := range []string{"[director]", "⛁", "128.4k/200.0k", "▰", "%", "  ·  ", "Σ 2.41m"} {
+		if !strings.Contains(wide, want) {
+			t.Errorf("宽档折叠行缺少 %q：%q", want, wide)
+		}
+	}
+	narrow := stripANSI(buildTokenPanel(snap, tokenPanelSpec{innerWidth: 24, collapsed: true})[0])
+	for _, want := range []string{"⛁", "128.4k", "Σ 2.41m"} {
+		if !strings.Contains(narrow, want) {
+			t.Errorf("窄档折叠行缺少 %q：%q", want, narrow)
+		}
+	}
+	for _, banned := range []string{"[director]", "▰", "%", "/200.0k"} {
+		if strings.Contains(narrow, banned) {
+			t.Errorf("窄档折叠行不该有 %q：%q", banned, narrow)
+		}
 	}
 }
 

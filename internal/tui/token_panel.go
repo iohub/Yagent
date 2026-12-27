@@ -388,7 +388,8 @@ func meterLine(glyph string, ratio float64, detail string, inner, cells int, met
 	return padRight(left, inner-lipgloss.Width(detail)) + detail
 }
 
-// meterInline 是不拉伸的计量条片段，供折叠行这类"一行装三段"的场合复用。
+// meterInline 是不拉伸的计量条片段，供 meterLine 复用（折叠行已改为自己的
+// collapsedCtxCandidates 降级链，不再经这里）。
 func meterInline(glyph string, ratio float64, detail string, cells int, meterColor color.Color) string {
 	left := tokenAccentStyle.Render(glyph) + " "
 	if cells > 0 {
@@ -668,38 +669,85 @@ func tokenAgentsSummary(snap tokenSnapshot, count int) string {
 	return tokenMoreStyle.Render(line)
 }
 
-// collapsedTokenLine 是 alt+t 折叠后的单行摘要：活跃 agent → 全局 Σ → ⛁ 上下文。
+// collapsedTokenLine 是 dashboard 折叠后的单行摘要：只留当前运行 agent 的 ⛁ 上下文
+// 与所有 agent 的 Σ 累计，两段用 tokenSepStyle 的 "  ·  " 分隔。
+//
+// 口径全部来自 tokenSnapshot（数字只在 tokenSnapshot 里算一次，排版层不碰 model
+// 计数器）：ctx 段只在 ctxTokens>0 时出现（即 ctxMeterParts 的 ok）；ctxWindow>0
+// 才带分母、进度条与百分比 —— 没有窗口时宁可只给数字，也不拿 0% 误导。
+//
+// 宽度不够时按"由富到简"逐级降级，取第一条放进 avail 的候选（整行 = ctx 段 + sep + total 段）：
+//
+//	C0: [Name] ⛁ 12.3k/128k ▰▰▰▱▱▱▱▱▱▱ 15%  ·  Σ 45.6k
+//	C1: [Name] ⛁ 12.3k/128k 15%  ·  Σ 45.6k   （丢进度条）
+//	C2: [Name] ⛁ 12.3k/128k  ·  Σ 45.6k       （丢百分比）
+//	C3: [Name] ⛁ 12.3k  ·  Σ 45.6k            （丢分母，连带 bar/pct）
+//	C4: ⛁ 12.3k  ·  Σ 45.6k                   （丢 agent 名，兜底）
+//
+// 全都放不下则取最简一条，交给末尾的 truncateCells 兜底。键帽先预留宽度再选档，
+// 保证拼上键帽后整行仍 <= inner；ctx 不存在时正文只有 total 段（无分隔符）。
 func collapsedTokenLine(snap tokenSnapshot, spec tokenPanelSpec) string {
 	inner := spec.innerWidth
-	var parts []string
-	if snap.active.name != "" {
-		parts = append(parts, tokenLabelStyle.Render("["+snap.active.name+"] ")+
-			tokenRunStyle.Render("▸"+formatToken(snap.active.run()))+
-			tokenAccentStyle.Render(cacheSuffix(snap.active)))
-	}
-	global := tokenLabelStyle.Render("Σ ") + tokenSigmaStyle.Render(formatToken(snap.totalIn+snap.totalOut))
-	if ratio, ok := cacheHitRatio(snap.cacheRead, snap.cacheNew, snap.totalIn); ok {
-		global += tokenAccentStyle.Render(" ⊕" + ratioPct(ratio))
-	}
-	parts = append(parts, global)
-	if ratio, _, barColor, ok := ctxMeterParts(snap); ok {
-		// 折叠行只带当前用量，不带分母 —— 一行要塞三段，宽度优先给数字。
-		parts = append(parts, meterInline("⛁", ratio, tokenLabelStyle.Render(formatToken(snap.ctxTokens)), tokenMeterCells, barColor))
+	total := tokenLabelStyle.Render("Σ ") + tokenSigmaStyle.Render(formatToken(snap.totalIn+snap.totalOut))
+
+	keycap := spec.keycapText(false)
+	avail := inner
+	if keycap != "" && lipgloss.Width(keycap)+1 < inner {
+		avail = inner - lipgloss.Width(keycap) - 1
 	}
 
-	line := strings.Join(parts, tokenSepStyle.Render("   ·   "))
-	keycap := spec.keycapText(false)
+	line := total
+	if ratio, _, barColor, ok := ctxMeterParts(snap); ok {
+		sep := tokenSepStyle.Render("  ·  ")
+		cands := collapsedCtxCandidates(snap, ratio, barColor)
+		// 最简档先兜底，再逐档试富 —— 第一条放得进 avail 的就是答案。
+		line = cands[len(cands)-1] + sep + total
+		for _, c := range cands {
+			if row := c + sep + total; lipgloss.Width(row) <= avail {
+				line = row
+				break
+			}
+		}
+	}
+
 	if keycap != "" && lipgloss.Width(line)+1+lipgloss.Width(keycap) <= inner {
 		line = padRight(line, inner-lipgloss.Width(keycap)) + keycap
 	}
 	return truncateCells(line, inner)
 }
 
-func cacheSuffix(a agentTokens) string {
-	if ratio, ok := cacheHitRatio(a.cacheRead, a.cacheNew, a.totalIn); ok {
-		return " ⊕" + ratioPct(ratio)
+// collapsedCtxCandidates 按"由富到简"列出折叠行 ctx 段的候选：
+// 先丢进度条、再丢百分比、再丢分母、最后丢 agent 名（C0→C4）。
+// 只读 tokenSnapshot 字段，ctxWindow<=0 时天然只有无 bar/pct 的短档。
+func collapsedCtxCandidates(snap tokenSnapshot, ratio float64, barColor color.Color) []string {
+	name := ""
+	if snap.active.name != "" {
+		name = tokenLabelStyle.Render("[") +
+			dashNameStyle(snap.active.name).Render(snap.active.name) +
+			tokenLabelStyle.Render("]") + " "
 	}
-	return ""
+	glyph := tokenAccentStyle.Render("⛁") + " "
+	short := glyph + tokenLabelStyle.Render(formatToken(snap.ctxTokens))
+	core := short
+	if snap.ctxWindow > 0 {
+		core += tokenLabelStyle.Render("/") + tokenLabelStyle.Render(formatToken(int64(snap.ctxWindow)))
+	}
+
+	var cands []string
+	if snap.ctxWindow > 0 {
+		bar := meterColorStyle(barColor).Render(fillBar(ratio, tokenMeterCells))
+		pct := meterColorStyle(barColor).Render(ratioPct(ratio))
+		cands = append(cands,
+			name+core+" "+bar+" "+pct, // C0：完整
+			name+core+" "+pct,         // C1：丢进度条
+			name+core,                 // C2：丢百分比
+		)
+	}
+	cands = append(cands, name+short) // C3：丢分母（连带 bar/pct）
+	if name != "" {
+		cands = append(cands, short) // C4：丢 agent 名，兜底
+	}
+	return cands
 }
 
 // footerInnerWidth 是底部面板的内容宽度：Width(termWidth-2) 再去掉边框 2 与 padding 2。
@@ -714,14 +762,14 @@ func (m *model) renderFooterTokenPanel() string {
 		return ""
 	}
 	label := langManager.GetText("DashboardCollapseHint")
-	if m.tokenDashboardCollapsed {
+	if m.dashboardCollapsed {
 		label = langManager.GetText("DashboardExpandHint")
 	}
 	rows := buildTokenPanel(snap, tokenPanelSpec{
 		innerWidth:  inner,
-		keycapKey:   "alt+t",
+		keycapKey:   "alt+d",
 		keycapLabel: label,
-		collapsed:   m.tokenDashboardCollapsed,
+		collapsed:   m.dashboardCollapsed,
 	})
 	if len(rows) == 0 {
 		return ""
@@ -729,7 +777,7 @@ func (m *model) renderFooterTokenPanel() string {
 	// ⧉ 压缩摘要只给 1 行，且属于同一个面板（不另起边框、不前置空行）：
 	// 这样 lipgloss.Height 会自己跟着长，computeFooterHeight 不必新增分支。
 	// 折叠态一行都塞不下，直接不给。
-	if !m.tokenDashboardCollapsed {
+	if !m.dashboardCollapsed {
 		if summary := compressSummaryRow(m.compressSnapshot(), inner); summary != "" {
 			rows = append(rows, summary)
 		}
