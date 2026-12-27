@@ -1,6 +1,7 @@
 // session.go — ACP 会话状态与"总线事件 → session/update"的映射。
 //
-// 映射逻辑全是纯函数（eventToUpdate / toolKind / blocksToText / permissionOptions …）：
+// 映射逻辑除了 ai_chunk（有状态：要缓冲跨 chunk 的 <thought> 块，见 thought_markdown.go）
+// 全是纯函数（eventToUpdate / toolKind / blocksToText / permissionOptions …）：
 // 它们是"一条 yagent 事件在 IDE 里长什么样"的唯一判据，抽出来才能表驱动钉住
 // （session_test.go / permission_test.go），而不是靠跑一整轮 agent 才验得到。
 package acp
@@ -33,7 +34,11 @@ const maxToolResultBytes = 4096
 
 // Session 是一个 ACP 会话。id / cwd / mem 在 NewSession 时定下，其余字段都是"这一轮"的：
 // cancel 是正在跑的那一轮的 task ctx cancel（Agent.Cancel 会调它），streamed 记本轮是否
-// 已经流式发过 agent_message_chunk（收尾决定要不要补发 ai_response 的全文）。
+// 已经流式发过 agent_message_chunk（收尾决定要不要补发 ai_response 的全文），filter 是把
+// 流式 <thought> 块渲染成 markdown 的状态机（标签会跨 chunk 边界，状态必须跨事件保留）。
+//
+// filter 与 streamed 一样被两个 goroutine 碰（HandleEvent 在 dispatcher 消费 goroutine 上，
+// FlushThoughts 在 Prompt 主 goroutine 上），所以一律在 mu 里动。
 type Session struct {
 	id    acpsdk.SessionId
 	cwd   string
@@ -43,6 +48,7 @@ type Session struct {
 	mu       sync.Mutex
 	cancel   context.CancelFunc
 	streamed bool
+	filter   thoughtStreamFilter
 }
 
 func newSession(id acpsdk.SessionId, cwd string, a *Agent) *Session {
@@ -77,6 +83,7 @@ func (s *Session) cancelTurn() {
 func (s *Session) resetTurn() {
 	s.mu.Lock()
 	s.streamed = false
+	s.filter.Reset() // 上一轮的半截标签/块内缓冲不能污染新一轮
 	s.mu.Unlock()
 }
 
@@ -98,9 +105,16 @@ func (s *Session) Consume(evt *messaging.MessageEvent) error {
 	return nil
 }
 
-// HandleEvent 把一条总线事件映射成 0..1 条 ACP session 更新并发出去。
+// HandleEvent 把一条总线事件映射成 0..N 条 ACP session 更新并发出去。
 // 它跑在 dispatcher 的消费 goroutine 上：不阻塞、不重入 dispatcher（Publish 会死锁）。
+//
+// ai_chunk 不走 eventToUpdate：它是有状态流（<thought> 块会跨 chunk 边界），必须先喂
+// thoughtStreamFilter 再决定发什么（见 thought_markdown.go），所以单独分流。
 func (s *Session) HandleEvent(evt *messaging.MessageEvent) {
+	if evt != nil && string(evt.Type) == "ai_chunk" {
+		s.handleChunk(evt)
+		return
+	}
 	update, ok, marksStreamed := eventToUpdate(evt, s.streamedThisTurn())
 	if !ok {
 		return
@@ -113,10 +127,57 @@ func (s *Session) HandleEvent(evt *messaging.MessageEvent) {
 	}
 }
 
+// handleChunk 是 director 流式正文的入口。子 Agent 的 chunk 一律丢弃（ACP 没有它们的
+// 展示位 —— 丢错方向就是 IDE 里出现别人说的话），空 chunk 也丢（发了空 chunk 会置
+// streamed，非流式引擎那一轮唯一的正文就再也补不出来）：判据与 eventToUpdate 原样保留。
+//
+// 正文喂给 filter 后逐段发出：块外正文立即流出去，<thought> 块在闭合时整段渲染成 markdown。
+func (s *Session) handleChunk(evt *messaging.MessageEvent) {
+	content, agent, _ := contentAndAgent(evt.Content)
+	if agent != directorAgentName || content == "" {
+		return
+	}
+	s.mu.Lock()
+	segs := s.filter.Feed(content)
+	s.mu.Unlock()
+	s.sendMessageSegments(segs)
+}
+
+// FlushThoughts 冲刷流式过滤器的残留：模型漏写 </thought> 时块内正文全在缓冲里，
+// 不冲出来这一轮思考就整段丢了。收尾在 Prompt 里调（runner.Run 返回之后）。
+func (s *Session) FlushThoughts() {
+	s.mu.Lock()
+	segs := s.filter.Flush()
+	s.mu.Unlock()
+	s.sendMessageSegments(segs)
+}
+
+// sendMessageSegments 逐段发 agent_message_chunk（锁内不碰 IO：Feed/Flush 拿到段就放锁）。
+// 至少有一段真发出去才置流式标记 —— 全被缓冲（块还没闭合）时置了会吞掉收尾补发。
+func (s *Session) sendMessageSegments(segs []string) {
+	sent := false
+	for _, seg := range segs {
+		if seg == "" {
+			continue
+		}
+		if err := s.agent.sessionUpdate(s, acpsdk.UpdateAgentMessageText(seg)); err != nil {
+			slog.Warn("acp: session/update 发送失败", "session", string(s.id), "error", err)
+			continue
+		}
+		sent = true
+	}
+	if sent {
+		s.markStreamed()
+	}
+}
+
 // eventToUpdate 是纯函数：一条总线事件 → 一条 ACP session 更新。
 //
 //   - ok=false：这条事件不该转发（子 Agent 的流、无关类型、缺关键字段、空正文）。
 //   - marksStreamed=true：这条更新是一条 agent 正文（本轮已经流式发过，收尾不再补发全文）。
+//
+// ai_chunk 不在这里：它要跨 chunk 缓冲 <thought> 块，是有状态处理，入口在 HandleEvent 的
+// handleChunk + thoughtStreamFilter。这个函数保持纯，才好在 session_test.go 里表驱动钉住映射。
 //
 // 空正文刻意丢弃而不是发一条空 chunk：发空 chunk 会把 streamed 置真，于是非流式引擎
 // 那一轮的唯一一条正文再也补不出来。
@@ -125,13 +186,6 @@ func eventToUpdate(evt *messaging.MessageEvent, streamed bool) (update acpsdk.Se
 		return acpsdk.SessionUpdate{}, false, false
 	}
 	switch string(evt.Type) {
-	case "ai_chunk":
-		content, agent, _ := contentAndAgent(evt.Content)
-		if agent != directorAgentName || content == "" {
-			return acpsdk.SessionUpdate{}, false, false
-		}
-		return acpsdk.UpdateAgentMessageText(content), true, true
-
 	case "thinking":
 		content, agent, _ := contentAndAgent(evt.Content)
 		if agent != directorAgentName || content == "" {
@@ -186,7 +240,13 @@ func eventToUpdate(evt *messaging.MessageEvent, streamed bool) (update acpsdk.Se
 		if text == "" {
 			return acpsdk.SessionUpdate{}, false, false
 		}
-		return acpsdk.UpdateAgentMessageText(text), true, true
+		// 非流式全文里同样可能带 <thought> 块：先渲染成 markdown 再发，否则 IDE 里
+		// 就是一堆裸标签。只含空块时 formatted 为空，同样按空正文丢弃（理由同上）。
+		formatted := FormatThoughtsInText(text)
+		if formatted == "" {
+			return acpsdk.SessionUpdate{}, false, false
+		}
+		return acpsdk.UpdateAgentMessageText(formatted), true, true
 	}
 	return acpsdk.SessionUpdate{}, false, false
 }

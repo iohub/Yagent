@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -101,6 +102,18 @@ func (c *testClient) permissionRequests() []acpsdk.RequestPermissionRequest {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]acpsdk.RequestPermissionRequest(nil), c.permissions...)
+}
+
+// joinMessageTexts 把一串更新里 agent_message_chunk 的正文按到达顺序拼起来 ——
+// 流式正文是一段段发的，整轮长什么样只有拼起来才看得出来。
+func joinMessageTexts(updates []acpsdk.SessionUpdate) string {
+	var b strings.Builder
+	for _, u := range updates {
+		if u.AgentMessageChunk != nil && u.AgentMessageChunk.Content.Text != nil {
+			b.WriteString(u.AgentMessageChunk.Content.Text.Text)
+		}
+	}
+	return b.String()
 }
 
 // fakeRunner 是 Runner 的替身：只做测试编排，不碰 LLM。
@@ -393,6 +406,77 @@ func TestPromptCancelStopsTurn(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("取消后 Prompt 没有返回")
+	}
+}
+
+// TestPromptRendersThoughtBlocksAsMarkdown 钉住"IDE 里不出现裸 <thought> 标签"：
+// 流式（标签跨 chunk 边界 + 模型漏写闭合标签）与非流式全文都渲染成 markdown 引用块。
+func TestPromptRendersThoughtBlocksAsMarkdown(t *testing.T) {
+	runner := fakeRunner{fn: func(_ context.Context, s *Session, text string) (string, error) {
+		switch text {
+		case "stream":
+			// 开标签被切成两半，块内文同理：半截标签绝不能漏给客户端
+			s.HandleEvent(chunkEvent("ai_chunk", directorAgentName, "<tho"))
+			s.HandleEvent(chunkEvent("ai_chunk", directorAgentName, "ught>goal: 流式目标\nreason: 流式理由\n</thought>"))
+			s.HandleEvent(chunkEvent("ai_chunk", directorAgentName, "正文回答"))
+			return "", nil
+		case "unclosed":
+			// 模型忘了写 </thought>：收尾 flush 必须把缓冲渲染出来，不能整段丢
+			s.HandleEvent(chunkEvent("ai_chunk", directorAgentName, "<thought>goal: 漏了闭合"))
+			return "", nil
+		case "plain":
+			// 非流式引擎：整段全文从 Prompt 的收尾补发路径出去
+			return "前言\n<thought>goal: 非流式目标\nreason: 非流式理由</thought>\n后记", nil
+		}
+		return "", nil
+	}}
+	h := newTestHarness(t, runner)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sid := h.newSessionOverProtocol(t, ctx)
+
+	prompt := func(text string) []acpsdk.SessionUpdate {
+		t.Helper()
+		before := len(h.client.lastUpdates())
+		resp, err := h.conn.Prompt(ctx, acpsdk.PromptRequest{
+			SessionId: sid,
+			Prompt:    []acpsdk.ContentBlock{acpsdk.TextBlock(text)},
+		})
+		if err != nil {
+			t.Fatalf("Prompt(%q) 失败: %v", text, err)
+		}
+		if resp.StopReason != acpsdk.StopReasonEndTurn {
+			t.Errorf("Prompt(%q) stopReason = %q，期望 end_turn", text, resp.StopReason)
+		}
+		return h.client.lastUpdates()[before:]
+	}
+
+	// 流式：拼起来看整轮正文，原始标签一个不许剩
+	streamUpdates := prompt("stream")
+	got := joinMessageTexts(streamUpdates)
+	want := "> **🧠 思考**\n>\n> **Goal:** 流式目标\n> **Reason:** 流式理由\n\n正文回答"
+	if got != want {
+		t.Errorf("流式正文 = %q，期望 %q", got, want)
+	}
+	if len(streamUpdates) != 2 {
+		t.Errorf("流式应当发出两段（渲染块 + 正文），实际 %d 段", len(streamUpdates))
+	}
+	if strings.Contains(got, "<thought") || strings.Contains(got, "</thought") {
+		t.Errorf("流式正文泄漏了原始 thought 标签：%q", got)
+	}
+
+	// 漏写闭合标签：收尾 flush 渲染残留块
+	got = joinMessageTexts(prompt("unclosed"))
+	wantUnclosed := "> **🧠 思考**\n>\n> **Goal:** 漏了闭合"
+	if got != wantUnclosed {
+		t.Errorf("未闭合块的冲刷结果 = %q，期望 %q", got, wantUnclosed)
+	}
+
+	// 非流式：收尾补发的全文里同样不能有裸标签
+	got = joinMessageTexts(prompt("plain"))
+	wantPlain := "前言\n\n> **🧠 思考**\n>\n> **Goal:** 非流式目标\n> **Reason:** 非流式理由\n\n后记"
+	if got != wantPlain {
+		t.Errorf("非流式正文 = %q，期望 %q", got, wantPlain)
 	}
 }
 

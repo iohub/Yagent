@@ -56,21 +56,9 @@ func TestEventToUpdateMapping(t *testing.T) {
 		wantText     string
 		wantStreamed bool
 	}{
-		{
-			name:   "director 的 ai_chunk 转成 agent_message_chunk 并置流式标记",
-			evt:    chunkEvent("ai_chunk", "director", "hello"),
-			wantOK: true, wantKind: "agent_message_chunk", wantText: "hello", wantStreamed: true,
-		},
-		{
-			name:   "子 Agent 的 ai_chunk 丢弃",
-			evt:    chunkEvent("ai_chunk", "Coding", "子 Agent 的正文"),
-			wantOK: false,
-		},
-		{
-			name:   "空 ai_chunk 丢弃（置了流式标记就会吞掉收尾那条正文）",
-			evt:    chunkEvent("ai_chunk", "director", ""),
-			wantOK: false,
-		},
+		// ai_chunk 不再走 eventToUpdate：它要跨 chunk 缓冲 <thought> 块，是有状态处理，
+		// 入口在 HandleEvent 的 handleChunk + thoughtStreamFilter；"子 Agent 的 chunk 丢弃"、
+		// "空 chunk 丢弃"这两条判据原样搬到了那里，由 TestHandleEventChunkFilter 钉住。
 		{
 			name:   "director 的 thinking 转成 agent_thought_chunk 且不置流式标记",
 			evt:    chunkEvent("thinking", "director", "想一下"),
@@ -85,6 +73,17 @@ func TestEventToUpdateMapping(t *testing.T) {
 			name:   "ai_response 在未流式时补发正文",
 			evt:    messaging.NewMessageEvent("ai_response", "最终回答", directorAgentName),
 			wantOK: true, wantKind: "agent_message_chunk", wantText: "最终回答", wantStreamed: true,
+		},
+		{
+			name:   "ai_response 里的 <thought> 块先渲染成 markdown 再发",
+			evt:    messaging.NewMessageEvent("ai_response", "前言<thought>goal: g</thought>后记", directorAgentName),
+			wantOK: true, wantKind: "agent_message_chunk", wantStreamed: true,
+			wantText: "前言\n\n" + RenderThoughtMarkdown("goal: g") + "\n\n后记",
+		},
+		{
+			name:   "ai_response 只有空思考块时按空正文丢弃",
+			evt:    messaging.NewMessageEvent("ai_response", "<thought>   </thought>", directorAgentName),
+			wantOK: false,
 		},
 		{
 			name:     "ai_response 在已流式时不重复发",
@@ -331,6 +330,80 @@ func TestBlocksToText(t *testing.T) {
 				t.Errorf("blocksToText = %q，期望 %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// syncUpdates 用一次 Initialize 往返当屏障：客户端收到响应之前会先处理完此前已入队的
+// session/update 通知（SDK 的 notificationWatermark），这样紧跟其后断言 updates 才稳定 ——
+// 通知是异步入队分发的，agent 侧写完返回时客户端回调可能还没跑。
+func syncUpdates(t *testing.T, h *testHarness) {
+	t.Helper()
+	if _, err := h.conn.Initialize(t.Context(), acpsdk.InitializeRequest{ProtocolVersion: 1}); err != nil {
+		t.Fatalf("用 Initialize 当屏障失败: %v", err)
+	}
+}
+
+// TestHandleEventChunkFilter 钉住 ai_chunk 在 HandleEvent 里的分流与流式出口：
+// 只认 director 的 chunk、空 chunk 丢弃、<thought> 块跨 chunk 缓冲到闭合才渲染成
+// markdown（原始标签一个字节都不许漏给客户端）。
+func TestHandleEventChunkFilter(t *testing.T) {
+	h := newTestHarness(t, fakeRunner{}) // 本用例只喂事件、不跑 Prompt，Runner 不会被动用
+	s := newSession("sess_chunk", t.TempDir(), h.agent)
+	s.resetTurn()
+
+	// 子 Agent 的 chunk 丢弃：不进过滤器、不发更新、不置流式标记
+	s.HandleEvent(chunkEvent("ai_chunk", "Coding", "<thought>goal: 子 Agent 的块"))
+	if s.streamedThisTurn() {
+		t.Errorf("子 Agent 的 chunk 不该置流式标记")
+	}
+	syncUpdates(t, h)
+	if n := len(h.client.lastUpdates()); n != 0 {
+		t.Fatalf("子 Agent 的 chunk 不该发出更新，实际 %d 条", n)
+	}
+
+	// director 的 <thought> 块跨 chunk：闭合前全在缓冲里，一个字节都不发
+	s.HandleEvent(chunkEvent("ai_chunk", directorAgentName, "<thought>goal: 目标"))
+	if s.streamedThisTurn() {
+		t.Errorf("全被缓冲时不该置流式标记（置了会吞掉收尾补发）")
+	}
+	syncUpdates(t, h)
+	if n := len(h.client.lastUpdates()); n != 0 {
+		t.Fatalf("未闭合的 <thought> 块不该发更新（否则半截标签就泄漏了），实际 %d 条", n)
+	}
+
+	// 闭合标签 + 正文：块渲染成引用块，正文原样跟上（块后补空行）
+	s.HandleEvent(chunkEvent("ai_chunk", directorAgentName, "</thought>正文"))
+	syncUpdates(t, h)
+	updates := h.client.lastUpdates()
+	if len(updates) != 2 {
+		t.Fatalf("闭合后应当发出两段（渲染块 + 正文），实际 %d 条", len(updates))
+	}
+	wantBlock := RenderThoughtMarkdown("goal: 目标")
+	if got := updateText(updates[0]); got != wantBlock {
+		t.Errorf("渲染块 = %q，期望 %q", got, wantBlock)
+	}
+	if got := updateText(updates[1]); got != "\n\n正文" {
+		t.Errorf("块后正文 = %q，期望以空行开头", got)
+	}
+	for _, u := range updates {
+		if txt := updateText(u); strings.Contains(txt, "<thought>") || strings.Contains(txt, "</thought>") {
+			t.Errorf("原始标签泄漏到客户端：%q", txt)
+		}
+	}
+	if !s.streamedThisTurn() {
+		t.Errorf("发出过正文后应当置流式标记")
+	}
+
+	// 新一轮：空 chunk 与空思考块都丢弃（发了空 chunk 会置流式标记，收尾那条唯一正文就补不出来）
+	s.resetTurn()
+	s.HandleEvent(chunkEvent("ai_chunk", directorAgentName, ""))
+	s.HandleEvent(chunkEvent("ai_chunk", directorAgentName, "<thought>   </thought>"))
+	if s.streamedThisTurn() {
+		t.Errorf("空 chunk / 空思考块不该置流式标记")
+	}
+	syncUpdates(t, h)
+	if got := len(h.client.lastUpdates()); got != len(updates) {
+		t.Errorf("空 chunk / 空思考块不该发出更新，多出 %d 条", got-len(updates))
 	}
 }
 

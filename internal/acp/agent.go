@@ -210,18 +210,26 @@ func (a *Agent) Prompt(ctx context.Context, params acpsdk.PromptRequest) (acpsdk
 	result, err := a.runner.Run(taskCtx, s, text)
 
 	// 7. 取消不是错误：协议里它是 stopReason=cancelled 的正常响应。
+	//    取消路径刻意不 flush：残留属于被打断的轮次，不该再往 IDE 里补。
 	if taskCtx.Err() != nil || ctx.Err() != nil {
 		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonCancelled}, nil
 	}
 	if err != nil {
 		return acpsdk.PromptResponse{}, err
 	}
-	// 9. 非流式引擎（没有 ai_chunk 的那种）也要把正文交出去。
+	// 8. 冲刷流式过滤器：模型漏写 </thought> 时块内正文全在 filter 缓冲里，不冲出来
+	//    就整段丢了；发出去的残留段同样算"本轮流过正文"（决定第 9 步补不补全文）。
+	s.FlushThoughts()
+
+	// 9. 非流式引擎（没有 ai_chunk 的那种）也要把正文交出去。正文同样要过
+	//    FormatThoughtsInText：全文里的 <thought> 块不能以裸标签进 IDE。
 	if result != "" && !s.streamedThisTurn() {
-		if sendErr := a.sessionUpdate(s, acpsdk.UpdateAgentMessageText(result)); sendErr != nil {
-			slog.Warn("acp: 收尾 session/update 失败", "session", string(s.id), "error", sendErr)
-		} else {
-			s.markStreamed()
+		if formatted := FormatThoughtsInText(result); formatted != "" {
+			if sendErr := a.sessionUpdate(s, acpsdk.UpdateAgentMessageText(formatted)); sendErr != nil {
+				slog.Warn("acp: 收尾 session/update 失败", "session", string(s.id), "error", sendErr)
+			} else {
+				s.markStreamed()
+			}
 		}
 	}
 	return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonEndTurn}, nil
