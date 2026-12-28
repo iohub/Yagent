@@ -93,6 +93,10 @@ type AgentConfig struct {
 
 	DelegateIdleTimeout time.Duration `toml:"delegate_idle_timeout" json:"delegate_idle_timeout" yaml:"delegate_idle_timeout"`
 
+	// DelegateTotalTimeout 是一次委派的总时长上限（不可被 activity 心跳续期）。
+	// 三态：0/未配 = 取 DefaultDelegateTotalTimeout(20m)；负值 = 显式禁用（无限等待，validate 告警）；
+	// 正数 = 用配置值。执行期有 30s 心跳，idle 看门狗会被一直续期，所以总上限是唯一能收口
+	// "永不收尾的子 Agent" 的闸门。
 	DelegateTotalTimeout time.Duration `toml:"delegate_total_timeout" json:"delegate_total_timeout" yaml:"delegate_total_timeout"`
 
 	// DelegateQueueTimeout 是一次 delegate_* 调用在并发槽上的排队上限（默认 10m，折叠在
@@ -681,8 +685,19 @@ func (c *Config) validate() error {
 	if c.Agent.DelegateIdleTimeout < 0 {
 		c.Agent.DelegateIdleTimeout = 0
 	}
-	if c.Agent.DelegateTotalTimeout < 0 {
-		c.Agent.DelegateTotalTimeout = 0
+	// delegate_total_timeout 三态：0/未配 → 回填 DefaultDelegateTotalTimeout(20m)；
+	// 负值 → **显式禁用总上限**（原样保留，运行侧 agents.NewDirectorAgent 折成 0 = 不限）；
+	// 正数 → 用配置值。
+	//
+	// 负值不许再钳成 0（P1-B 之前是钳 0 的）：0 现在有"取默认 20m"的语义，钳成 0 既会
+	// 静默给"我要无限等"的人加上一个 20m 上限，也让"没配"与"显式禁用"再也分不开。
+	switch {
+	case c.Agent.DelegateTotalTimeout < 0:
+		slog.Warn("delegate_total_timeout 为负：显式禁用委派总上限（委派将无限等待，只剩空闲看门狗兜底）",
+			"delegate_total_timeout", c.Agent.DelegateTotalTimeout,
+			"hint", "删掉该键取默认 20m，或写一个正数（如 \"30m\"）")
+	case c.Agent.DelegateTotalTimeout == 0:
+		c.Agent.DelegateTotalTimeout = DefaultDelegateTotalTimeout
 	}
 	// delegate_queue_timeout 的 0 有语义（取默认 10m，见 agents.NormalizeDelegateQueueTimeout），
 	// 负数没有：按"没配"处理并留一条 warn，别让它变成一个当场到期的排队上限。
@@ -714,6 +729,10 @@ func (c *Config) validate() error {
 			"llm_timeout", c.LLM.Timeout,
 		)
 	}
+	// 总上限小于派生 idle 时告警（只告警不改值：把用户写的数悄悄改掉，事后没人说得清
+	// 生效的到底是哪一个）。注意上面刚回填的默认 20m 也走这条判据：默认 llm timeout 10m
+	// → 派生 idle 15m < 20m 不告警；一旦 [llm] timeout > 15m（派生 idle > 20m）就会告警，
+	// 那时确实该由用户显式把 delegate_total_timeout 调大 —— 提示里已经带了两个数。
 	if c.Agent.DelegateTotalTimeout > 0 {
 		idleThreshold := c.Agent.DelegateIdleTimeout
 		if idleThreshold == 0 {

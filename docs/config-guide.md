@@ -459,7 +459,7 @@ Details in [Anthropic API configuration](./anthropic-config.md).
 | `browser_max_steps` | int | `200` | Step cap for the Browser Agent |
 | `meta_retry_count` | int | `5` | Retries when Meta emits invalid JSON |
 | `delegate_idle_timeout` | duration | derived | See below |
-| `delegate_total_timeout` | duration | `0` (= off) | Hard cap per delegation |
+| `delegate_total_timeout` | duration | `20m` | Hard cap per delegation (not renewable by heartbeats). `0`/omitted → `20m`, **negative = explicitly no cap** (warns at startup) |
 | `max_parallel_readonly_tools` | int | `4` | Parallelism of a read-only tool run: `≤0` → 4, `>8` clamps to 8, **`1` = strictly serial (kill switch)** |
 | `max_exit_payload_bytes` | int | `32768` | Hard byte cap on the raw `agent_exit` arguments: `0`/omitted → 32768, negative clamps to `0` (= default). The deliverable belongs in the final assistant message body; an oversized `agent_exit` is rejected with a retry hint and never executed. `YAGENT_MAX_EXIT_PAYLOAD_BYTES` (positive integer) overrides the limit |
 | `lang` | string | `""` | Conversation language. Empty injects no instruction; e.g. `"Chinese"`, `"English"` |
@@ -472,8 +472,11 @@ Delegation watchdogs (`activity.WithIdleTimeout`): when `delegate_idle_timeout` 
 threshold is **derived** as `max(10m, [llm] timeout + 5m)`; it must stay well above the longest
 heartbeat-free step (one LLM call) or healthy long reasoning gets killed. Writing a value `≤ [llm]
 timeout` warns at startup; negative values normalise to 0, i.e. back to the derived value.
-`delegate_total_timeout` measures from delegation start; `0` disables it. If it is smaller than the
-idle threshold, startup warns because the total cap fires first.
+`delegate_total_timeout` measures from delegation start and is **not** renewable by heartbeats —
+that is why it defaults to `20m` instead of "off": the 30s in-flight heartbeat keeps the idle
+watchdog alive, so an agent that never finishes could otherwise hold a concurrency slot forever.
+`0`/omitted → `20m`; a **negative** value means "explicitly no cap" (unlimited wait) and warns at
+startup. If it is smaller than the idle threshold, startup warns because the total cap fires first.
 
 > **YOLO warning**: `yolo_mode = true` skips every confirmation inside the workspace, and
 > `full_yolo_mode = true` additionally opens the filesystem outside it and removes the agent's last

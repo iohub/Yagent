@@ -80,6 +80,19 @@ func DefaultGitCheckpointConfig() GitCheckpointConfig {
 // DefaultDelegateIdleTimeoutFloor delegate 空闲超时派生值的下限。
 const DefaultDelegateIdleTimeoutFloor = 10 * time.Minute
 
+// DefaultDelegateTotalTimeout 是一次委派（delegate_* 调用）的总时长上限默认值。
+//
+// 为什么必须有总上限：执行期有 activity 心跳（agents 的 30s tool/委派心跳），空闲看门狗
+// 会被一直续期，于是 delegate_idle_timeout 对"每轮都能推进但永不收尾"的子 Agent 永不触发
+// —— 只有不可续期的总预算能收口。也正因为如此，它必须**大于** idle 的派生默认值
+// （max(10m, llm_timeout + 5m) = 15m @ 默认 10m llm timeout），否则先响的是总上限、
+// 空闲阈值形同虚设。20m 是"略大于 15m"的最小整齐值。
+//
+// 语义（与 [agent] delegate_total_timeout 一致）：**0/未配 = 取本默认值**（validate 侧回填），
+// **负值 = 显式禁用总上限**（无限等待，validate 会告警）。负值这个哨兵不能省 —— 把"没配"
+// 与"显式禁用"都压成 0 的话，"我要无限等"就变成一个说不出口的选择。
+const DefaultDelegateTotalTimeout = 20 * time.Minute
+
 // DefaultDelegateIdleTimeoutLLMBuffer 在单步 LLM 推理最长无心跳时间之上额外预留的缓冲。
 const DefaultDelegateIdleTimeoutLLMBuffer = 5 * time.Minute
 

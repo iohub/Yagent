@@ -181,6 +181,15 @@ func (e EventMsg) MarshalJSON() ([]byte, error) {
 			Info interface{} `json:"info,omitempty"`
 		}
 		return json.Marshal(ccfgAlias{Type: e.Type, Info: e.Info})
+	case "delegate_started", "delegate_finished":
+		// 委派生命周期事件（P1-B）：与 token_count / compression_config 同构 —— 只有
+		// type + info。不写这一格就会落到 default 分支，把 text/message/summary/...
+		// 十几个空字段一起吐进 rollout，一条事件占十行。
+		type dlAlias struct {
+			Type string      `json:"type"`
+			Info interface{} `json:"info,omitempty"`
+		}
+		return json.Marshal(dlAlias{Type: e.Type, Info: e.Info})
 	case "agent_reasoning":
 		type arAlias struct {
 			Type string `json:"type"`

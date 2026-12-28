@@ -257,7 +257,9 @@ func NewDirectorAgent(p DirectorAgentParams) *DirectorAgent {
 			}
 			return config.DeriveDelegateIdleTimeout(p.Config.LLM.Timeout)
 		}(),
-		delegateTotalTimeout: p.Config.Agent.DelegateTotalTimeout,
+		// 总上限三态（>0 用配置值 / <0 显式禁用折成 0 / ==0 回填默认 20m）解析在
+		// resolveDelegateTotalTimeout 一处，判据不散在构造期。
+		delegateTotalTimeout: resolveDelegateTotalTimeout(p.Config.Agent.DelegateTotalTimeout),
 
 		maxParallelReadOnlyTools: NormalizeMaxParallelReadOnlyTools(p.Config.Agent.MaxParallelReadOnlyTools),
 
@@ -810,6 +812,12 @@ type directorToolRunner struct {
 	state *director.RunState
 
 	delegateSem chan struct{}
+
+	// rollout 是 Director 这一轮的 rollout writer（nil = 落盘关闭或测试）。
+	// 只用它来把委派生命周期事件也写一条 event_msg：事件流是"当下看得见"，rollout 是
+	// "事后查得到"，而这次现场失败的正是后者（等待期 725 秒零新行）。字段而不是参数：
+	// 十来个测试直接调 newDirectorToolRunner(a, state)，多一个必填参数会把它们全改一遍。
+	rollout *memory.RolloutWriter
 }
 
 func newDirectorToolRunner(a *DirectorAgent, state *director.RunState) *directorToolRunner {
@@ -881,7 +889,58 @@ func (r *directorToolRunner) Call(ctx context.Context, name string, argsJSON str
 	default:
 		toolCtx, toolCancel = context.WithTimeout(cancelCtx, toolTimeout)
 	}
+
+	// 委派生命周期（P1-B）：拿到槽位之后到子 Agent 自己发出第一条 model_info 之前是
+	// 完全静默的（现场那次 725 秒 rollout 空档就是这么来的）。这里补上三件事：
+	// delegate_started（真的开始跑了）、每 30s 一条 status_update(phase=delegate_running)、
+	// 以及无论成功/报错/取消/panic 都有的 delegate_finished。
+	//
+	// 位置就是"拿到槽位之后、ad.Call 之前"：排队失败（qErr 已 return）不该有 started，
+	// 排队期仍由 delegate_queue 心跳负责 —— 两段首尾相接，界面在等槽 → 在跑之间不断档。
+	var (
+		delegateStart  time.Time
+		delegateTarget string
+		delegateResult string
+		delegateErr    error
+	)
+	if isDelegate {
+		delegateTarget = strings.TrimPrefix(ad.Name(), "delegate_")
+		delegateStart = time.Now()
+		r.emitDelegateStarted(delegateTarget, ad.Name(), callID, len(argsJSON))
+		// stop 阻塞到心跳 goroutine 真正退出且幂等：defer 它，panic 展开路径也会走到。
+		stopDelegateHeartbeat := startDelegateRunningHeartbeat(ctx, a.Publisher, delegateTarget, ad.Name(), delegateRunningHeartbeatInterval)
+		defer stopDelegateHeartbeat()
+		// 收尾事件走 defer：正常返回、错误返回、panic 展开三条路径都要有且只有一条
+		// delegate_finished，否则时间线上那一行永远是"在跑"。
+		// LIFO 顺序 = 发 finished → 停心跳 → 还槽位（release 最先注册）：排队者不会在
+		// 我们发完 finished 之前看到格子空出来。
+		defer func() {
+			rec := recover()
+			kind := llm.DelegateOutcomeSuccess
+			// stop_kind 只认 outcome 里真实带回来的值；拿不到就如实写 unknown，
+			// 绝不猜（升 StopKind 是内置子 Agent 的收尾词表，见 memory.StopKind*）。
+			stopKind := llm.DelegateStopKindUnknown
+			if outcome != nil && outcome.has && outcome.result.StopKind != "" {
+				stopKind = outcome.result.StopKind
+			}
+			switch {
+			case rec != nil:
+				kind = llm.DelegateOutcomePanic
+			case delegateErr != nil:
+				kind = llm.DelegateOutcomeError
+				if ctx.Err() != nil || errors.Is(delegateErr, context.Canceled) {
+					kind = llm.DelegateOutcomeCancelled
+				}
+			}
+			r.emitDelegateFinished(delegateTarget, ad.Name(), callID,
+				time.Since(delegateStart), len(delegateResult), kind, stopKind)
+			if rec != nil {
+				panic(rec)
+			}
+		}()
+	}
 	toolResult, err := ad.Call(toolCtx, argsJSON)
+	delegateResult, delegateErr = toolResult, err
 	cancelCtxCancel()
 	toolCancel()
 
@@ -980,6 +1039,8 @@ func (a *DirectorAgent) run(ctx context.Context, input string, mem *memory.Conve
 	}
 
 	toolRunner := newDirectorToolRunner(a, state)
+	// rollout 通道只用来给委派生命周期事件也留一条 event_msg（P1-B）；nil = 落盘关闭。
+	toolRunner.rollout = directorRolloutWriter
 
 	var recovery *director.RecoveryHandler
 	var metrics *director.MetricsCollector

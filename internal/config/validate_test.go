@@ -228,13 +228,18 @@ func TestLoadFromFile_AppliesDefaultsForAbsentSections(t *testing.T) {
 		t.Errorf("显式 5s 被改成 %v, want 原样保留", kept.LLM.CircuitBreakerResetTimeout)
 	}
 
-	// 委派超时：负值归零（负 idle timeout 会让 activity.WithIdleTimeout 立刻判死）。
+	// 委派超时：负 idle 归零（负 idle timeout 会让 activity.WithIdleTimeout 立刻判死）；
+	// 负 total 是"显式禁用总上限"的哨兵，必须**原样保留** —— 钳成 0 会被"0/未配 → 默认 20m"
+	// 的语义静默套上一个总上限（见 TestDelegateTotalTimeoutDefault）。
 	neg, err := LoadFromFile(writeCfg(t, twoProviders+"[agent]\ndelegate_idle_timeout = \"-5s\"\ndelegate_total_timeout = \"-1m\"\n"))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if neg.Agent.DelegateIdleTimeout != 0 || neg.Agent.DelegateTotalTimeout != 0 {
-		t.Errorf("负委派超时 = (%v,%v), want (0,0)", neg.Agent.DelegateIdleTimeout, neg.Agent.DelegateTotalTimeout)
+	if neg.Agent.DelegateIdleTimeout != 0 {
+		t.Errorf("负 delegate_idle_timeout = %v, want 0", neg.Agent.DelegateIdleTimeout)
+	}
+	if neg.Agent.DelegateTotalTimeout >= 0 {
+		t.Errorf("负 delegate_total_timeout = %v, want 保持负值（显式禁用总上限的哨兵）", neg.Agent.DelegateTotalTimeout)
 	}
 
 	// git checkpoint：整段没写 → 整份默认；写过任一键 → 只补两个前缀，bool 尊重零值。
