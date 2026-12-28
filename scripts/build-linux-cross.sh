@@ -3,7 +3,7 @@
 # scripts/build-linux-cross.sh
 #
 # 在 macOS 上本地交叉编译 Linux 版 yagent（x86_64 + aarch64），并与 codeseek
-# 联合编译。产出：
+# 联合编译。默认只构建 x86_64，可用 -a aarch64 / -a all 指定其它架构。产出：
 #   dist/release/yagent-linux-x86_64   (GOARCH=amd64)
 #   dist/release/yagent-linux-aarch64  (GOARCH=arm64)
 # 二者都是静态链接的 ELF，内嵌该平台的 codeseek / fzf / rg / browser-control /
@@ -111,7 +111,7 @@ fi
 # =============================================================================
 # 全局状态
 # =============================================================================
-ARCH_ARG="all"
+ARCH_ARG="x86_64"
 ARCH_LIST=()
 INSTALL_DEPS=0
 SKIP_CODESEEK=0
@@ -758,7 +758,7 @@ ${BOLD}用法:${RESET}
   ${SCRIPT_NAME} [选项]
 
 ${BOLD}选项:${RESET}
-  -a, --arch <ARCH>     目标架构：x86_64 | aarch64 | all（默认: all）
+  -a, --arch <ARCH>     目标架构：x86_64 | aarch64 | all（默认: x86_64）
   --install-deps        缺依赖时自动安装：
                           brew install zig / brew install protobuf
                           cargo install cargo-zigbuild --locked
@@ -787,7 +787,8 @@ ${BOLD}依赖:${RESET}
   缺依赖时脚本会打印所需安装命令；加 --install-deps 可自动安装可自动处理的部分。
 
 ${BOLD}示例:${RESET}
-  ${SCRIPT_NAME}                           # 同时构建 x86_64 与 aarch64
+  ${SCRIPT_NAME}                           # 默认只构建 x86_64
+  ${SCRIPT_NAME} -a all                     # 同时构建 x86_64 与 aarch64
   ${SCRIPT_NAME} -a aarch64                 # 只构建 aarch64
   ${SCRIPT_NAME} --install-deps             # 自动补齐 zig / cargo-zigbuild / rust target
   JOBS=8 CODESEEK_LTO=thin ${SCRIPT_NAME}   # 限制并行度 + 改用 thin LTO
