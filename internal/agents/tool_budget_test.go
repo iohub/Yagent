@@ -18,6 +18,7 @@ import (
 	"yagent/internal/llm"
 	"yagent/internal/tokenutil"
 	"yagent/internal/tools"
+	"yagent/internal/toolspec"
 )
 
 // 本文件守的是"工具结果写入侧预算闸门"（[agent] tool_result_max_tokens）在子 Agent 循环里的
@@ -300,5 +301,38 @@ func TestToolResultBudgetDefaultAgrees(t *testing.T) {
 	if got := DefaultExecutorConfig().ToolResultMaxTokens; got != toolresult.DefaultMaxTokens {
 		t.Errorf("DefaultExecutorConfig().ToolResultMaxTokens = %d, want %d（缺省不生效 = 默认值没人用）",
 			got, toolresult.DefaultMaxTokens)
+	}
+}
+
+// TestToolResultBudgetExemptDeclaredOnSpec 钉住"哪些工具的结果不进闸门"是 Spec 声明驱动的：
+// read_artifact / read_note（分页读取器）在 specs.go 的 registerContextSpecs 里声明
+// ResultBudgetExempt，闸门只查 toolspec.ResultBudgetExempt —— 不是 toolresult 包里一份
+// 按名字硬编码的名单（那正是 check_no_manual_lookup.sh 要堵的口子）。
+// agent_exit 的豁免另有理由（结构化交接载荷要被 JSON 解析），仍按名字判定，这里一并钉住。
+func TestToolResultBudgetExemptDeclaredOnSpec(t *testing.T) {
+	for _, name := range []string{"read_artifact", "read_note"} {
+		if !toolspec.ResultBudgetExempt(name) {
+			t.Errorf("%s 的 Spec 未声明 ResultBudgetExempt —— 分页取回的结果会被闸门截成「另一个 artifact id」", name)
+		}
+	}
+	for _, name := range []string{"list_notes", "read_file", "run_bash"} {
+		if toolspec.ResultBudgetExempt(name) {
+			t.Errorf("%s 不该声明 ResultBudgetExempt（只有分页读取器才免闸门）", name)
+		}
+	}
+	if toolspec.ResultBudgetExempt("never_registered_tool") {
+		t.Error("未注册的名字必须返回 false（fail-safe：照常走闸门）")
+	}
+
+	// 声明必须真的驱动闸门：同样超预算的文本，分页读取器原样通过，list_notes 被截断。
+	gate := toolresult.Gate{MaxTokens: toolBudgetTestTokens, Agent: "coding", ProjectID: "p"}
+	big := toolBudgetBigOutput(200)
+	for _, name := range []string{"read_artifact", "read_note", "agent_exit"} {
+		if res := gate.Apply(name, "c1", big); res.Truncated || res.Text != big {
+			t.Errorf("%s 的超预算结果被闸门动了手（Truncated=%v）—— 必须原样通过", name, res.Truncated)
+		}
+	}
+	if res := gate.Apply("list_notes", "c2", big); !res.Truncated {
+		t.Error("list_notes 没有分页语义，超预算必须照常截断")
 	}
 }

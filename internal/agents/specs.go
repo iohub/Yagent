@@ -126,18 +126,23 @@ func registerContextSpecs() {
 	for _, s := range []struct {
 		name  string
 		brief string
-		pick  func(*toolspec.Deps) toolspec.ToolFunc
+		// budgetExempt 声明该工具的结果不进写入侧结果预算闸门（toolresult.Gate）：
+		// read_note / read_artifact 是分页读取器，自己就有单次返回上限，是"取回全文"
+		// 的唯一入口 —— 闸门再截一刀只会让模型拿到"指向截断副本的另一个 artifact id"。
+		// list_notes 只返回一行摘要，没有分页语义，照常走闸门。
+		budgetExempt bool
+		pick         func(*toolspec.Deps) toolspec.ToolFunc
 	}{
-		{"read_note", "按引用读取其他 Agent 的便签全文", func(d *toolspec.Deps) toolspec.ToolFunc {
+		{"read_note", "按引用读取其他 Agent 的便签全文", true, func(d *toolspec.Deps) toolspec.ToolFunc {
 			boardID := d.BoardID
 			return func(ctx context.Context, params map[string]interface{}) (interface{}, error) {
 				return executeReadNote(ctx, params, func() string { return boardID })
 			}
 		}},
-		{"read_artifact", "分页读取超预算的委派结果全文", func(d *toolspec.Deps) toolspec.ToolFunc {
+		{"read_artifact", "分页读取超预算的委派结果全文", true, func(d *toolspec.Deps) toolspec.ToolFunc {
 			return executeReadArtifact
 		}},
-		{"list_notes", "枚举便签板上有哪些结论（只给一行摘要，不含正文）", func(d *toolspec.Deps) toolspec.ToolFunc {
+		{"list_notes", "枚举便签板上有哪些结论（只给一行摘要，不含正文）", false, func(d *toolspec.Deps) toolspec.ToolFunc {
 			boardID := d.BoardID
 			return func(ctx context.Context, params map[string]interface{}) (interface{}, error) {
 				return executeListNotes(ctx, params, func() string { return boardID })
@@ -146,10 +151,11 @@ func registerContextSpecs() {
 	} {
 		spec := s // 闭包捕获副本，Go 1.22 前的循环变量语义不假设
 		toolspec.MustRegister(toolspec.Spec{
-			Name:      spec.name,
-			Effect:    toolspec.EffectContext,
-			Frequency: toolspec.Warm,
-			Brief:     spec.brief,
+			Name:               spec.name,
+			Effect:             toolspec.EffectContext,
+			Frequency:          toolspec.Warm,
+			Brief:              spec.brief,
+			ResultBudgetExempt: spec.budgetExempt,
 			Available: func(d *toolspec.Deps) (bool, string) {
 				if !d.HasBoard() {
 					return false, "本次运行没有 blackboard 便签板"

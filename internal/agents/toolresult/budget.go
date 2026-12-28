@@ -122,20 +122,16 @@ func (g Gate) Apply(toolName, callID, result string) Result {
 //     agent_exit 的结果"；它另有 [agent] max_exit_payload_bytes 这道入参预算。
 //   - TruncProtected 是压缩层"永不截断"的承诺（deepthinking / design / load_tool 这类不可
 //     重取的分析产物）。写入侧先截一刀，等于让那一层承诺在更早的地方失效。
-//   - read_artifact / read_note 是分页读取器：它们自己就有单次返回上限（2000 行 /
+//   - ResultBudgetExempt 是 read_artifact / read_note 这类分页读取器的声明（注册在
+//     specs.go 的 registerContextSpecs）：它们自己就有单次返回上限（2000 行 /
 //     24000 rune / 单行 4000 rune，见 read_artifact_tool.go），是"取回全文"的唯一入口。
 //     再被闸门截一刀只会让模型拿到"指向截断副本的另一个 artifact id"—— 循环取回却
 //     永远看不全，而截断文本里写着的"read_artifact 取回"也成了空话（E2E 往返用例
 //     TestE2E_Handoff_OversizedResultRoundTripsThroughArtifact 正是钉这条链）。
 func skipTool(name string) bool {
-	if name == "agent_exit" || toolspec.TruncationPriority(name) == -1 {
-		return true
-	}
-	switch name {
-	case "read_artifact", "read_note":
-		return true
-	}
-	return false
+	return name == "agent_exit" ||
+		toolspec.TruncationPriority(name) == -1 ||
+		toolspec.ResultBudgetExempt(name)
 }
 
 // TruncationNote 是追加在截断正文末尾的引用行：模型靠它知道正文被裁过、以及去哪儿取回。

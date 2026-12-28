@@ -211,6 +211,21 @@ func NewDirectorAgent(p DirectorAgentParams) *DirectorAgent {
 	adapterCfg.CircuitBreakerResetTimeout = p.Config.LLM.CircuitBreakerResetTimeout
 	adapterCfg.LLMRetries = p.Config.LLM.StepRetries
 
+	// 生效 LLM 调用超时：全局运行期值 > [llm] timeout > 程序保证默认值 —— 与
+	// currentLLMTimeout() 同一条优先级链，构造期解析一次给 llmTimeout 与 delegate idle
+	// 派生共用。idle 派生必须读这个"生效值"而不是 p.Config.LLM.Timeout 原值：
+	// [llm] timeout 未配时原值是 0，DeriveDelegateIdleTimeout(0) 会走 5m 兜底 → 10m，
+	// 与真实的 10m 单次调用预算相等，空闲阈值形同虚设（正常长推理会被误杀）。
+	effectiveLLMTimeout := func() time.Duration {
+		if t := config.GlobalLLMTimeout(); t > 0 {
+			return t
+		}
+		if p.Config.LLM.Timeout > 0 {
+			return p.Config.LLM.Timeout
+		}
+		return config.DefaultLLMCallTimeout
+	}()
+
 	self := &DirectorAgent{
 		BaseAgent:    BaseAgent{LLM: p.LLM, Publisher: p.Publisher},
 		RepoAgent:    p.RepoAgent,
@@ -247,21 +262,15 @@ func NewDirectorAgent(p DirectorAgentParams) *DirectorAgent {
 		blueprint:             p.Blueprint,
 		external:              p.External,
 
-		llmTimeout: func() time.Duration {
-			if t := config.GlobalLLMTimeout(); t > 0 {
-				return t
-			}
-			if p.Config.LLM.Timeout > 0 {
-				return p.Config.LLM.Timeout
-			}
-			return config.DefaultLLMCallTimeout
-		}(),
+		llmTimeout: effectiveLLMTimeout,
 
 		delegateIdleTimeout: func() time.Duration {
 			if p.Config.Agent.DelegateIdleTimeout > 0 {
 				return p.Config.Agent.DelegateIdleTimeout
 			}
-			return config.DeriveDelegateIdleTimeout(p.Config.LLM.Timeout)
+			// 输入是运行期生效的 LLM 超时（不是配置原值）：缺省 [llm] timeout 时
+			// 派生 max(10m, 10m+5m) = 15m，而不是退化后的 10m。
+			return config.DeriveDelegateIdleTimeout(effectiveLLMTimeout)
 		}(),
 		// 总上限三态（>0 用配置值 / <0 显式禁用折成 0 / ==0 回填默认 20m）解析在
 		// resolveDelegateTotalTimeout 一处，判据不散在构造期。

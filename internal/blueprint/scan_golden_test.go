@@ -14,19 +14,38 @@ func TestScanSelfGolden(t *testing.T) {
 	if snap.ModulePath != "yagent" {
 		t.Fatalf("ModulePath = %q, 要 %q", snap.ModulePath, "yagent")
 	}
-	if len(snap.Leaves) != 48 {
-		// 48：新增 internal/steering（实时 steering 邮箱，只 import 标准库）多出一片。
-		// 上一版 47：P10 新增顶层 `plasma/` Python 包（contract/state/sampling/generate/explain/cli 等
+	if len(snap.Leaves) != 50 {
+		// 50/182：本仓实扫新增两片（均用 `git ls-tree -d <上次 golden 提交> <dir>` 确认过
+		// 是**新目录**，不是扫描器把既有目录重新切片）：
+		//   - internal/acp：ACP 协议适配器（4e1163a，stdio 一整套），9 个文件，6 条出边
+		//     （→app / http / memory / messaging / supervise / thinklink）+ 1 条入边（根包）；
+		//   - internal/agents/toolresult：写入侧工具结果预算闸门（22dc035，P0-B），1 个文件，
+		//     4 条出边（→artifact / compression / tokenutil / toolspec）+ 2 条入边
+		//     （internal/agents、internal/agents/director）。
+		// 另 2 条新边来自 director 首次直连 artifact 与 tokenutil（22dc035 的
+		// 超预算委派结果落盘，同样是新增依赖，两条都不回指 director、不成环）。
+		// 合计 167 + 7（acp）+ 6（toolresult）+ 2（director）= 182，逐条用
+		// `go list -f '{{.Imports}}' <pkg>` 对过来源。
+		// 注意：`scripts` 不在这次增量里 —— 9628794 时它已是一片（内容只有
+		// scripts/protoc-gen-yagent 的 Go 代码，0 条 import 边），算在旧的 48 片内。
+		// 上一版 48：新增 internal/steering（实时 steering 邮箱，只 import 标准库）多出一片。
+		// 再上一版 47：P10 新增顶层 `plasma/` Python 包（contract/state/sampling/generate/explain/cli 等
 		// 13 个文件）—— 它是仓库里第一个 .py 代码片，因此多出一片；`plasma/tests` 与
 		// `plasma/testdata` 不单独成片（前者折叠进父片、后者被 testdata 规则排除）。
 		// 边数不变（155/155，P10 当时）：Python 不产生 Go import 边。
-		t.Fatalf("片数 = %d, golden 是 48 —— 形状变了，先确认变化来源再更新数字", len(snap.Leaves))
+		t.Fatalf("片数 = %d, golden 是 50 —— 形状变了，先确认变化来源再更新数字", len(snap.Leaves))
 	}
 	out, in := 0, 0
 	for i := range snap.Leaves {
 		out += snap.Leaves[i].EdgesOutTotal
 		in += snap.Leaves[i].EdgesInTotal
 	}
+	// 182/182（片数 50 时）：相对上一版 167/167 的 15 条**新增依赖**，来源全部落在两个
+	// 新片与 director 的落盘链上（逐条用 `go list -f '{{.Imports}}'` 确认，目标包都不回指）：
+	//   ① internal/acp 7 条：根包 → acp，acp → app / http / memory / messaging / supervise / thinklink；
+	//   ② internal/agents/toolresult 6 条：toolresult → artifact / compression / tokenutil / toolspec，
+	//      以及 internal/agents、internal/agents/director → toolresult；
+	//   ③ internal/agents/director 2 条：→ artifact、→ tokenutil（超预算委派结果落盘）。
 	// 167/167：实时 steering 的第二批改动（子 Agent 注入点 + TUI 运行中提交）带来两条
 	// **新增依赖**，两个包都只多 internal/steering 这一条（steering 只 import 标准库，
 	// 不回指，不成环），逐条用 `go list -f '{{.Imports}}'` 确认过来源：
@@ -78,8 +97,8 @@ func TestScanSelfGolden(t *testing.T) {
 	// 148/148：新增 internal/plasma（P0）带来 plasma→toolspec、plasma→util、agents→util
 	//（`toSnakeCase` 单源化成 `util.SnakeCase`）。更新前用 go list -f '{{.Imports}}' 逐条确认过。
 	// 更早 145/145：求助与授权从弹窗改成 footer 面板，components/user_help_dialog.go 随之删除。
-	if out != 167 || in != 167 {
-		t.Fatalf("模块级边数 out=%d in=%d, golden 是 167/167 —— 形状变了，先确认变化来源", out, in)
+	if out != 182 || in != 182 {
+		t.Fatalf("模块级边数 out=%d in=%d, golden 是 182/182 —— 形状变了，先确认变化来源", out, in)
 	}
 	for i := 1; i < len(snap.Leaves); i++ {
 		if snap.Leaves[i-1].Dir >= snap.Leaves[i].Dir {

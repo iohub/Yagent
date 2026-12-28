@@ -99,6 +99,17 @@ func IsCompactDisplay(name string) bool {
 	return s.Display == DisplayCompact
 }
 
+// ResultBudgetExempt 报告该工具的结果是否免除"写入侧结果预算闸门"
+// （internal/agents/toolresult.Gate）：分页读取器是取回全文的唯一入口，不能再被截一刀。
+// 未注册的名字返回 false（fail-safe：照常走闸门）。
+func ResultBudgetExempt(name string) bool {
+	s, ok := Get(name)
+	if !ok {
+		return false
+	}
+	return s.ResultBudgetExempt
+}
+
 // ModelSlot 返回该工具可绑定独立 provider 的配置槽名；空串表示沿用所属 Agent 引擎。
 func ModelSlot(name string) string {
 	s, ok := Get(name)

@@ -27,6 +27,13 @@ type Spec struct {
 
 	ResultPaths string
 
+	// ResultBudgetExempt 声明该工具的结果不进"写入侧结果预算闸门"
+	// （internal/agents/toolresult.Gate）。只给 read_artifact / read_note 这类分页读取器：
+	// 它们本身就是取回全文的唯一入口，再截一刀只会得到一个"指向截断副本的另一个
+	// artifact id"。与 Trunc（压缩层的截断优先级）是两回事 —— TruncProtected 说的是
+	// "压缩时永不截断"，这里说的是"压根不进入预算闸门"。
+	ResultBudgetExempt bool
+
 	Audience []string
 
 	Available func(*Deps) (bool, string)
@@ -151,6 +158,9 @@ func Validate() []string {
 		}
 		if s.Trunc == TruncProtected && s.Mutates {
 			report("%s: TruncProtected 与 Mutates=true 冲突", s.Name)
+		}
+		if s.ResultBudgetExempt && s.Mutates {
+			report("%s: ResultBudgetExempt 与 Mutates=true 冲突", s.Name)
 		}
 	}
 
