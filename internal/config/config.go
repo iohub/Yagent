@@ -111,6 +111,12 @@ type AgentConfig struct {
 	// 没有"关掉"的语义：关掉等于让收尾重新成为唯一没有预算的通道。
 	MaxExitPayloadBytes int `toml:"max_exit_payload_bytes" json:"max_exit_payload_bytes" yaml:"max_exit_payload_bytes"`
 
+	// ToolResultMaxTokens 是单条工具结果进入 messages / rollout 的 token 预算（默认 4000，
+	// 见 DefaultToolResultMaxTokens）。**0 = 不限制**（回退零闸门的旧行为，是显式的逃生口）；
+	// 负数在 validate() 里归一成 0 并告警。缺省判定看键的存在性（"没写"也是 0，与
+	// max_in_flight_requests 同一个坑 26），所以存在性记在 Config.toolResultMaxTokensKeyDefined。
+	ToolResultMaxTokens int `toml:"tool_result_max_tokens" json:"tool_result_max_tokens" yaml:"tool_result_max_tokens"`
+
 	SpeakLang string `toml:"lang"`
 }
 
@@ -263,6 +269,7 @@ type Config struct {
 	gitCheckpointSectionDefined   bool
 	ultimateCompressionKeyDefined bool
 	inFlightKeyDefined            bool
+	toolResultMaxTokensKeyDefined bool
 }
 
 // 已删除的 TOML 路径 → 该改写什么（空串 = 功能已不存在），判据是解码器的 Undecoded()；键名一律小写，且只登记**会出现的最长路径**——父表本身不进 Undecoded()，子键靠向上归并落到父表这一行。
@@ -495,6 +502,7 @@ func LoadFromFile(path string) (*Config, error) {
 	cfg.ultimateCompressionKeyDefined = md.IsDefined("enhanced_commander", "enable_ultimate_compression")
 	cfg.EnhancedCommander.contextCompressionKeyDefined = md.IsDefined("enhanced_commander", "enable_context_compression")
 	cfg.inFlightKeyDefined = md.IsDefined("llm", "max_in_flight_requests")
+	cfg.toolResultMaxTokensKeyDefined = md.IsDefined("agent", "tool_result_max_tokens")
 	// 没有 [browser] 段（或只剩旧栈失效键）时按"整表缺省"填默认值：enabled 零值是 false，靠它判断等于把新能力静默关掉。
 	cfg.browserSectionDefined = browserSectionConfigured(md)
 	if stale := staleBrowserKeys(md); len(stale) > 0 {
@@ -689,6 +697,16 @@ func (c *Config) validate() error {
 		slog.Warn("max_exit_payload_bytes 为负，按未配置处理（取默认 32768）",
 			"max_exit_payload_bytes", c.Agent.MaxExitPayloadBytes)
 		c.Agent.MaxExitPayloadBytes = 0
+	}
+	// tool_result_max_tokens 的 0 有语义（不限制），"没写这个键"解析出来同样是 0 —— 缺省判定看
+	// 键的存在性而不是零值（与 max_in_flight_requests 同一个坑 26）；负数没有语义，归一成 0 并告警。
+	if c.Agent.ToolResultMaxTokens < 0 {
+		slog.Warn("tool_result_max_tokens 为负，按 0（不限制）处理",
+			"tool_result_max_tokens", c.Agent.ToolResultMaxTokens,
+			"hint", "删掉该键取默认 4000，或显式写 0 表示不做写入侧预算")
+		c.Agent.ToolResultMaxTokens = 0
+	} else if !c.toolResultMaxTokensKeyDefined {
+		c.Agent.ToolResultMaxTokens = DefaultToolResultMaxTokens
 	}
 	if c.Agent.DelegateIdleTimeout > 0 && c.LLM.Timeout > 0 && c.Agent.DelegateIdleTimeout <= c.LLM.Timeout {
 		slog.Warn("delegate_idle_timeout 不大于 LLM 调用超时，存在正常长推理被误杀的风险，建议 ≥ max(10m, llm_timeout+5m)",

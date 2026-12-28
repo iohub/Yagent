@@ -41,6 +41,14 @@ func executeReadArtifact(ctx context.Context, params map[string]interface{}) (in
 	if startLine < 1 {
 		startLine = 1
 	}
+	// start_col 是长单行的续读坐标（1-based rune 偏移），只作用于本页第一行（start_line）。
+	// 为什么需要它：工具结果多为一行 JSON（list_dir 的 {"count":..,"files":[..]} 正是一行），
+	// 写入侧预算闸门截断后给的引用里写着"全文见 artifact"，而 read_artifact 原本把超长单行
+	// 钉死在前 readArtifactMaxLineRunes 个 rune 上 —— 尾部永远读不到，那句承诺就落空。
+	startCol := intParam(params, "start_col", 1)
+	if startCol < 1 {
+		startCol = 1
+	}
 	// 判断是否显式提供了 max_lines（区分未提供与显式提供 0 或负数）
 	maxLinesProvided := false
 	explicitMaxLines := 0
@@ -121,14 +129,44 @@ func executeReadArtifact(ctx context.Context, params map[string]interface{}) (in
 	for i, line := range lines[startLine-1 : end] {
 		n := startLine + i
 		lineRunes := []rune(line)
+		// start_col 只认本页第一行：翻页靠 start_line，续读长行靠 start_col。
+		col := 1
+		if i == 0 {
+			col = startCol
+		}
+		if col > 1 && col > len(lineRunes) {
+			// 越界给可操作提示，不静默返回空正文。
+			// 注意只在 col>1 时判：空行的 len 是 0，col==1 是它的正常起点。
+			var b strings.Builder
+			fmt.Fprintf(&b, "artifact %s | agent: %s | %d lines | showing nothing\n", art.ID, art.Agent, total)
+			fmt.Fprintf(&b, "start_col=%d exceeds line %d length (%d runes). Retry with start_col between 1 and %d.",
+				col, n, len(lineRunes), len(lineRunes))
+			return b.String(), nil
+		}
 		var lineOut string
 
-		if len(lineRunes) > readArtifactMaxLineRunes {
-			// 长单行兜底：仅展示首块（4000 rune）并标注。
-			lineOut = fmt.Sprintf("%*d: %s ... [line %d truncated, %d runes total]\n",
-				width, n, string(lineRunes[:readArtifactMaxLineRunes]), n, len(lineRunes))
-		} else {
+		if col == 1 && len(lineRunes) <= readArtifactMaxLineRunes {
 			lineOut = fmt.Sprintf("%*d: %s\n", width, n, line)
+		} else {
+			// 长单行兜底：一次最多展示 readArtifactMaxLineRunes rune（从 start_col 起），
+			// 后面还有没展示的就把下一页坐标写进输出 —— 模型照着 start_col 续读就能拿全
+			// 一行几万 rune 的 JSON 工具输出（没有这一条，尾部永远读不到）。
+			from := col - 1
+			to := from + readArtifactMaxLineRunes
+			if to > len(lineRunes) {
+				to = len(lineRunes)
+			}
+			if col == 1 {
+				lineOut = fmt.Sprintf("%*d: %s ... [line %d truncated, %d runes total]",
+					width, n, string(lineRunes[from:to]), n, len(lineRunes))
+			} else {
+				lineOut = fmt.Sprintf("%*d: %s ... [line %d runes %d-%d of %d]",
+					width, n, string(lineRunes[from:to]), n, from+1, to, len(lineRunes))
+			}
+			if to < len(lineRunes) {
+				lineOut += fmt.Sprintf(" [continue with start_line=%d start_col=%d]", n, to+1)
+			}
+			lineOut += "\n"
 		}
 
 		lineOutRunes := len([]rune(lineOut))

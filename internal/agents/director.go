@@ -111,6 +111,11 @@ type DirectorAgent struct {
 	// 归一化在构造期做一次，planner 与 custom agent 两条路径读同一个值。
 	maxExitPayloadBytes int
 
+	// toolResultMaxTokens 是单条工具结果的写入侧 token 预算（[agent] tool_result_max_tokens）。
+	// 与上面那个字段相反，**0 有意义（不限制）**，所以这里不做归一化：缺省 4000 已经由
+	// config 的 validate() 按"键是否存在"落地，再折一次会让"显式关掉"变成关不掉。
+	toolResultMaxTokens int
+
 	maxParallelDelegations int
 
 	// delegateQueueTimeout 是一次 delegate_* 调用在并发槽上的排队上限（归一化后恒 > 0）：
@@ -258,6 +263,8 @@ func NewDirectorAgent(p DirectorAgentParams) *DirectorAgent {
 
 		maxExitPayloadBytes: NormalizeMaxExitPayloadBytes(p.Config.Agent.MaxExitPayloadBytes),
 
+		toolResultMaxTokens: p.Config.Agent.ToolResultMaxTokens,
+
 		maxParallelDelegations: NormalizeMaxParallelDelegations(p.Config.Agent.MaxParallelDelegations),
 
 		delegateQueueTimeout: NormalizeDelegateQueueTimeout(p.Config.Agent.DelegateQueueTimeout),
@@ -380,6 +387,7 @@ func (a *DirectorAgent) executeCustomAgent(ctx context.Context, ca *CustomAgent,
 	cfg := DefaultExecutorConfig()
 	cfg.MaxParallelReadOnlyTools = a.maxParallelReadOnlyTools
 	cfg.MaxExitPayloadBytes = a.maxExitPayloadBytes
+	cfg.ToolResultMaxTokens = a.toolResultMaxTokens
 	cfg.SystemPrompt = systemPrompt
 	cfg.UserInput = task
 	cfg.Surface = surface
@@ -1001,6 +1009,8 @@ func (a *DirectorAgent) run(ctx context.Context, input string, mem *memory.Conve
 		MaxParallelReadOnlyTools: a.maxParallelReadOnlyTools,
 		IsParallelizableTool:     a.isToolParallelizable,
 		MaxExitPayloadBytes:      a.maxExitPayloadBytes,
+		ToolResultMaxTokens:      a.toolResultMaxTokens,
+		ProjectID:                a.plannerProjectID(),
 		BoardID:                  a.boardIDForPlanner(),
 
 		// 会话启动的配置快照取证用（不参与任何判定）：配置路径可见性不保证，
@@ -1033,6 +1043,17 @@ func (a *DirectorAgent) run(ctx context.Context, input string, mem *memory.Conve
 	})
 	a.carryOverMaterialized()
 	return result.Text, err
+}
+
+// plannerProjectID 是 planner 的写入侧闸门落 tool-output artifact 的主键，与 read_artifact
+// 读取时同源（computeProjectID → director.ComputeProjectID(env.ProjectPath)）。env 缺失
+// （某些测试直接造 DirectorAgent）时回落空串 → ComputeProjectID("") == "default"，
+// 与读取侧未注入时算出来的目录仍然一致。
+func (a *DirectorAgent) plannerProjectID() string {
+	if a.env == nil {
+		return ""
+	}
+	return a.computeProjectID()
 }
 
 // loadedConfigPath 是本次运行实际加载的配置文件路径。唯一运行期真相是 llm.Client.ConfigPath

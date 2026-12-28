@@ -45,6 +45,9 @@ type DevOpsAgentParams struct {
 	StepRetries int
 	// MaxExitPayloadBytes 是 [agent] max_exit_payload_bytes（0 = 没配 → 默认 32 KiB）。
 	MaxExitPayloadBytes int
+	// ToolResultMaxTokens 是 [agent] tool_result_max_tokens：单条工具结果的 token 预算
+	// （0 = 不限制；缺省 4000 由 config 的 validate() 落地）。
+	ToolResultMaxTokens int
 	// Blueprint 是仓库蓝图视图（nil = 这个项目没有蓝图）。
 	// 这三个 Agent 不做常驻注入，但 read_blueprint 在它们的工具面上要能真读到东西 ——
 	// 绑 nil 会让工具回答"没有蓝图"，那是一句谎话。
@@ -92,6 +95,7 @@ func (a *DevOpsAgent) Run(ctx context.Context, input string) (AgentResult, error
 	cfg.MaxSteps = a.maxSteps
 	cfg.StepRetries = a.stepRetries
 	cfg.MaxExitPayloadBytes = NormalizeMaxExitPayloadBytes(a.params.MaxExitPayloadBytes)
+	cfg.ToolResultMaxTokens = a.params.ToolResultMaxTokens
 	cfg.Publisher = a.Publisher
 	cfg.AgentName = a.Name()
 	cfg.StopOnFinish = true

@@ -25,9 +25,23 @@ import (
 
 	"yagent/internal/agents/exitpolicy"
 	"yagent/internal/agents/toolbatch"
+	"yagent/internal/agents/toolresult"
+	"yagent/internal/artifact"
 	"yagent/internal/llm"
 	"yagent/internal/memory"
 )
+
+// toolResultGate 是 Director 侧的写入预算闸门。判据（预算、受保护工具、落盘失败不截）
+// 全在 toolresult 包里，这里只填 Director 的两个坐标：Agent 名进 artifact 元信息，
+// ProjectID 必须与 read_artifact 同源，否则截断文本里的 ref 在取回时是 "artifact not found"。
+func (p *Planner) toolResultGate() toolresult.Gate {
+	return toolresult.Gate{
+		MaxTokens: p.cfg.ToolResultMaxTokens,
+		Agent:     "director",
+		ProjectID: p.cfg.ProjectID,
+		Store:     artifact.DefaultStore(),
+	}
+}
 
 // plannerToolOutcome 是一次 tool_call 的执行回执（原本是 Run 里的局部类型）。
 type plannerToolOutcome struct {
@@ -134,6 +148,11 @@ func (p *Planner) finishStepOrDelegate(step *plannerStep, i int, choice llm.Choi
 		}
 		// 残缺参数会被工具层当成裸字符串执行，回执不点名截断的话模型只看到一条陌生的参数错误。
 		out.result += choice.ToolCallNote(tc)
+
+		// 写入侧预算闸门：产物同时进下面的 Publish 事件、ConversationMemory、messages 与
+		// journal（rollout）—— 只截 messages 却把原文写进 rollout 会让回放与现场分成两份。
+		// 判据与子 Agent 那一侧同源（internal/agents/toolresult），不是第二份实现。
+		out.result = p.toolResultGate().Apply(tc.Function.Name, tc.ID, out.result).Text
 
 		if p.cfg.Publisher != nil {
 			_ = p.cfg.Publisher.Publish("tool_call_result", map[string]interface{}{

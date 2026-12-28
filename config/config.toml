@@ -205,6 +205,12 @@ max_exit_payload_bytes = 32768   # hard byte cap on the raw agent_exit arguments
                                  # long text / code) belongs in the final assistant message body; an
                                  # oversized agent_exit is rejected with a retry hint and never executed.
                                  # Env YAGENT_MAX_EXIT_PAYLOAD_BYTES (positive integer) overrides the limit.
+tool_result_max_tokens = 4000    # token budget for ONE tool result committed to messages / memory /
+                                 # rollout (omitted → 4000, negative normalises to 0). Over budget the full
+                                 # output is stored as an artifact and the committed text is cut to the
+                                 # budget plus a reference line the model can read_artifact back.
+                                 # 0 = no limit (old behaviour: a 6439-entry list_dir went in verbatim and
+                                 # pushed the next input_tokens from 12K to 194K).
 lang = ""                     # conversation language (empty = no instruction injected;
                               # e.g. "Chinese" / "English")
 

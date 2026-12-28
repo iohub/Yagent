@@ -33,6 +33,11 @@ const DefaultLLMCallTimeout = 10 * time.Minute
 // 只在 [llm] max_in_flight_requests 没写时生效；显式写 0 = 不限。
 const DefaultMaxInFlightRequests = 8
 
+// DefaultToolResultMaxTokens 是单条工具结果进入 messages / rollout 的 token 预算（程序保证默认值）。
+// 只在 [agent] tool_result_max_tokens 没写时生效；显式写 0 = 不限制（旧的零闸门行为）。
+// 必须与 agents/toolresult.DefaultMaxTokens 同值（聚合测试钉住）。
+const DefaultToolResultMaxTokens = 4000
+
 // DefaultCogToolTimeout 是认知类工具（deepthinking/design）LLM 预算的兜底下限。
 // 工具需要比普通 LLM 调用更长的预算：一次深度分析的输出常达数千 token，
 // 慢速/推理型模型的生成时间会超过全局 [llm].timeout。

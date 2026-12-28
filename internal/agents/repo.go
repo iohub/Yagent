@@ -76,6 +76,10 @@ type RepoAgentParams struct {
 	// MaxExitPayloadBytes 是 [agent] max_exit_payload_bytes：agent_exit 原始参数的字节上限
 	// （0 = 没配，由 NormalizeMaxExitPayloadBytes 折成默认 32 KiB）。
 	MaxExitPayloadBytes int
+
+	// ToolResultMaxTokens 是 [agent] tool_result_max_tokens：单条工具结果的 token 预算
+	// （0 = 不限制；缺省 4000 由 config 的 validate() 落地）。
+	ToolResultMaxTokens int
 }
 
 // NewRepoAgent 构造 RepoAgent：先填充结构体字段，再装配工具适配器
@@ -161,6 +165,7 @@ func (a *RepoAgent) Run(ctx context.Context, input string) (AgentResult, error) 
 	cfg.MaxSteps = a.maxSteps
 	cfg.StepRetries = a.stepRetries
 	cfg.MaxExitPayloadBytes = NormalizeMaxExitPayloadBytes(a.params.MaxExitPayloadBytes)
+	cfg.ToolResultMaxTokens = a.params.ToolResultMaxTokens
 	cfg.Publisher = a.Publisher
 	cfg.AgentName = a.Name()
 	cfg.SystemAsHuman = true // RepoAgent uses Human role for its prompt

@@ -94,6 +94,12 @@ const readChunkSize = 64 * 1024
 
 var newlineBytes = []byte{'\n'}
 
+// maxListDirEntries 是 list_dir 单次返回的条目上限。**内部常量，不是工具参数** —— 加参数会改
+// 这条工具的 schema 与 tool_surfaces.golden；而它要挡的是一个真实事故：一次 list_dir 列出
+// 6439 个文件（422,512 字节 JSON）原样进了 messages，下一步 input_tokens 从 12K 冲到 194K。
+// 超限的条目只计数不入列（返回体里的 total / omitted 如实），模型才知道还有多少没被列出来。
+const maxListDirEntries = 200
+
 type treeEntry struct {
 	name  string
 	isDir bool
@@ -427,7 +433,18 @@ func (t *FileOperationsTool) ExecuteListDir(ctx context.Context, params map[stri
 	}
 
 	fullPath := t.resolveFilePath(dirPath)
-	var result []string
+	// 只收前 maxListDirEntries 条：这是内部常量而**不是工具参数**（加参数会改工具 schema 与
+	// tool_surfaces.golden）。现场事故是一条 list_dir 列出 6439 个文件 = 422,512 字节 JSON
+	// 原样进了 messages，下一步 input_tokens 从 12K 冲到 194K。
+	// 超限的条目只计数不入列：total / omitted 要如实，模型才知道还有多少没列出来。
+	result := []string{}
+	total := 0
+	add := func(entry string) {
+		total++
+		if len(result) < maxListDirEntries {
+			result = append(result, entry)
+		}
+	}
 
 	ignoredDirs := map[string]bool{
 		".git":         true,
@@ -452,7 +469,7 @@ func (t *FileOperationsTool) ExecuteListDir(ctx context.Context, params map[stri
 		}
 
 		if info.IsDir() && ignoredDirs[info.Name()] {
-			result = append(result, fmt.Sprintf("%s/", relPath))
+			add(fmt.Sprintf("%s/", relPath))
 			return filepath.SkipDir
 		}
 
@@ -468,7 +485,7 @@ func (t *FileOperationsTool) ExecuteListDir(ctx context.Context, params map[stri
 		if info.IsDir() {
 			tail = "/"
 		}
-		result = append(result, fmt.Sprintf("%s%s", relPath, tail))
+		add(fmt.Sprintf("%s%s", relPath, tail))
 		return nil
 	})
 
@@ -476,10 +493,18 @@ func (t *FileOperationsTool) ExecuteListDir(ctx context.Context, params map[stri
 		return nil, util.WrapError(ctx, err, "executeListDir::Walk")
 	}
 
-	return map[string]interface{}{
-		"files": result,
-		"count": len(result),
-	}, nil
+	omitted := total - len(result)
+	res := map[string]interface{}{
+		"files":     result,
+		"count":     len(result),
+		"total":     total,
+		"omitted":   omitted,
+		"truncated": omitted > 0,
+	}
+	if omitted > 0 {
+		res["note"] = fmt.Sprintf("只列出前 %d 项（共 %d 项，省略 %d 项）：请传入更窄的 dir_path 或降低 max_depth 后重试", len(result), total, omitted)
+	}
+	return res, nil
 }
 
 func (t *FileOperationsTool) ExecuteCreateFile(ctx context.Context, params map[string]interface{}) (interface{}, error) {

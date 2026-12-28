@@ -99,6 +99,15 @@ type PlannerConfig struct {
 	// 归一化后注入（NewDirectorAgent 读 [agent] max_exit_payload_bytes）。
 	MaxExitPayloadBytes int
 
+	// ToolResultMaxTokens 是单条工具结果进入 messages / memory / rollout 前的 token 预算
+	// （[agent] tool_result_max_tokens，门面层原样注入）。**0 = 不限制**：这里不做归一化，
+	// 缺省 4000 由 config 的 validate() 按"键是否存在"决定 —— 再折一次会让显式关掉关不掉。
+	ToolResultMaxTokens int
+
+	// ProjectID 是写入侧闸门落 artifact 的主键，必须与 read_artifact 读取时同源
+	// （门面层注入 director.ComputeProjectID(项目路径)）。空串落 "default" 目录。
+	ProjectID string
+
 	// BoardID 是本次任务的便签板；空串表示便签板不可用
 	// （YAGENT_BLACKBOARD=0，或 Director 还没装配 board）。见 board_index.go 的不变量。
 	BoardID string

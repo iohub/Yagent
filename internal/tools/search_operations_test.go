@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -141,6 +142,72 @@ func TestExecuteGrepSearch(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestExecuteGrepSearchTruncatesMatches 大匹配集只列前 maxGrepMatches 条：count 与
+// matches 自洽，total/omitted/truncated 如实（模型据此收窄查询，而不是以为"就这些"）。
+func TestExecuteGrepSearchTruncatesMatches(t *testing.T) {
+	requireRg(t)
+
+	dir := t.TempDir()
+	const n = maxGrepMatches + 23
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "needle line %d\n", i)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "big.txt"), []byte(b.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	tool := NewSearchOperationsTool(dir)
+	result, err := tool.ExecuteGrepSearch(context.Background(), map[string]interface{}{"query": "needle"})
+	if err != nil {
+		t.Fatalf("ExecuteGrepSearch: %v", err)
+	}
+	matches := decodeGrepResult(t, result, maxGrepMatches)
+
+	m := result.(map[string]interface{})
+	if total, _ := m["total"].(int); total != n {
+		t.Errorf("total = %d, want %d（真实匹配数不能被截断掉）", total, n)
+	}
+	if omitted, _ := m["omitted"].(int); omitted != n-maxGrepMatches {
+		t.Errorf("omitted = %d, want %d", omitted, n-maxGrepMatches)
+	}
+	if truncated, _ := m["truncated"].(bool); !truncated {
+		t.Error("truncated = false, want true")
+	}
+	note, _ := m["note"].(string)
+	if !strings.Contains(note, fmt.Sprintf("省略 %d 条", n-maxGrepMatches)) {
+		t.Errorf("note 没有写清省略数量：%q", note)
+	}
+	// 列出的必须是最前面那些匹配（顺序从 rg 出来什么样就什么样）。
+	if !strings.Contains(matches[0], "needle line 0") {
+		t.Errorf("第一条匹配 = %q, want 含 %q", matches[0], "needle line 0")
+	}
+}
+
+// TestExecuteGrepSearchSmallMatchSetNotTruncated 小匹配集不受封顶影响。
+func TestExecuteGrepSearchSmallMatchSetNotTruncated(t *testing.T) {
+	requireRg(t)
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "small.txt"), []byte("needle one\nhaystack\nneedle two\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	tool := NewSearchOperationsTool(dir)
+	result, err := tool.ExecuteGrepSearch(context.Background(), map[string]interface{}{"query": "needle"})
+	if err != nil {
+		t.Fatalf("ExecuteGrepSearch: %v", err)
+	}
+	_ = decodeGrepResult(t, result, 2)
+	m := result.(map[string]interface{})
+	if truncated, _ := m["truncated"].(bool); truncated {
+		t.Error("小匹配集不该被判为 truncated")
+	}
+	if _, ok := m["note"]; ok {
+		t.Errorf("小匹配集不该有 note 字段：%v", m["note"])
 	}
 }
 

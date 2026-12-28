@@ -203,6 +203,43 @@ func TestReadArtifactLongLine(t *testing.T) {
 	}
 }
 
+// TestReadArtifactLongLineContinue 长单行的续读：超长行被截断时必须给出下一页的
+// start_line/start_col 坐标，照着传能把 10000 rune 的一行完整读完 —— 工具结果多是
+// 一行 JSON（list_dir 的 {"count":..,"files":[..]} 就是），没有这条续读路径，
+// 写入侧闸门那句"全文见 artifact"就取不回来。
+func TestReadArtifactLongLineContinue(t *testing.T) {
+	long := strings.Repeat("x", 10000)
+	full := "short head\n" + long + "\nshort tail"
+	ref := saveTestArtifact(t, full)
+
+	first := callReadArtifact(t, map[string]interface{}{"id": ref.ID})
+	if !strings.Contains(first, "[continue with start_line=2 start_col=4001]") {
+		t.Fatalf("长行截断处没有给出续读坐标：\n%s", first)
+	}
+
+	// 照提示翻页：4000 rune 一页，10000 rune 的长行三页读完（最后页无续读提示）。
+	all := readArtifactAll(t, ref.ID)
+	if got := strings.Count(all, "x"); got != len(long) {
+		t.Errorf("续读取回的长行 rune 数 = %d, want %d（长行尾部没取回来？）", got, len(long))
+	}
+	if !strings.Contains(all, "short tail") {
+		t.Errorf("续读后短行 3 丢了：\n%s", all)
+	}
+
+	// start_col 越界：给可操作的边界提示，不静默返回空正文。
+	bad := callReadArtifact(t, map[string]interface{}{
+		"id":         ref.ID,
+		"start_line": float64(2),
+		"start_col":  float64(99999),
+	})
+	if !strings.Contains(bad, "start_col=99999 exceeds line 2 length (10000 runes)") {
+		t.Errorf("start_col 越界提示不符：\n%s", bad)
+	}
+	if !strings.Contains(bad, "Retry with start_col between 1 and 10000") {
+		t.Errorf("start_col 越界缺少可操作范围：\n%s", bad)
+	}
+}
+
 // TestReadArtifactDynamicFullRead 动态默认一次读完 (不传 max_lines,剩余≤2000 则一次读完)
 func TestReadArtifactDynamicFullRead(t *testing.T) {
 	// 构造 1200 行 artifact

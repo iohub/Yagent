@@ -396,6 +396,7 @@ func (ca *Yagent) Init(engine llm.Engine, workDir string) {
 			MaxSteps:             repoMaxSteps,
 			StepRetries:          stepRetries,
 			MaxExitPayloadBytes:  ca.config.Agent.MaxExitPayloadBytes,
+			ToolResultMaxTokens:  ca.config.Agent.ToolResultMaxTokens,
 		})
 
 		chatAgent := agents.NewChatAgent(agents.ChatAgentParams{
@@ -411,6 +412,7 @@ func (ca *Yagent) Init(engine llm.Engine, workDir string) {
 			MaxSteps:            chatMaxSteps,
 			StepRetries:         stepRetries,
 			MaxExitPayloadBytes: ca.config.Agent.MaxExitPayloadBytes,
+			ToolResultMaxTokens: ca.config.Agent.ToolResultMaxTokens,
 			Blueprint:           ca.blueprint.viewFor("chat"),
 			External:            agents.ExternalFrom(ca),
 		})
@@ -438,6 +440,7 @@ func (ca *Yagent) Init(engine llm.Engine, workDir string) {
 			MaxSteps:             devopsMaxSteps,
 			StepRetries:          stepRetries,
 			MaxExitPayloadBytes:  ca.config.Agent.MaxExitPayloadBytes,
+			ToolResultMaxTokens:  ca.config.Agent.ToolResultMaxTokens,
 			Blueprint:            ca.blueprint.viewFor("devops"),
 			External:             agents.ExternalFrom(ca),
 		})
@@ -455,6 +458,7 @@ func (ca *Yagent) Init(engine llm.Engine, workDir string) {
 			MaxSteps:             browserMaxSteps,
 			StepRetries:          stepRetries,
 			MaxExitPayloadBytes:  ca.config.Agent.MaxExitPayloadBytes,
+			ToolResultMaxTokens:  ca.config.Agent.ToolResultMaxTokens,
 			Blueprint:            ca.blueprint.viewFor("browser"),
 			External:             agents.ExternalFrom(ca),
 		})
@@ -483,6 +487,7 @@ func (ca *Yagent) Init(engine llm.Engine, workDir string) {
 			MaxSteps:             codingMaxSteps,
 			StepRetries:          stepRetries,
 			MaxExitPayloadBytes:  ca.config.Agent.MaxExitPayloadBytes,
+			ToolResultMaxTokens:  ca.config.Agent.ToolResultMaxTokens,
 			Browser:              browserAgent,
 		})
 

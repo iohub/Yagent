@@ -16,6 +16,7 @@ import (
 	"yagent/internal/agents/activity"
 	"yagent/internal/agents/exitpolicy"
 	"yagent/internal/agents/toolbatch"
+	"yagent/internal/agents/toolresult"
 	"yagent/internal/compression"
 	"yagent/internal/config"
 	"yagent/internal/llm"
@@ -61,6 +62,12 @@ type ExecutorConfig struct {
 	// MaxExitPayloadBytes 是 agent_exit 原始参数的字节上限（见 exit_payload.go）。
 	// 0 = 没配（由 NormalizeMaxExitPayloadBytes 折成默认 32 KiB），不是"关掉检查"。
 	MaxExitPayloadBytes int
+
+	// ToolResultMaxTokens 是单条工具结果进入 messages / history / rollout 前的 token 预算
+	// （[agent] tool_result_max_tokens，默认见 toolresult.DefaultMaxTokens）。
+	// 与上面那个字段的归一化方向相反：**0 = 不限制**（跳过闸门，保持旧行为），
+	// 所以这里不做 Normalize —— 折成默认值会让"显式关掉"变成关不掉。
+	ToolResultMaxTokens int
 }
 
 func DefaultExecutorConfig() ExecutorConfig {
@@ -68,6 +75,7 @@ func DefaultExecutorConfig() ExecutorConfig {
 		MaxParallelReadOnlyTools: DefaultMaxParallelReadOnlyTools,
 		MaxExitPayloadBytes:      DefaultMaxExitPayloadBytes,
 		Compression:              compression.DefaultOptions(),
+		ToolResultMaxTokens:      toolresult.DefaultMaxTokens,
 	}
 }
 
@@ -911,6 +919,15 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 		}
 		plan := toolbatch.Plan(len(toolCalls), isParallelizable)
 
+		// 写入侧预算闸门：提交之前跑一次，产物同时进 messages / history / rollout 与
+		// tool_call_result 事件 —— 只截 messages 却把原文写进 rollout 会让回放与现场分成两份。
+		// 两条执行路径（串行 execOneToolCall 与并行闭包）都调它：并行那一支在 join 之前就
+		// Publish 了结果，闸门只装在 commitToolCall 里的话事件里仍是 422KB 的原文。
+		toolBudget := newToolResultGate(&cfg)
+		gateToolResult := func(tc llm.ToolCall, toolResult string) string {
+			return toolBudget.Apply(tc.Function.Name, tc.ID, toolResult).Text
+		}
+
 		commitToolCall := func(tc llm.ToolCall, toolResult string, publishResultEvent bool) {
 			toolResult += choice.ToolCallNote(tc)
 
@@ -950,6 +967,7 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 				toolResult = fmt.Sprintf("Tool %s not found", tc.Function.Name)
 			}
 
+			toolResult = gateToolResult(tc, toolResult)
 			commitToolCall(tc, toolResult, true)
 
 			if exitpolicy.TerminateOnAgentExit(cfg.StopOnFinish, tc.Function.Name, execErr != nil) {
@@ -984,6 +1002,9 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 					if !found {
 						res = fmt.Sprintf("Tool %s not found", tc.Function.Name)
 					}
+					// 闸门在 Publish 之前：这条事件是 TUI / 协议侧的 tool 卡片正文，
+					// 发原文等于把 422KB 也塞进事件通道（join 里那次 commit 拿到的已是截断版）。
+					res = gateToolResult(tc, res)
 					if cfg.Publisher != nil {
 						cfg.Publisher.Publish("tool_call_result", map[string]interface{}{
 							"tool_name":    tc.Function.Name,

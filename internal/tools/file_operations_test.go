@@ -2,11 +2,88 @@ package tools
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// TestExecuteListDirTruncatesEntries 大目录只列前 maxListDirEntries 条：
+// 现场事故是一条 list_dir 列出 6439 个文件 = 422,512 字节 JSON 原样进了 messages，
+// 下一步 input_tokens 从 12K 冲到 194K。count 必须与 files 自洽，total/omitted/truncated
+// 如实 —— 模型才知道还有多少没被列出来。
+func TestExecuteListDirTruncatesEntries(t *testing.T) {
+	tmpDir := t.TempDir()
+	const n = maxListDirEntries + 37
+	for i := 0; i < n; i++ {
+		name := fmt.Sprintf("file-%04d.txt", i)
+		if err := os.WriteFile(filepath.Join(tmpDir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tool := NewFileOperationsTool(tmpDir)
+	res, err := tool.ExecuteListDir(context.Background(), map[string]interface{}{"dir_path": "."})
+	if err != nil {
+		t.Fatalf("ExecuteListDir: %v", err)
+	}
+	m, ok := res.(map[string]interface{})
+	if !ok {
+		t.Fatalf("Expected map result, got %T", res)
+	}
+	files, _ := m["files"].([]string)
+	if len(files) != maxListDirEntries {
+		t.Errorf("len(files) = %d, want %d（只列前 %d 条）", len(files), maxListDirEntries, maxListDirEntries)
+	}
+	// count 与 files 必须自洽（老契约是 count == len(files)，这里不许变成 total）。
+	if count, _ := m["count"].(int); count != len(files) {
+		t.Errorf("count = %d, len(files) = %d —— 两者必须自洽", count, len(files))
+	}
+	if total, _ := m["total"].(int); total != n {
+		t.Errorf("total = %d, want %d（真实条目数不能被截断掉）", total, n)
+	}
+	if omitted, _ := m["omitted"].(int); omitted != n-maxListDirEntries {
+		t.Errorf("omitted = %d, want %d", omitted, n-maxListDirEntries)
+	}
+	if truncated, _ := m["truncated"].(bool); !truncated {
+		t.Error("truncated = false, want true")
+	}
+	note, _ := m["note"].(string)
+	if !strings.Contains(note, fmt.Sprintf("省略 %d 项", n-maxListDirEntries)) {
+		t.Errorf("note 没有写清省略数量：%q", note)
+	}
+}
+
+// TestExecuteListDirSmallDirNotTruncated 小目录不受封顶影响：没有省略字段的噪音。
+func TestExecuteListDirSmallDirNotTruncated(t *testing.T) {
+	tmpDir := t.TempDir()
+	for _, name := range []string{"a.txt", "b.txt"} {
+		if err := os.WriteFile(filepath.Join(tmpDir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tool := NewFileOperationsTool(tmpDir)
+	res, err := tool.ExecuteListDir(context.Background(), map[string]interface{}{"dir_path": "."})
+	if err != nil {
+		t.Fatalf("ExecuteListDir: %v", err)
+	}
+	m := res.(map[string]interface{})
+	files, _ := m["files"].([]string)
+	if len(files) != 2 {
+		t.Errorf("len(files) = %d, want 2", len(files))
+	}
+	if truncated, _ := m["truncated"].(bool); truncated {
+		t.Error("小目录不该被判为 truncated")
+	}
+	if omitted, _ := m["omitted"].(int); omitted != 0 {
+		t.Errorf("omitted = %d, want 0", omitted)
+	}
+	if note, ok := m["note"]; ok {
+		t.Errorf("小目录不该有 note 字段：%v", note)
+	}
+}
 
 func TestExecutePrintDirTree(t *testing.T) {
 	// Create a temporary directory structure

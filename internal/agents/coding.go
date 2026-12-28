@@ -120,6 +120,9 @@ type CodingAgentParams struct {
 	StepRetries int
 	// MaxExitPayloadBytes 是 [agent] max_exit_payload_bytes（0 = 没配 → 默认 32 KiB）。
 	MaxExitPayloadBytes int
+	// ToolResultMaxTokens 是 [agent] tool_result_max_tokens：单条工具结果的 token 预算
+	// （0 = 不限制；缺省 4000 由 config 的 validate() 落地，这里只管原样传下去）。
+	ToolResultMaxTokens int
 	Browser             *BrowserAgent
 
 	// Blueprint 是仓库蓝图的注入视图（nil = 这个项目没有蓝图）。
@@ -368,6 +371,7 @@ Output ONLY the commit message text. No explanations, no markdown fences, no com
 	cfg.MaxSteps = a.maxSteps
 	cfg.StepRetries = a.stepRetries
 	cfg.MaxExitPayloadBytes = NormalizeMaxExitPayloadBytes(a.params.MaxExitPayloadBytes)
+	cfg.ToolResultMaxTokens = a.params.ToolResultMaxTokens
 	cfg.Publisher = a.Publisher
 	cfg.AgentName = a.Name()
 	cfg.StopOnFinish = true
