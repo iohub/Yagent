@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	acpsdk "github.com/coder/acp-go-sdk"
 
@@ -55,6 +56,13 @@ type Agent struct {
 	// 同时跑会把 A 会话的事件投到 B 会话的 dispatcher 上 —— 现场是"回答跑到了别人的
 	// 对话里"，而且没有报错。
 	turnToken chan struct{}
+
+	// planCapable 是 Initialize 里 client 声明的 clientCapabilities.plan（非 nil
+	// = 收得了 plan_update / plan_removed 这两个 UNSTABLE 变体）。
+	//
+	// 用 atomic 而不是 mu：写它的是 Initialize 所在的读循环，读它的是 dispatcher 消费
+	// goroutine 上的 session/update 发送路径 —— 为这个布尔让发送路径去抢 Agent.mu 不划算。
+	planCapable atomic.Bool
 }
 
 func NewAgent(runner Runner) *Agent {
@@ -85,6 +93,15 @@ func (a *Agent) session(id acpsdk.SessionId) *Session {
 	return a.sessions[id]
 }
 
+// clientPlanCapable 报"这个 client 收得了 plan_update / plan_removed 吗"。
+// nil-safe：测试里裸构造的 Session 可能没有 Agent。
+func (a *Agent) clientPlanCapable() bool {
+	if a == nil {
+		return false
+	}
+	return a.planCapable.Load()
+}
+
 // sessionUpdate 是全部 session/update 的唯一出口（sendMu 只包这一处）。
 func (a *Agent) sessionUpdate(s *Session, update acpsdk.SessionUpdate) error {
 	conn := a.connection()
@@ -101,7 +118,25 @@ func (a *Agent) sessionUpdate(s *Session, update acpsdk.SessionUpdate) error {
 
 // Initialize 只协商协议 v1：客户端要 1 就回 1；要别的版本也回 1（"我支持的最新版本"），
 // 由客户端按协议自己决定要不要断开。
+//
+// 唯一读的客户端能力是 clientCapabilities.plan：非 nil 表示 client 收得了 plan_update /
+// plan_removed（两个都还是 UNSTABLE 变体），省略或 null 就只能用稳定的 plan 变体。
+// 结果既记在 Agent 上（之后新建的会话从它取初值），也立刻传播给**已有**会话 —— 协议
+// 没规定 Initialize 一定早于 session/new。
 func (a *Agent) Initialize(_ context.Context, params acpsdk.InitializeRequest) (acpsdk.InitializeResponse, error) {
+	planCapable := params.ClientCapabilities.Plan != nil
+	a.planCapable.Store(planCapable)
+	// 先在 a.mu 里拷一份会话列表、放锁之后再逐个 setPlanCapable：反过来的嵌套
+	// （a.mu → s.mu）会让别的路径上的锁序有歧义，这里把两把锁岔开最省事。
+	a.mu.Lock()
+	sessions := make([]*Session, 0, len(a.sessions))
+	for _, s := range a.sessions {
+		sessions = append(sessions, s)
+	}
+	a.mu.Unlock()
+	for _, s := range sessions {
+		s.setPlanCapable(planCapable)
+	}
 	return acpsdk.InitializeResponse{
 		ProtocolVersion: acpsdk.ProtocolVersion(acpsdk.ProtocolVersionNumber),
 		AgentInfo: &acpsdk.Implementation{

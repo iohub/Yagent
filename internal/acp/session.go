@@ -32,13 +32,17 @@ const directorAgentName = "director"
 // IDE 侧渲染全文比 TUI 更贵，而摘要足够看清"这个工具回了什么"。
 const maxToolResultBytes = 4096
 
-// Session 是一个 ACP 会话。id / cwd / mem 在 NewSession 时定下，其余字段都是"这一轮"的：
-// cancel 是正在跑的那一轮的 task ctx cancel（Agent.Cancel 会调它），streamed 记本轮是否
-// 已经流式发过 agent_message_chunk（收尾决定要不要补发 ai_response 的全文），filter 是把
-// 流式 <thought> 块渲染成 markdown 的状态机（标签会跨 chunk 边界，状态必须跨事件保留）。
+// Session 是一个 ACP 会话。id / cwd / mem 在 NewSession 时定下；cancel / streamed / filter
+// 是"这一轮"的（resetTurn 每轮清零）：cancel 是正在跑的那一轮的 task ctx cancel
+// （Agent.Cancel 会调它），streamed 记本轮是否已经流式发过 agent_message_chunk（收尾决定
+// 要不要补发 ai_response 的全文），filter 是把流式 <thought> 块渲染成 markdown 的状态机
+// （标签会跨 chunk 边界，状态必须跨事件保留）。
+//
+// 与之相对，plan* 那几个字段是**会话级**的：计划跨步、跨轮演进，resetTurn 刻意不重置
+// （理由见 resetTurn 里的注释）。
 //
 // filter 与 streamed 一样被两个 goroutine 碰（HandleEvent 在 dispatcher 消费 goroutine 上，
-// FlushThoughts 在 Prompt 主 goroutine 上），所以一律在 mu 里动。
+// FlushThoughts 在 Prompt 主 goroutine 上），所以一律在 mu 里动；plan 状态同样只在 mu 里动。
 type Session struct {
 	id    acpsdk.SessionId
 	cwd   string
@@ -49,15 +53,39 @@ type Session struct {
 	cancel   context.CancelFunc
 	streamed bool
 	filter   thoughtStreamFilter
+
+	// —— 计划（plan）状态：会话级，跨步跨轮演进，resetTurn 刻意不清（理由见那里）——
+	//
+	// planCapable：Initialize 里 client 是否声明了 clientCapabilities.plan（非 nil 即
+	// 支持 plan_update / plan_removed 两个 UNSTABLE 变体）。false 时降级用稳定的
+	// plan 变体（见 plan.go）。
+	planCapable bool
+	// planID：本会话固定的 plan 标识，同一 id 反复全量替换（见 plan.go 的 sessionPlanID）。
+	planID string
+	// planSent：本会话是否已经给客户端发过一份非空计划 —— plan_removed 的前置条件。
+	planSent bool
+	// planDigest：上一次发出的 entries 的摘要，用来跳过没变的计划：Director 每一步
+	// 都会把同一份 <thought> 块重新发一遍。
+	planDigest string
 }
 
 func newSession(id acpsdk.SessionId, cwd string, a *Agent) *Session {
 	return &Session{
-		id:    id,
-		cwd:   cwd,
-		mem:   memory.NewConversationMemory(300),
-		agent: a,
+		id:          id,
+		cwd:         cwd,
+		mem:         memory.NewConversationMemory(300),
+		agent:       a,
+		planCapable: a.clientPlanCapable(), // 取 Initialize 协商出来的当前值（协议不保证它先到）
+		planID:      sessionPlanID,
 	}
+}
+
+// setPlanCapable 更新本会话的 plan 能力。Initialize 协商出结果之后由 Agent 传播过来：
+// 协议没规定 Initialize 一定早于 session/new，晚到的能力也得让已有会话用上。
+func (s *Session) setPlanCapable(v bool) {
+	s.mu.Lock()
+	s.planCapable = v
+	s.mu.Unlock()
 }
 
 // ID / Cwd 是 Runner 实现方（含外部包）读得到的会话坐标。
@@ -84,6 +112,10 @@ func (s *Session) resetTurn() {
 	s.mu.Lock()
 	s.streamed = false
 	s.filter.Reset() // 上一轮的半截标签/块内缓冲不能污染新一轮
+	// 计划状态（planCapable / planID / planSent / planDigest）刻意**不**在这里重置：
+	// 一份任务是跨步、跨轮演进的（用户追问时 Director 还会接着同一份 plan 往下推），
+	// 每轮清零会让同一份计划被当成新计划重发一遍（IDE 里闪一下），plan_removed 的
+	// 前置条件也会失效。planID 更是整个会话一份 —— 换 id 只在 newSession 时发生。
 	s.mu.Unlock()
 }
 
@@ -110,9 +142,16 @@ func (s *Session) Consume(evt *messaging.MessageEvent) error {
 //
 // ai_chunk 不走 eventToUpdate：它是有状态流（<thought> 块会跨 chunk 边界），必须先喂
 // thoughtStreamFilter 再决定发什么（见 thought_markdown.go），所以单独分流。
+//
+// thinklink_entry 同理不进纯函数：计划要去重、要判断该不该发 plan_removed，判据依赖
+// 会话级状态（发过什么、client 支持哪种变体），入口是 handleThinklinkEntry（见 plan.go）。
 func (s *Session) HandleEvent(evt *messaging.MessageEvent) {
 	if evt != nil && string(evt.Type) == "ai_chunk" {
 		s.handleChunk(evt)
+		return
+	}
+	if evt != nil && string(evt.Type) == "thinklink_entry" {
+		s.handleThinklinkEntry(evt)
 		return
 	}
 	update, ok, marksStreamed := eventToUpdate(evt, s.streamedThisTurn())

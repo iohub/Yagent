@@ -22,6 +22,12 @@ func updateKind(u acpsdk.SessionUpdate) string {
 		return "tool_call_update"
 	case u.UserMessageChunk != nil:
 		return "user_message_chunk"
+	case u.Plan != nil:
+		return "plan"
+	case u.PlanUpdate != nil:
+		return "plan_update"
+	case u.PlanRemoved != nil:
+		return "plan_removed"
 	default:
 		return "other"
 	}
