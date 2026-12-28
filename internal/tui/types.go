@@ -93,11 +93,20 @@ type TimelineEntry struct {
 	// （status_update + phase=tool_args）。只在 running 的 LLMCall 条目上非零；
 	// 渲染期据此追加「生成参数 128KB · 12.3s」——耗时也取渲染期时间，不落字段。
 	ProgressBytes int
-	// ProgressPhase 是这条 running 条目收到的 status_update phase
-	// （llm.ToolArgsProgressPhase / llm.DelegateQueueProgressPhase）。渲染期由
-	// formatTimelineProgress 据此选文案：委派排队显示「等待委派槽 <耗时>」，耗时与
-	// ProgressBytes 那一支一样取渲染期时间（100ms tick 免费刷新），不落字段。
+	// ProgressPhase 是这条 running 条目收到的进度 phase
+	// （llm.ToolArgsProgressPhase / llm.DelegateQueueProgressPhase /
+	// llm.DelegateRunningProgressPhase）。渲染期由 formatTimelineProgress 据此选文案：
+	// 委派排队显示「等待委派槽 <耗时>」、委派在跑显示「委派执行中 agent=… 已运行 …」；
+	// 耗时一律取渲染期时间（100ms tick 免费刷新），不落字段 —— 委派执行那一支用
+	// ProgressSince 当起算点（拿到并发槽那一刻），心跳带的 running_ms 会把它校回真实值。
 	ProgressPhase string
+	// ProgressAgent 是委派执行进度（delegate_running / delegate_started）的目标 Agent 名：
+	// 时间线上那条工具行的 Agent 永远是 director，要显示「委派执行中 agent=devops」
+	// 只能靠 payload 这一份。
+	ProgressAgent string
+	// ProgressSince 是「委派执行中」的起算时刻（拿到并发槽那一刻）。零值 = 没有起算点，
+	// 此时渲染不显示「已运行 …」（而不是拿零时间去算出一个 5 万分钟的假耗时）。
+	ProgressSince time.Time
 }
 
 // IsMergeableTool判定該工具是否可以被合併到前一條同類條目中。

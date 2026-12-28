@@ -876,13 +876,16 @@ func formatTimelineDuration(d time.Duration) string {
 	return fmt.Sprintf("%.1fm", d.Minutes())
 }
 
-// formatTimelineProgress 是 running 条目上的进度注记，两种 phase 共用同一支耗时计算：
+// formatTimelineProgress 是 running 条目上的进度注记，三种 phase 共用这条渲染通道：
 //   - phase=delegate_queue：委派在等并发槽，形如「等待委派槽 12.3s」；
+//   - phase=delegate_running：委派已拿到槽位、子 Agent 在跑，形如
+//     「委派执行中 agent=devops tool=delegate_devops 已运行 4m12s」；
 //   - 有字节计数（ProgressBytes > 0）：模型正在生成长参数，形如「生成参数 128KB · 12.3s」。
 //
-// 耗时一律取**渲染期**时间（time.Since(e.Timestamp)）而不是事件里带的 waited_ms /
-// elapsed_ms：刷新由 renderTimelinePanel 的 hasRunning 短路 + 100ms tick 免费驱动，
-// 不必为秒数另发事件。
+// 耗时一律取**渲染期**时间（time.Since）而不是事件里带的 waited_ms / running_ms：
+// 刷新由 renderTimelinePanel 的 hasRunning 短路 + 100ms tick 免费驱动，不必为秒数另发
+// 事件。两条委派支的起算点不同 —— 排队从工具行开始（e.Timestamp），在跑从拿到并发槽
+// （e.ProgressSince）起算，否则排队等了 5 分钟会把执行时长算成 5 分钟。
 func formatTimelineProgress(e *TimelineEntry) string {
 	if e == nil {
 		return ""
@@ -894,6 +897,9 @@ func formatTimelineProgress(e *TimelineEntry) string {
 		}
 		return "等待委派槽 " + elapsed
 	}
+	if e.ProgressPhase == llm.DelegateRunningProgressPhase {
+		return formatDelegateRunningProgress(e)
+	}
 	if e.ProgressBytes <= 0 {
 		return ""
 	}
@@ -902,6 +908,45 @@ func formatTimelineProgress(e *TimelineEntry) string {
 		text += " · " + elapsed
 	}
 	return text
+}
+
+// formatDelegateRunningProgress 拼「委派执行中」那一行注记：agent / tool 来自 payload
+// （委派行的 Agent 恒为 director，看不出派给了谁），已运行时间从 ProgressSince 起算。
+// 缺 agent / tool / 起算点时对应那一段省略，而不是拼出「agent= tool= 已运行 0s」。
+func formatDelegateRunningProgress(e *TimelineEntry) string {
+	text := "委派执行中"
+	if e.ProgressAgent != "" {
+		text += " agent=" + e.ProgressAgent
+	}
+	if e.Name != "" {
+		text += " tool=" + e.Name
+	}
+	if !e.ProgressSince.IsZero() {
+		text += " 已运行 " + formatDelegateRunningDuration(time.Since(e.ProgressSince))
+	}
+	return text
+}
+
+// formatDelegateRunningDuration 是「委派执行中」的耗时文案（4m12s 这种读法）。
+// 不复用 formatTimelineDuration：那一支按 1 位小数分钟（4.2m）输出，用于工具耗时的
+// 紧凑列；执行中的委派要的是秒级读法 —— 现场那次 725 秒的空档正是靠「已运行」这个数
+// 看出来它到底停了多久。
+func formatDelegateRunningDuration(d time.Duration) string {
+	if d <= 0 {
+		return "0s"
+	}
+	if d < time.Second {
+		return formatTimelineDuration(d)
+	}
+	total := int(d / time.Second)
+	if total < 60 {
+		return fmt.Sprintf("%ds", total)
+	}
+	minutes, seconds := total/60, total%60
+	if seconds == 0 {
+		return fmt.Sprintf("%dm", minutes)
+	}
+	return fmt.Sprintf("%dm%ds", minutes, seconds)
 }
 
 // formatByteSize 把字节数压成人类可读的一档：B / KB / MB。

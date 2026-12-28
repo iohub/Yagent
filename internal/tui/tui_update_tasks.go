@@ -1060,11 +1060,24 @@ func (m *model) handleTaskEventMsg(msg taskEventMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// status_update 是「长耗时操作期间的进度」上报（payload 的 phase 区分是哪一种：
-	// tool_args = 模型正在生成长工具参数，delegate_queue = 委派在等并发槽）。它只更新
-	// 已存在的那条 running 条目，不落日志行 —— 每 2 秒一条的噪音会把正文冲走；认不出的
-	// phase 直接忽略，不能落到下面的兜底分支 append 一条空日志。
+	// tool_args = 模型正在生成长工具参数，delegate_queue = 委派在等并发槽，
+	// delegate_running = 委派已拿到槽位、子 Agent 在跑）。它只更新已存在的那条 running
+	// 条目，不落日志行 —— 每 2 秒一条的噪音会把正文冲走；认不出的 phase 直接忽略，
+	// 不能落到下面的兜底分支 append 一条空日志。
 	if msg.event.Type == llm.StatusUpdateEventType {
 		m.applyStatusProgress(msg.event)
+		return m, listenForEvents(m.eventCh)
+	}
+
+	// 委派生命周期（delegate_started / delegate_finished，见 llm/delegate_lifecycle.go）
+	// 只改时间线上那条 delegate_* 运行行的执行态：不落日志行 —— 落到下面 formatEventAsEntry
+	// 的 default 分支会打印一行 map[...] 噪音，而这两条事件每秒都可能来（并行委派）。
+	if msg.event.Type == llm.DelegateStartedEventType {
+		m.applyDelegateStarted(msg.event)
+		return m, listenForEvents(m.eventCh)
+	}
+	if msg.event.Type == llm.DelegateFinishedEventType {
+		m.applyDelegateFinished(msg.event)
 		return m, listenForEvents(m.eventCh)
 	}
 
@@ -1204,7 +1217,9 @@ func formatMCPStatusEvent(content interface{}) string {
 
 // applyStatusProgress 把一条 status_update 按 payload 的 phase 落到对应的 running 条目上：
 //   - phase=tool_args：该 Agent 当前 running 的 LLMCall 条目，写累计字节数（ProgressBytes）；
-//   - phase=delegate_queue：排队中的那条 delegate_* 工具行，标记 ProgressPhase（渲染期算耗时）。
+//   - phase=delegate_queue：排队中的那条 delegate_* 工具行，标记 ProgressPhase（渲染期算耗时）；
+//   - phase=delegate_running：已拿到并发槽、正在跑的那条 delegate_* 工具行，标记执行态
+//     （ProgressPhase + 目标 Agent + 起算时刻）。
 //
 // 认不出的 phase 与找不到匹配条目的情况都静默忽略：新建一条只有进度、没有调用的条目
 // 只会误导读者（事件先于 tool_call_start 到、或那一行被总线丢了）。
@@ -1218,6 +1233,8 @@ func (m *model) applyStatusProgress(ev *messaging.MessageEvent) {
 		m.applyToolArgsProgress(content, ev.From)
 	case llm.DelegateQueueProgressPhase:
 		m.applyDelegateQueueProgress(content)
+	case llm.DelegateRunningProgressPhase:
+		m.applyDelegateRunningProgress(content)
 	}
 }
 
@@ -1247,26 +1264,118 @@ func (m *model) applyToolArgsProgress(content map[string]interface{}, from strin
 // applyDelegateQueueProgress 把 status_update(phase=delegate_queue) 落到排队中的那条
 // delegate_* 工具行上。匹配坐标是工具名（payload 的 tool；缺失时按 agent 拼回
 // delegate_<agent>）而不是 Agent 字段 —— 委派行的 Agent 是 director，并行排队时
-// 两条 delegate_* 的 Agent 完全相同。取最近的一条 running 行（同一个工具的并发排队
-// 在时间线上本来就分辨不出谁是谁）。
+// 两条 delegate_* 的 Agent 完全相同。
 func (m *model) applyDelegateQueueProgress(content map[string]interface{}) {
-	tool := stringFromEventMap(content, "tool")
-	if tool == "" {
-		if agent := stringFromEventMap(content, "agent"); agent != "" {
-			tool = "delegate_" + agent
+	te := m.findRunningDelegateEntry(delegateToolNameFromContent(content), "")
+	if te == nil {
+		return
+	}
+	te.ProgressPhase = llm.DelegateQueueProgressPhase
+	m.timelineCacheKey = ""
+}
+
+// applyDelegateRunningProgress 把 status_update(phase=delegate_running) 落到正在跑的
+// 那条 delegate_* 工具行上：排队态切成执行态，并刷新「已运行」的起算点。
+//
+// 心跳每 30s 一条，只改这一行的进度字段（不新增行、不落日志）。起算点 = 收到心跳的
+// 时刻 - payload 带的 running_ms：发布侧的 running 从拿到并发槽起算，直接拿它做锚点，
+// 每次心跳都把渲染期 time.Since 的漂移校回真实值。匹配坐标与排队期同一套（工具名；
+// delegate_running 载荷不带 delegation_id，并行跑两个同名 delegate_* 时分不出谁是谁）。
+func (m *model) applyDelegateRunningProgress(content map[string]interface{}) {
+	te := m.findRunningDelegateEntry(delegateToolNameFromContent(content), "")
+	if te == nil {
+		return
+	}
+	te.ProgressPhase = llm.DelegateRunningProgressPhase
+	te.ProgressAgent = stringFromEventMap(content, "agent")
+	if running := time.Duration(intFromEventMap(content, "running_ms")) * time.Millisecond; running > 0 {
+		te.ProgressSince = time.Now().Add(-running)
+	} else if te.ProgressSince.IsZero() {
+		te.ProgressSince = time.Now()
+	}
+	m.timelineCacheKey = ""
+}
+
+// applyDelegateStarted 消费 delegate_started：把那条 delegate_* 工具行切到「委派执行中」。
+// payload 带 delegation_id（= 委派 call id = 那条工具行的 ID），先按它精确定位 ——
+// 并行跑两个同名 delegate_* 时只有 ID 能分辨谁是谁；缺失才退回按工具名。
+//
+// 注意 delegation_id 在 Content 里，不在 event.DelegationID：TUI 走的是 legacy
+// MessageConsumer（内部适配器 toMessageEvent 不带 DelegationID 字段），实测到达时
+// 该字段为空，按 payload 键名读才拿得到。
+func (m *model) applyDelegateStarted(ev *messaging.MessageEvent) {
+	content, ok := ev.Content.(map[string]interface{})
+	if !ok {
+		return
+	}
+	te := m.findRunningDelegateEntry(delegateToolNameFromContent(content), stringFromEventMap(content, "delegation_id"))
+	if te == nil {
+		return
+	}
+	te.ProgressPhase = llm.DelegateRunningProgressPhase
+	te.ProgressAgent = stringFromEventMap(content, "agent")
+	if te.ProgressSince.IsZero() {
+		te.ProgressSince = time.Now()
+	}
+	m.timelineCacheKey = ""
+}
+
+// applyDelegateFinished 消费 delegate_finished：把「委派执行中」的进度态清掉，避免那一行
+// 永远停在「已运行 …」。收尾的耗时 / 成功失败由紧随其后的 tool_call_result 落到
+// Duration / Status，这里不清条目本体（它其实还是 running 的，直到回执到达）。
+//
+// 有 delegation_id 就只按 ID 找：找不到说明那一行已经收尾了 —— 此时**不能**退回按
+// 工具名匹配，否则会把另一个并行的同名委派正在跑的进度态抹掉。
+func (m *model) applyDelegateFinished(ev *messaging.MessageEvent) {
+	content, ok := ev.Content.(map[string]interface{})
+	if !ok {
+		return
+	}
+	te := m.findRunningDelegateEntry(delegateToolNameFromContent(content), stringFromEventMap(content, "delegation_id"))
+	if te == nil {
+		return
+	}
+	te.ProgressPhase = ""
+	te.ProgressAgent = ""
+	te.ProgressSince = time.Time{}
+	m.timelineCacheKey = ""
+}
+
+// delegateToolNameFromContent 从委派进度 / 生命周期 payload 取工具名；缺失时按 agent
+// 拼回 delegate_<agent>（发布侧两个都带，这条是兜底）。
+func delegateToolNameFromContent(content map[string]interface{}) string {
+	if tool := stringFromEventMap(content, "tool"); tool != "" {
+		return tool
+	}
+	if agent := stringFromEventMap(content, "agent"); agent != "" {
+		return "delegate_" + agent
+	}
+	return ""
+}
+
+// findRunningDelegateEntry 找那条 running 的 delegate_* 工具行。delegationID 非空时只按
+// 工具行 ID（= 委派 call id）精确定位、找不到就返回 nil（不退回按名字：那会命中并行跑着
+// 的另一个同名委派）；为空时才按工具名取最近一条 running 行。
+func (m *model) findRunningDelegateEntry(tool, delegationID string) *TimelineEntry {
+	if delegationID != "" {
+		for i := len(m.timelineEntries) - 1; i >= 0; i-- {
+			te := m.timelineEntries[i]
+			if te.Kind == TimelineKindTool && te.Status == ToolStatusRunning && te.ID == delegationID {
+				return te
+			}
 		}
+		return nil
 	}
 	if tool == "" {
-		return
+		return nil
 	}
 	for i := len(m.timelineEntries) - 1; i >= 0; i-- {
 		te := m.timelineEntries[i]
 		if te.Kind == TimelineKindTool && te.Status == ToolStatusRunning && te.Name == tool {
-			te.ProgressPhase = llm.DelegateQueueProgressPhase
-			m.timelineCacheKey = ""
-			return
+			return te
 		}
 	}
+	return nil
 }
 
 // intFromEventMap 读一个数值字段：总线上的数字可能是 int（进程内直传），也可能是 float64。
