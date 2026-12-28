@@ -116,6 +116,12 @@ type DirectorAgent struct {
 	// config 的 validate() 按"键是否存在"落地，再折一次会让"显式关掉"变成关不掉。
 	toolResultMaxTokens int
 
+	// maxDelegationsPerTurn 是一个 turn 里能真正发起的 delegate_* 次数上限
+	// （[agent] max_delegations_per_turn）。与 toolResultMaxTokens 同一条约定：**0 有意义
+	// （不限制）**，所以这里不做归一化 —— 缺省就是 0，也等于旧行为。负数在 config 的
+	// validate() 里已被拒收，运行期见不到。
+	maxDelegationsPerTurn int
+
 	maxParallelDelegations int
 
 	// delegateQueueTimeout 是一次 delegate_* 调用在并发槽上的排队上限（归一化后恒 > 0）：
@@ -266,6 +272,8 @@ func NewDirectorAgent(p DirectorAgentParams) *DirectorAgent {
 		maxExitPayloadBytes: NormalizeMaxExitPayloadBytes(p.Config.Agent.MaxExitPayloadBytes),
 
 		toolResultMaxTokens: p.Config.Agent.ToolResultMaxTokens,
+
+		maxDelegationsPerTurn: p.Config.Agent.MaxDelegationsPerTurn,
 
 		maxParallelDelegations: NormalizeMaxParallelDelegations(p.Config.Agent.MaxParallelDelegations),
 
@@ -1071,6 +1079,7 @@ func (a *DirectorAgent) run(ctx context.Context, input string, mem *memory.Conve
 		IsParallelizableTool:     a.isToolParallelizable,
 		MaxExitPayloadBytes:      a.maxExitPayloadBytes,
 		ToolResultMaxTokens:      a.toolResultMaxTokens,
+		MaxDelegationsPerTurn:    a.maxDelegationsPerTurn,
 		ProjectID:                a.plannerProjectID(),
 		BoardID:                  a.boardIDForPlanner(),
 

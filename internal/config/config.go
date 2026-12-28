@@ -121,6 +121,14 @@ type AgentConfig struct {
 	// max_in_flight_requests 同一个坑 26），所以存在性记在 Config.toolResultMaxTokensKeyDefined。
 	ToolResultMaxTokens int `toml:"tool_result_max_tokens" json:"tool_result_max_tokens" yaml:"tool_result_max_tokens"`
 
+	// MaxDelegationsPerTurn 是一个 Director turn 里能**真正发起**的 delegate_* 次数上限。
+	// **0 = 不限制**（DefaultMaxDelegationsPerTurn，保持既有行为：一个 turn 想委派多少次都行），
+	// 所以"没写这个键"与"显式写 0"同义，不需要键存在性判定（与 tool_result_max_tokens 不同）。
+	// **负数在 validate() 里直接返回 error，不钳成 0** —— 与 tool_result_max_tokens 的"负数
+	// 钳 0"刻意相反，理由写在 validate 的那一段里：0 在这里同样表示"不限制"，把笔误钳成 0
+	// 等于把一次静默的"闸门整体失效"发给用户。
+	MaxDelegationsPerTurn int `toml:"max_delegations_per_turn" json:"max_delegations_per_turn" yaml:"max_delegations_per_turn"`
+
 	SpeakLang string `toml:"lang"`
 }
 
@@ -722,6 +730,18 @@ func (c *Config) validate() error {
 		c.Agent.ToolResultMaxTokens = 0
 	} else if !c.toolResultMaxTokensKeyDefined {
 		c.Agent.ToolResultMaxTokens = DefaultToolResultMaxTokens
+	}
+	// max_delegations_per_turn 的负数**拒收**（返回 error），与紧邻的 tool_result_max_tokens
+	// 的"负数钳成 0 并告警"刻意不同，不是漏了归一化：
+	//   - 两个键的 0 都表示"不限制"，但 tool_result_max_tokens 还有 DefaultToolResultMaxTokens(4000)
+	//     这个"程序保证默认值"兜底，钳成 0 只是退回一个显式存在的旧行为；
+	//   - max_delegations_per_turn 是**唯一**能收口"一个 turn 无限委派"的预算，没有任何默认
+	//     闸门（默认就是 0 = 不限）。把 -1 静默钳成 0，等于把一次配置笔误变成"限额整体失效"
+	//     且不留任何信号 —— 那正是这个键要消灭的形态（现场一个 turn 委派了 13 次）。
+	// 报错要求用户在"删掉键（=不限）"与"写正数"之间做一次显式选择。
+	if c.Agent.MaxDelegationsPerTurn < 0 {
+		return fmt.Errorf("[agent] max_delegations_per_turn must be >= 0 (0 = unlimited, i.e. the old behaviour), got %d",
+			c.Agent.MaxDelegationsPerTurn)
 	}
 	if c.Agent.DelegateIdleTimeout > 0 && c.LLM.Timeout > 0 && c.Agent.DelegateIdleTimeout <= c.LLM.Timeout {
 		slog.Warn("delegate_idle_timeout 不大于 LLM 调用超时，存在正常长推理被误杀的风险，建议 ≥ max(10m, llm_timeout+5m)",

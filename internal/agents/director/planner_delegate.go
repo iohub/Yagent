@@ -123,6 +123,15 @@ func (p *Planner) finishStepOrDelegate(step *plannerStep, i int, choice llm.Choi
 			return out
 		}
 
+		// 单 turn 委派次数上限（[agent] max_delegations_per_turn，判据与文案在
+		// planner_delegation_budget.go）。位置必须在 Tools.Call **之前** —— 超限时连调用都不发，
+		// 子 Agent 才不会被起起来；只拦 delegate_* ，非委派工具不受影响。
+		// 回执走失败分支（out.failed），且**不**调 RecordDelegation：被拒的这一发不占配额。
+		if budgetMsg, blocked := p.delegationBudgetRejection(tc.Function.Name); blocked {
+			out.result, out.failed = budgetMsg, true
+			return out
+		}
+
 		// 是否可执行由 runner 按注册表判定（未注册 → "Tool x not found"，
 		// 冷工具未取回 → 回吐 schema），这里不再拿一份可能已过时的声明快照当门控。
 		toolResult, err := p.cfg.Tools.Call(callCtx, tc.Function.Name, tc.Function.Arguments, tc.ID)

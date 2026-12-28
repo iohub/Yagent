@@ -38,6 +38,14 @@ const DefaultMaxInFlightRequests = 8
 // 必须与 agents/toolresult.DefaultMaxTokens 同值（聚合测试钉住）。
 const DefaultToolResultMaxTokens = 4000
 
+// DefaultMaxDelegationsPerTurn 是一个 Director turn 里能真正发起的 delegate_* 次数上限的默认值。
+//
+// **0 = 不限制**（既有行为：一个 turn 想委派多少次都行）。这个键与 tool_result_max_tokens
+// 的区别在于它没有任何默认闸门 —— "没写"与"写 0"同义，所以 validate() 不需要键存在性判定；
+// 而负数是非法的（validate 直接返回 error 而不是钳成 0，见那里的注释），因此常量只表达
+// "默认不限"这一条契约，不参与任何回填。
+const DefaultMaxDelegationsPerTurn = 0
+
 // DefaultCogToolTimeout 是认知类工具（deepthinking/design）LLM 预算的兜底下限。
 // 工具需要比普通 LLM 调用更长的预算：一次深度分析的输出常达数千 token，
 // 慢速/推理型模型的生成时间会超过全局 [llm].timeout。

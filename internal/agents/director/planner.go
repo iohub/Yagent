@@ -64,6 +64,18 @@ func (s *RunState) RecordDelegation(ok bool) {
 	}
 }
 
+// DelegationAttemptsUsed 是"本轮已真正发起的委派次数"的加锁读。
+//
+// 为什么要有这个方法而不是直接读字段：只读委派（delegate_repo / delegate_chat）会被
+// toolbatch 排进并行段，两个 worker 同时走进 executor 闭包时，一边在 RecordDelegation
+// 里写、另一边在这里读，裸读就是 data race。写侧本来就有锁（RecordDelegation），
+// 缺的只是读侧这一份。
+func (s *RunState) DelegationAttemptsUsed() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.DelegationAttempts
+}
+
 func (s *RunState) SetPendingSubAgentMemory(m *memory.SubAgentMemory) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -103,6 +115,12 @@ type PlannerConfig struct {
 	// （[agent] tool_result_max_tokens，门面层原样注入）。**0 = 不限制**：这里不做归一化，
 	// 缺省 4000 由 config 的 validate() 按"键是否存在"决定 —— 再折一次会让显式关掉关不掉。
 	ToolResultMaxTokens int
+
+	// MaxDelegationsPerTurn 是一个 turn 里能**真正发起**的 delegate_* 次数上限
+	// （[agent] max_delegations_per_turn，门面层原样注入）。**0/负数 = 不限制**（旧行为）：
+	// 负数在 config 的 validate() 里就被拒收（报错），所以运行期不会见到负值，这里只按
+	// "≤0 = 不限" 兜底。判据与拦截位置在 planner_delegation_budget.go / planner_delegate.go。
+	MaxDelegationsPerTurn int
 
 	// ProjectID 是写入侧闸门落 artifact 的主键，必须与 read_artifact 读取时同源
 	// （门面层注入 director.ComputeProjectID(项目路径)）。空串落 "default" 目录。

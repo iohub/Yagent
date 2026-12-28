@@ -132,7 +132,12 @@ func NormalizeDelegateQueueTimeout(d time.Duration) time.Duration {
 }
 
 // delegateQueueTimeoutError 是"排队等槽超时"的可读错误：它经 toolErr 通道变成一条
-// `Error: ...` 的 tool 结果回给模型，所以文案必须自带下一步动作（重试 / 降并行度）。
+// `Error: ...` 的 tool 结果回给模型，所以文案必须自带下一步动作。
+//
+// 旧的结尾是 "retry later or lower parallelism"，那是一个循环的入口：模型没有去重，
+// 看到"重试"就原样再发一次同一个委派，于是池子一满就变成"每一发都跑到超时"，现场确有此形态。
+// 现在改成"这次没起子 Agent，用已有结果推进"——"lower parallelism" 对模型也不是可执行动作
+// （那是 [agent] max_parallel_delegations，得人改配置）。
 type delegateQueueTimeoutError struct {
 	waited   time.Duration
 	parallel int
@@ -140,7 +145,10 @@ type delegateQueueTimeoutError struct {
 
 func (e *delegateQueueTimeoutError) Error() string {
 	return fmt.Sprintf(
-		"delegate queue timeout: waited %s for a free delegation slot (max_parallel_delegations=%d); retry later or lower parallelism.",
+		"delegate queue timeout: waited %s for a free delegation slot (max_parallel_delegations=%d); "+
+			"this call was NOT executed and no sub-agent was started. "+
+			"Continue with the results you already have (finish with plain text or agent_exit), "+
+			"or delegate a different agent only if you can make progress without the result of this one.",
 		e.waited.Round(time.Millisecond), e.parallel)
 }
 

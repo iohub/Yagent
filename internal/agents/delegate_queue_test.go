@@ -49,6 +49,8 @@ func TestNormalizeDelegateQueueTimeout(t *testing.T) {
 }
 
 // 池子占满 + 超时：错误文案必须自带下一步动作，且**不能**动别人占着的格子。
+// 文案同时不许出现诱导重发的措辞 —— 旧的结尾 "retry later or lower parallelism" 会让模型
+// 原样重发同一发委派（它没有去重），池子一满就变成"每一发都跑到超时"的循环。
 func TestAcquireDelegateSlot_TimeoutReturnsReadableError(t *testing.T) {
 	pool := make(chan struct{}, 1)
 	pool <- struct{}{} // 有人在跑
@@ -60,13 +62,21 @@ func TestAcquireDelegateSlot_TimeoutReturnsReadableError(t *testing.T) {
 	if release != nil {
 		t.Error("超时不该返回释放函数（释放一个从未取得的格子会吃掉别人的）")
 	}
+	// 有用的诊断信息一个都不能丢：等多久 + 槽位上限；外加"这次没起子 Agent"。
 	for _, want := range []string{
 		"delegate queue timeout",
+		"waited ",
 		"max_parallel_delegations=1",
-		"retry later or lower parallelism",
+		"no sub-agent was started",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("错误文案缺 %q：%q", want, err.Error())
+		}
+	}
+	lower := strings.ToLower(err.Error())
+	for _, banned := range []string{"retry", "try again", "later", "lower parallelism"} {
+		if strings.Contains(lower, banned) {
+			t.Errorf("错误文案含诱导重发的措辞 %q：%q", banned, err.Error())
 		}
 	}
 	var qe *delegateQueueTimeoutError

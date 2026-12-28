@@ -128,6 +128,13 @@ tool_result_max_tokens = 4000    # token budget for ONE tool result committed to
                                  # the budget plus a reference line the model can read_artifact back.
                                  # 0 = no limit (old behaviour: a 6439-entry list_dir went in verbatim
                                  # and pushed the next input_tokens from 12K to 194K).
+max_delegations_per_turn = 0     # cap on how many delegate_* calls ONE Director turn may actually start.
+                                 # 0 = unlimited (the default: a single turn once delegated 13 times and
+                                 # ran for 44 minutes). A positive N makes the (N+1)-th delegate_* call
+                                 # fail back to the model without starting a sub-agent, telling it to wrap
+                                 # up with the results it already has. A NEGATIVE value is rejected by
+                                 # validate() with an error — it is NOT clamped to 0, because 0 means
+                                 # "no cap" and clamping would silently drop the limit you asked for.
 lang = ""                    # answer language, e.g. "Chinese" / "English"; empty = no instruction injected
 # Delegation watchdog. When omitted, idle threshold = max(10m, [llm] timeout + 5m); it must
 # stay above the longest heartbeat-free step or healthy long reasoning gets killed.
