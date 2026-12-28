@@ -2,19 +2,43 @@ package agents
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"yagent/internal/compression"
 	"yagent/internal/config"
 	"yagent/internal/llm"
 	"yagent/internal/memory"
+	"yagent/internal/models"
 	"yagent/internal/thinklink"
 	"yagent/internal/tools"
 )
 
 // 本包的测试二进制不调用 models.Load，目录未加载时 ContextWindow 恒为 0，
-// 因此 ResolveThreshold 会直接采用 Compression.Threshold —— 下面的极小阈值可用。
+// 于是第一档（软阈值）直接采用 Compression.Threshold —— 下面的极小阈值可用。
+// 第二/三档的门是 hard：未知窗口时是 180000，小夹具够不到；需要它们可达的用例
+// 用 loadTinyWindowCatalog 注入一个只含 test/tiny-window 的微型目录把窗口缩下来。
+
+// tinyWindowModel 是微型窗口目录里的测试模型名（只在本文件用，不与其它用例的模型名相撞）。
+const tinyWindowModel = "test/tiny-window"
+
+// loadTinyWindowCatalog 注入只含 tinyWindowModel、窗口为 window 的模型目录。
+// 窗口 100 ⇒ soft = min(configured, 75)、hard = min(180000, 90) = 90，极小夹具即可触发第二/三档。
+// 目录是包级全局状态：用例结束必须还原成空目录（本包平时就是未加载状态），
+// 免得后续用例意外命中窗口。本包没有 t.Parallel 的压缩用例，串行即可。
+func loadTinyWindowCatalog(t *testing.T, window int) {
+	t.Helper()
+	body := fmt.Sprintf(`{%q: {"limit": {"context": %d}}}`, tinyWindowModel, window)
+	if err := models.Load(fstest.MapFS{models.CatalogPath: &fstest.MapFile{Data: []byte(body)}}); err != nil {
+		t.Fatalf("models.Load() error = %v", err)
+	}
+	t.Cleanup(func() {
+		_ = models.Load(fstest.MapFS{models.CatalogPath: &fstest.MapFile{Data: []byte("{}")}})
+	})
+}
 
 func ultimateEvents(t *testing.T, pub *spyPublisher) []map[string]interface{} {
 	t.Helper()
@@ -150,6 +174,18 @@ func TestRunAgentLoop_CompressionEventFeedsTUIPanel(t *testing.T) {
 	if rec.TokensBefore <= rec.TokensAfter {
 		t.Errorf("tokens %d → %d，压缩前的规模没记进去", rec.TokensBefore, rec.TokensAfter)
 	}
+
+	// 3) 诊断字段必须真落进 rollout（子 Agent 侧的 compacted 写点与 Director 同源）：
+	// 事后看文件就能知道这条记录是按哪个阈值、对哪个模型判出来的、本地估了多少。
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read rollout: %v", err)
+	}
+	for _, want := range []string{`"reason":"threshold"`, `"threshold":60`, `"model":"mock-model"`, `"estimated_tokens":`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("compacted 记录缺少诊断字段 %s", want)
+		}
+	}
 }
 
 // TestRunAgentLoop_UltimateCompressionNeedsFlagAndStore 第三档的两个条件缺一不可：
@@ -169,8 +205,12 @@ func TestRunAgentLoop_UltimateCompressionNeedsFlagAndStore(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			// 第二/三档的门是 hard：微型窗口（100）⇒ hard = 90，系统提示本身（≈400 token）
+			// 就超过它，于是"紧急压缩后系统提示仍超 hard"这一条仍然把第三档逼出来。
+			loadTinyWindowCatalog(t, 100)
 			pub := &spyPublisher{}
 			mock := textOnlyMock("done")
+			mock.model = tinyWindowModel
 
 			cfg := ExecutorConfig{
 				// 系统提示必须大到第二档也压不进阈值：第二档只截 user 消息，
@@ -266,8 +306,11 @@ func TestRunAgentLoop_RecordsThoughtPlanIntoThinkLink(t *testing.T) {
 // Coding 的 delegate_browser 共用，而 RebuildPrompt 会保留全部用户输入：
 // store 若跨委派复用，第二次终极压缩会把第一次的任务一起塞回上下文。
 func TestBrowserAgent_UltimateCompressionIsPerDelegation(t *testing.T) {
+	// 同 TestRunAgentLoop_UltimateCompressionNeedsFlagAndStore：第三档要可达，hard 必须小到
+	// 系统提示一档就超过它 —— 用微型窗口目录把 hard 压到 90。
+	loadTinyWindowCatalog(t, 100)
 	pub := &spyPublisher{}
-	mock := &mockLLM{responses: []*llm.Response{
+	mock := &mockLLM{model: tinyWindowModel, responses: []*llm.Response{
 		{Choices: []llm.Choice{{Content: "first done"}}},
 		{Choices: []llm.Choice{{Content: "second done"}}},
 	}}

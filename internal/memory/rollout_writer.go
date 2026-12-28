@@ -409,8 +409,49 @@ func (w *RolloutWriter) WriteCompacted(payload CompactedPayload) error {
 	return w.writeEnvelope("compacted", payload)
 }
 
-// WriteTokenCount 写入 token_count 事件，自动累计 total 用量
+// TokenCountDiag 是 token_count 事件的计量诊断附注（omitempty：零值不写键，旧日志与读侧不受影响）。
+// 回答的是"这一步的压缩判定用哪套口径、本地估算偏了多少、是否已经降级"。
+type TokenCountDiag struct {
+	ProviderTokens    int64   // provider 报的 TotalInputTokens
+	PrefixTokens      int64   // 增量计量基数（上一步实测；不可用时是 LastInput floor）
+	EstimatedTokens   int     // 整份消息列表的本地估算
+	Bias              float64 // provider 实测 / 本地估算；任一侧 ≤0 时留 0
+	FallbackEngaged   bool    // 本进程的 token 估算已降级为 len(text)/4
+	CachedInputTokens int64   // 本步缓存命中的输入 token
+}
+
+// diagMap 把诊断附注转成 map 并逐键 omitempty（零值不写）。
+func (d TokenCountDiag) diagMap() map[string]interface{} {
+	m := map[string]interface{}{}
+	if d.ProviderTokens > 0 {
+		m["provider_tokens"] = d.ProviderTokens
+	}
+	if d.PrefixTokens > 0 {
+		m["prefix_tokens"] = d.PrefixTokens
+	}
+	if d.EstimatedTokens > 0 {
+		m["estimated_tokens"] = d.EstimatedTokens
+	}
+	if d.Bias > 0 {
+		m["bias"] = d.Bias
+	}
+	if d.FallbackEngaged {
+		m["fallback_engaged"] = true
+	}
+	if d.CachedInputTokens > 0 {
+		m["cached_input_tokens"] = d.CachedInputTokens
+	}
+	return m
+}
+
+// WriteTokenCount 写入 token_count 事件，自动累计 total 用量（不带诊断附注）
 func (w *RolloutWriter) WriteTokenCount(promptTokens, completionTokens, totalTokens, cacheCreationTokens, cacheReadTokens int64) error {
+	return w.WriteTokenCountWithDiag(promptTokens, completionTokens, totalTokens, cacheCreationTokens, cacheReadTokens, TokenCountDiag{})
+}
+
+// WriteTokenCountWithDiag 写入 token_count 事件并附带计量诊断。
+// 诊断挂在 info.diagnostics 下，rollout.md 规定的 total_token_usage / last_token_usage 形状保持不变。
+func (w *RolloutWriter) WriteTokenCountWithDiag(promptTokens, completionTokens, totalTokens, cacheCreationTokens, cacheReadTokens int64, diag TokenCountDiag) error {
 	if !w.enabled || promptTokens <= 0 && completionTokens <= 0 {
 		return nil
 	}
@@ -436,6 +477,9 @@ func (w *RolloutWriter) WriteTokenCount(promptTokens, completionTokens, totalTok
 			"output_tokens":       completionTokens,
 			"total_tokens":        totalTokens,
 		},
+	}
+	if d := diag.diagMap(); len(d) > 0 {
+		info["diagnostics"] = d
 	}
 
 	return w.writeEnvelope("event_msg", EventMsg{

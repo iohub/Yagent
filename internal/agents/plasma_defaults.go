@@ -36,7 +36,8 @@ func PlasmaDefaults(cfg *config.Config) plasma.Defaults {
 	if v := strings.TrimSpace(cfg.Routing.Baselines["meta"]); v != "" {
 		d.Tier = v
 	}
-	d.CompressionEnabled = cfg.EnhancedCommander.EnableContextCompression
+	// 走访问器：enable_context_compression 缺省为开（未设置 → true，显式 false → false）。
+	d.CompressionEnabled = cfg.EnhancedCommander.ContextCompressionEnabled()
 	if v := cfg.EnhancedCommander.ToolResultKeepTokens; v > 0 {
 		d.KeepToolResultTokens = v
 	}

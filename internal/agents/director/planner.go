@@ -102,6 +102,13 @@ type PlannerConfig struct {
 	// BoardID 是本次任务的便签板；空串表示便签板不可用
 	// （YAGENT_BLACKBOARD=0，或 Director 还没装配 board）。见 board_index.go 的不变量。
 	BoardID string
+
+	// ConfigPath 是本次运行实际加载的配置文件路径（可见时；llm.Client.ConfigPath 是运行期唯一
+	// 真相）。只用于会话启动的配置快照取证，空串表示不可见。
+	ConfigPath string
+	// CompressionExplicitlyDisabled 记录 [enhanced_commander] enable_context_compression 是否被
+	// **显式**写成 false（与"缺省启用"分开记，见 config.EnhancedCommanderConfig）。
+	CompressionExplicitlyDisabled bool
 }
 
 // Resumption 是"这一轮不是新任务，而是把上一次停在委派里的活儿接着做完"的凭据。

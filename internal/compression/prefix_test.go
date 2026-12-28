@@ -111,14 +111,14 @@ func TestPrefixTotalCountsReasoningAndArgs(t *testing.T) {
 func TestPrefixRefresh(t *testing.T) {
 	usage := &llm.TokenUsage{TotalInputTokens: 4000}
 	withUsage := &llm.Response{Usage: usage}
-	errors := []struct {
+	failCases := []struct {
 		name string
 		err  error
 	}{
 		{"调用失败保留旧基数", errors.New("http 500")},
 		{"ctx 超时也保留旧基数", context.DeadlineExceeded},
 	}
-	for _, tc := range errors {
+	for _, tc := range failCases {
 		t.Run(tc.name, func(t *testing.T) {
 			old := Prefix{Tokens: 4000, Len: 3}
 			if got := old.Refresh(withUsage, tc.err, 9); got != old {
@@ -142,8 +142,52 @@ func TestPrefixRefresh(t *testing.T) {
 		})
 	}
 
-	if got := (Prefix{Tokens: 1, Len: 1}).Refresh(withUsage, nil, 9); got != (Prefix{Tokens: 4000, Len: 9}) {
-		t.Errorf("Refresh = %+v, want {4000, 9}", got)
+	// 作废只作废**增量计量**（Tokens/Len），LastInput floor 必须留下：
+	// 否则"网关少报一次 usage + 本地估算偏低"就能把一个已超阈的会话放行。
+	if got := (Prefix{Tokens: 4000, Len: 3, LastInput: 4000}).Refresh(&llm.Response{}, nil, 9); got != (Prefix{LastInput: 4000}) {
+		t.Errorf("Refresh = %+v, want 只保留 LastInput floor（Tokens/Len 置零）", got)
+	}
+	// 调用失败那条路原样保留（含 LastInput）。
+	old := Prefix{Tokens: 4000, Len: 3, LastInput: 4000}
+	if got := old.Refresh(withUsage, errors.New("http 500"), 9); got != old {
+		t.Errorf("Refresh = %+v, want 原样保留 %+v", got, old)
+	}
+
+	// 成功响应把 sentLen 与 LastInput 一起刷新。
+	if got := (Prefix{Tokens: 1, Len: 1}).Refresh(withUsage, nil, 9); got != (Prefix{Tokens: 4000, Len: 9, LastInput: 4000}) {
+		t.Errorf("Refresh = %+v, want {Tokens:4000, Len:9, LastInput:4000}", got)
+	}
+}
+
+// TestPrefixLastInputFloor 钉住 floor 语义：LastInput 是 provider 最近一次实测的输入规模，
+// 增量计量不可用（Tokens=0 或 Len 越界）时判定仍不得低于它 —— 这是"provider 已经报过超阈"
+// 不被偏低本地估算（尤其 tiktoken 降级成 len/4）放行的唯一保障。
+// Total 本身语义不变（stats 与面板仍用本地/增量口径），floor 只在 Effective/OverThreshold 生效。
+func TestPrefixLastInputFloor(t *testing.T) {
+	msgs := []llm.Message{
+		{Role: llm.RoleSystem, Content: "system"},
+		{Role: llm.RoleUser, Content: "task"},
+	}
+	local := EstimateMessagesTokens(msgs)
+
+	// 增量计量不可用、只剩 LastInput：判定必须被 floor 顶上去。
+	floor := Prefix{LastInput: 200000}
+	if floor.Total(msgs) != local {
+		t.Errorf("Total 语义被改了：= %d, want 本地估算 %d（floor 只进判定）", floor.Total(msgs), local)
+	}
+	if floor.Effective(msgs) != 200000 {
+		t.Errorf("Effective = %d, want floor 200000", floor.Effective(msgs))
+	}
+	if !OverThreshold(msgs, floor, 180000) {
+		t.Error("OverThreshold(floor 200000, 阈值 180000) = false，floor 没生效（超阈被本地估算放行）")
+	}
+	if OverThreshold(msgs, Prefix{}, 180000) {
+		t.Error("没有 floor 时不该超阈（夹具的本地估算必须远小于阈值）")
+	}
+	// 增量计量可用时 floor 与它取大，不会把已经更大的 Total 压低。
+	usable := Prefix{Tokens: 300000, Len: 1, LastInput: 200000}
+	if usable.Effective(msgs) != usable.Total(msgs) {
+		t.Errorf("Effective = %d, want Total %d（floor 比 Total 小时不参与）", usable.Effective(msgs), usable.Total(msgs))
 	}
 }
 

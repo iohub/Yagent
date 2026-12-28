@@ -73,10 +73,16 @@ func truncationNote(originalTokens, keepTokens int) string {
 type Prefix struct {
 	Tokens int64 // 0 = 没有可用计量
 	Len    int   // 该计量覆盖 messages 的前 Len 条
+	// LastInput 是 provider **最近一次成功响应**报的 TotalInputTokens。它与 Tokens 的区别是生命周期：
+	// 即便后面那一步网关没报 usage（Tokens/Len 置零回落本地估算）、或消息列表被改写变短让 usable
+	// 变 false，LastInput 也不清零 —— 只在压缩把列表整段重写之后由调用方显式重置 Prefix{}。
+	// 它给判定做 floor：本地估算（尤其 tiktoken 降级成 len/4 时）会系统性低估，
+	// 有了它，"provider 已经报过超阈"就不可能被一个偏低的本地估算放行。
+	LastInput int64
 }
 
-// usable 报告这份计量对当前消息列表是否还可用。Total 与第一档的口径选择共用它，
-// 免得两处回落条件写漂 —— 写漂的表现是"判定用一个数、stats 用另一个数"。
+// usable 报告这份增量计量对当前消息列表是否还可用（只影响 Total 的算法选择，
+// 判定还要叠加 Effective 的 LastInput floor —— 两处共用这一个条件，免得写漂）。
 func (p Prefix) usable(messages []llm.Message) bool {
 	return p.Tokens > 0 && p.Len > 0 && p.Len <= len(messages)
 }
@@ -98,27 +104,71 @@ func (p Prefix) Total(messages []llm.Message) int {
 	return int(p.Tokens) + EstimateMessagesTokens(messages[p.Len:])
 }
 
+// Effective 是"是否超阈"的唯一判定数：增量计量 Total 与 provider 最近一次实测 LastInput 取大。
+// Total 本身的语义不动（它仍是"这一版消息列表"的估算，stats 与 TUI 面板都用它）；
+// floor 只在判定层生效 —— LastInput 可能比当前列表大（列表被改写变短、或缺了 usage 那一步）。
+func (p Prefix) Effective(messages []llm.Message) int {
+	total := p.Total(messages)
+	if floor := int(p.LastInput); floor > total {
+		return floor
+	}
+	return total
+}
+
 // OverThreshold 是触发判定的唯一实现：严格大于（等于阈值不触发）。
 // 两个循环的四个判定点都走这里，不要再抄一份 `EstimateMessagesTokens(...) > threshold`
 // —— 抄开的表现是"子 Agent 与 Director 的触发时机不一致"。
 func OverThreshold(messages []llm.Message, prefix Prefix, threshold int) bool {
-	return prefix.Total(messages) > threshold
+	return prefix.Effective(messages) > threshold
+}
+
+// Diag 是一次压缩/计量判定的诊断快照，落进 rollout 供事后取证。
+type Diag struct {
+	PrefixTokens    int64   // provider 最近一次实测的输入 token
+	EstimatedTokens int     // 整份消息列表的本地估算
+	Bias            float64 // provider 实测 / 本地估算；任一侧 ≤0 时留 0
+}
+
+// Diagnose 取当前测量口径的诊断快照。
+//   - PrefixTokens：上一步计量优先（Tokens），计量不可用时用 LastInput floor；
+//   - EstimatedTokens：整份消息列表的本地估算；
+//   - Bias：provider 实测 / 本地估算，估算 ≤0 或 provider ≤0 时留 0（"没有可比的数"）。
+//
+// ⚠️ 它会扫一遍全量 tiktoken：只在"真的要做判定/记账"处调用（压缩写点、token_count），
+// 别在每一步的循环顶部无条件调用。手里已经有估算值（如 *_stats.OriginalTokens）时用 DiagFor。
+func Diagnose(p Prefix, messages []llm.Message) Diag {
+	return DiagFor(p, EstimateMessagesTokens(messages))
+}
+
+// DiagFor 与 Diagnose 同义，但直接接收已经算好的本地估算值 ——
+// 压缩三档各自手里都有 OriginalTokens，不必为诊断再扫一遍全量 tiktoken。
+func DiagFor(p Prefix, estimated int) Diag {
+	prefixTokens := p.Tokens
+	if prefixTokens <= 0 {
+		prefixTokens = p.LastInput
+	}
+	d := Diag{PrefixTokens: prefixTokens, EstimatedTokens: estimated}
+	if estimated > 0 && prefixTokens > 0 {
+		d.Bias = float64(prefixTokens) / float64(estimated)
+	}
+	return d
 }
 
 // Refresh 按一次调用的结果推进计量口径，两个循环（及其重试路径）共用这一条规则：
 //
 //   - 调用失败 → 原样保留：重试发的是同一份 messages，旧基数只会偏大（更早触发）；
-//   - 成功但网关没报 usage（或报了 0）→ 作废，下一步回落到全量本地估算；
-//   - 成功且带回 usage → 以 sentLen 为新边界。sentLen 必须是**这次送出去的外层消息条数**，
-//     在追加 assistant 回复与工具结果之前取。
+//   - 成功但网关没报 usage（或报了 0）→ 迭代计量作废（Tokens/Len 置零，回落到全量本地估算），
+//     但 LastInput 保留：它是 provider 最近一次实测的规模，floor 不能因为这一次没报 usage 就凭空消失；
+//   - 成功且带回 usage → 以 sentLen 为新边界，LastInput 同步刷新。sentLen 必须是**这次送出去的
+//     外层消息条数**，在追加 assistant 回复与工具结果之前取。
 func (p Prefix) Refresh(resp *llm.Response, callErr error, sentLen int) Prefix {
 	if callErr != nil {
 		return p
 	}
 	if resp == nil || resp.Usage == nil || resp.Usage.TotalInputTokens <= 0 {
-		return Prefix{}
+		return Prefix{LastInput: p.LastInput}
 	}
-	return Prefix{Tokens: resp.Usage.TotalInputTokens, Len: sentLen}
+	return Prefix{Tokens: resp.Usage.TotalInputTokens, Len: sentLen, LastInput: resp.Usage.TotalInputTokens}
 }
 
 // EstimateMessagesTokens 遍历消息列表，累加各消息的 token 估算值。

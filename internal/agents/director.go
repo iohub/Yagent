@@ -1002,6 +1002,11 @@ func (a *DirectorAgent) run(ctx context.Context, input string, mem *memory.Conve
 		IsParallelizableTool:     a.isToolParallelizable,
 		MaxExitPayloadBytes:      a.maxExitPayloadBytes,
 		BoardID:                  a.boardIDForPlanner(),
+
+		// 会话启动的配置快照取证用（不参与任何判定）：配置路径可见性不保证，
+		// "显式关掉压缩"与"缺省启用"必须分开记。
+		ConfigPath:                    a.loadedConfigPath(),
+		CompressionExplicitlyDisabled: a.EnhancedCommanderCfg.ContextCompressionExplicitlyDisabled(),
 	}
 
 	planner := director.NewPlanner(cfg, state)
@@ -1028,6 +1033,15 @@ func (a *DirectorAgent) run(ctx context.Context, input string, mem *memory.Conve
 	})
 	a.carryOverMaterialized()
 	return result.Text, err
+}
+
+// loadedConfigPath 是本次运行实际加载的配置文件路径。唯一运行期真相是 llm.Client.ConfigPath
+// （启动时由 main 写入）；client 缺失（某些测试直接造 DirectorAgent）时返回空串表示不可见。
+func (a *DirectorAgent) loadedConfigPath() string {
+	if a.llmClient != nil {
+		return a.llmClient.ConfigPath
+	}
+	return ""
 }
 
 func (a *DirectorAgent) resolveTool(name string) (*tools.Adapter, tools.ToolState) {

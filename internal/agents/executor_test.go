@@ -19,6 +19,8 @@ import (
 type mockLLM struct {
 	responses []*llm.Response
 	callCount int
+	// model 覆盖 Model() 的返回值（默认 "mock-model"）。需要命中模型目录窗口的用例用它。
+	model string
 }
 
 func (m *mockLLM) GenerateContent(ctx context.Context, messages []llm.Message, tools []llm.ToolDef, opts *llm.CallOptions) (*llm.Response, error) {
@@ -31,6 +33,9 @@ func (m *mockLLM) GenerateContent(ctx context.Context, messages []llm.Message, t
 }
 
 func (m *mockLLM) Model() string {
+	if m.model != "" {
+		return m.model
+	}
 	return "mock-model"
 }
 

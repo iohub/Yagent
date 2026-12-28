@@ -112,7 +112,10 @@ func TestPlannerRun_TriggerUsesProviderMeasurement(t *testing.T) {
 // 第二档重写列表之后，紧跟其后的第三档判定不能继续沿用刚作废的基数。
 // 两个循环里各有一份清零，只测一边就是留一半没闸。
 func TestPlannerRun_MeasurementInvalidatedAfterRewrite(t *testing.T) {
-	const reported = 4000
+	// 第二档（emergency）的门是 hard：未知模型窗口时是 180000 —— 基数必须超过它
+	// 第二档才可达（阈值 2000 只压第一档的软阈值）。第三档判定才是本用例的靶子：
+	// 基数若没被清零，重写后的短列表还会贴着 18 万+ 的旧基数再触发一次 ultimate。
+	const reported = int64(compression.DefaultContextCompressionHardThreshold) + 1000
 	bigResult := strings.Repeat("observed output line that is quite long. ", 300)
 
 	eng := &fakePlannerLLM{steps: []fakeLLMStep{
@@ -141,7 +144,7 @@ func TestPlannerRun_MeasurementInvalidatedAfterRewrite(t *testing.T) {
 		t.Fatalf("Run() error = %v", err)
 	}
 	if pub.count("context_emergency_compressed") == 0 {
-		t.Fatalf("第二档没触发，夹具不成立（基数 %d、阈值 2000）", reported)
+		t.Fatalf("第二档没触发，夹具不成立（基数 %d、硬阈值 %d）", reported, compression.DefaultContextCompressionHardThreshold)
 	}
 	if n := pub.count("context_ultimate_compressed"); n != 0 {
 		t.Errorf("第三档触发 %d 次, want 0 —— 刚被第二档重写的列表又贴上了作废的计量基数", n)

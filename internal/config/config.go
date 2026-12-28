@@ -493,6 +493,7 @@ func LoadFromFile(path string) (*Config, error) {
 	warnRemovedKeys(md)
 	cfg.gitCheckpointSectionDefined = sectionHasDecodedKey(md, "git_checkpoint")
 	cfg.ultimateCompressionKeyDefined = md.IsDefined("enhanced_commander", "enable_ultimate_compression")
+	cfg.EnhancedCommander.contextCompressionKeyDefined = md.IsDefined("enhanced_commander", "enable_context_compression")
 	cfg.inFlightKeyDefined = md.IsDefined("llm", "max_in_flight_requests")
 	// 没有 [browser] 段（或只剩旧栈失效键）时按"整表缺省"填默认值：enabled 零值是 false，靠它判断等于把新能力静默关掉。
 	cfg.browserSectionDefined = browserSectionConfigured(md)
@@ -765,6 +766,15 @@ func (c *Config) validate() error {
 	if !c.ultimateCompressionKeyDefined {
 		c.EnhancedCommander.EnableUltimateCompression = true
 	}
+	// enable_context_compression 同样是"缺省为开"：没写 → 写回生效值 true（保证事后读字段的路径口径一致）；
+	// 显式 false → 留 false 并说清楚后果，别让"压缩为什么没生效"变成事后猜谜。
+	if !c.EnhancedCommander.contextCompressionKeyDefined {
+		c.EnhancedCommander.EnableContextCompression = true
+	} else if !c.EnhancedCommander.EnableContextCompression {
+		slog.Warn("主动上下文压缩已禁用，仅保留超限兜底",
+			"key", "enhanced_commander.enable_context_compression",
+			"hint", "删掉该键或设为 true 即恢复缺省启用")
+	}
 
 	if !c.browserSectionDefined {
 		c.Browser = DefaultBrowserConfig()
@@ -897,7 +907,16 @@ func (c *Config) validate() error {
 
 type EnhancedCommanderConfig struct {
 	// Enable 已删：压缩曾经要 enable && enable_context_compression 同时为真，而模板把两个都写成 false —— 只留这个描述性的键。
+	//
+	// EnableContextCompression 缺省为**开**：Go 零值 false 分不出"没写这个键"与"显式 false"，
+	// 所以存在性记在 contextCompressionKeyDefined（LoadFromFile 从解码元数据写入），
+	// 读取一律走 ContextCompressionEnabled()（别直接读字段 —— 字段本身分不出这两者）。
+	// validate() 会把缺省值写回字段本身，保证事后读字段的路径（plasma 默认值等）口径一致。
 	EnableContextCompression bool `toml:"enable_context_compression" json:"enable_context_compression"`
+
+	// contextCompressionKeyDefined 记录 TOML 里是否写过 enable_context_compression。
+	// 未导出：它不是一个可配置项，只是存在性标记（BurntSushi/toml 忽略未导出字段）。
+	contextCompressionKeyDefined bool
 
 	ContextCompressionThreshold int `toml:"context_compression_threshold" json:"context_compression_threshold"`
 
@@ -906,6 +925,21 @@ type EnhancedCommanderConfig struct {
 	EnableUltimateCompression bool `toml:"enable_ultimate_compression" json:"enable_ultimate_compression"`
 
 	UltimateCompressionKeepPlans int `toml:"ultimate_compression_keep_plans" json:"ultimate_compression_keep_plans"`
+}
+
+// ContextCompressionEnabled 是主动上下文压缩总开关的**唯一**读取口径：
+// 没写 enable_context_compression → true（缺省启用）；显式 false → false。
+func (e EnhancedCommanderConfig) ContextCompressionEnabled() bool {
+	if !e.contextCompressionKeyDefined {
+		return true
+	}
+	return e.EnableContextCompression
+}
+
+// ContextCompressionExplicitlyDisabled 报告配置里是否**显式**写了
+// enable_context_compression = false（诊断用：把"用户主动关掉"与"缺省启用"分开记）。
+func (e EnhancedCommanderConfig) ContextCompressionExplicitlyDisabled() bool {
+	return e.contextCompressionKeyDefined && !e.EnableContextCompression
 }
 
 type CodeSeekConfig struct {

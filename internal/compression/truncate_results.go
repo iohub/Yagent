@@ -7,8 +7,11 @@ import (
 )
 
 const (
-	// DefaultContextCompressionThreshold 触发上下文压缩的 token 阈值，默认 120000
+	// DefaultContextCompressionThreshold 触发上下文压缩的**软**阈值（第一档规则截断的门），默认 120000
 	DefaultContextCompressionThreshold = 120000
+	// DefaultContextCompressionHardThreshold **硬**阈值（第二/三档 emergency/ultimate 的门）的兜底，默认 180000；
+	// 模型目录窗口已知时取 min(本值, 窗口×0.90)，见 ResolveThresholdInfo。
+	DefaultContextCompressionHardThreshold = 180000
 	// DefaultToolResultKeepTokens 截断后每条 tool 结果保留的 token 数，默认 200
 	DefaultToolResultKeepTokens = 200
 )
@@ -46,17 +49,16 @@ type ContextCompressionStats struct {
 // prefix 是 provider 上一步报的计量；没有计量时 Prefix{} 就等价于改动前的全量本地估算。
 // 判定与 stats 用两个口径，理由见函数体里的注释。
 func TruncateToolResultsToBudget(messages []llm.Message, prefix Prefix, maxTokens, keepTokens int) ([]llm.Message, *ContextCompressionStats) {
-	gate := prefix.Total(messages)
+	// gate 与 OverThreshold 同源（含 provider floor）：入口只能有一个口径 ——
+	// 否则第一档按本地口径判"没超"、第二档按 floor 判"超了"，表现是一条都不截直接烧摘要。
+	gate := prefix.Effective(messages)
 	if gate <= maxTokens {
 		return messages, nil
 	}
 
 	// stats 一律用本地口径：TUI 的 ⧉ 面板按 saved/original 算百分比，把 provider 基数
-	// 混进去会让"省了多少"与"一共多少"不同源。没有计量时 gate 本来就是本地值，不必重算。
-	original := gate
-	if prefix.usable(messages) {
-		original = EstimateMessagesTokens(messages)
-	}
+	// （或 LastInput floor）混进去会让"省了多少"与"一共多少"不同源。
+	original := EstimateMessagesTokens(messages)
 
 	stats := &ContextCompressionStats{
 		OriginalTokens: original,

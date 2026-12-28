@@ -116,7 +116,11 @@ func TestRunAgentLoop_TriggerUsesProviderMeasurement(t *testing.T) {
 // usable 的"Len 越界"兜底挡不住它（列表确实还有 Len 条），
 // 表现是每次第二档之后都白跑一次第三档重建，上下文被连压两遍。
 func TestRunAgentLoop_MeasurementInvalidatedAfterRewrite(t *testing.T) {
-	bigResult, reported, _ := prefixTriggerFixture(1500)
+	// 第二档（emergency）的门是 hard：未知模型窗口时是 180000，所以 provider 报的输入规模
+	// 必须超过它第二档才可达（否则夹具不成立）。Threshold 2000 只压第一档（软阈值）；
+	// 本用例真正要看的是第三档判定 —— 基数被清零之后不该再触发 ultimate。
+	bigResult, _, _ := prefixTriggerFixture(1500)
+	const reported = int64(compression.DefaultContextCompressionHardThreshold) + 1000
 	pub := &spyPublisher{}
 
 	mock := &mockLLM{responses: []*llm.Response{
@@ -152,7 +156,7 @@ func TestRunAgentLoop_MeasurementInvalidatedAfterRewrite(t *testing.T) {
 	}
 
 	if !hasEvent(pub, "context_emergency_compressed") {
-		t.Fatalf("第二档没触发，夹具不成立（基数 %d、阈值 2000）", reported)
+		t.Fatalf("第二档没触发，夹具不成立（基数 %d、硬阈值 %d）", reported, compression.DefaultContextCompressionHardThreshold)
 	}
 	if n := len(ultimateEvents(t, pub)); n != 0 {
 		t.Errorf("第三档触发 %d 次, want 0 —— 刚被第二档重写的列表又贴上了作废的计量基数", n)

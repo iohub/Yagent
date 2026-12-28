@@ -174,6 +174,13 @@ func (e EventMsg) MarshalJSON() ([]byte, error) {
 			Info interface{} `json:"info,omitempty"`
 		}
 		return json.Marshal(tcAlias{Type: e.Type, Info: e.Info})
+	case "compression_config":
+		// 会话启动时落一条有效配置快照（取证用）：形状只有 type + info，与 token_count 同构。
+		type ccfgAlias struct {
+			Type string      `json:"type"`
+			Info interface{} `json:"info,omitempty"`
+		}
+		return json.Marshal(ccfgAlias{Type: e.Type, Info: e.Info})
 	case "agent_reasoning":
 		type arAlias struct {
 			Type string `json:"type"`
@@ -290,6 +297,13 @@ const (
 	CompactionKindUltimate  = "ultimate"
 )
 
+// 压缩触发判据（CompactedPayload.Reason）：这条 compacted 记录是哪条判据触发的。
+// 本批只写 threshold；provider_error 预留给"上下文超限报错"那条入口。
+const (
+	CompactionReasonThreshold     = "threshold"
+	CompactionReasonProviderError = "provider_error"
+)
+
 const (
 	StopKindPaused             = "paused"
 	StopKindCancelled          = "cancelled"
@@ -341,6 +355,17 @@ type CompactedPayload struct {
 	TokensAfter  int    `json:"tokens_after,omitempty"`
 	Kind         string `json:"kind,omitempty"`
 	SavedTokens  int    `json:"saved_tokens,omitempty"`
+
+	// 以下为诊断字段（一律 omitempty：旧日志/快照没有这些键，读侧零值即"没记录"）：
+	// 事后取证要能回答"它是按什么阈值、对哪个模型、拿什么计量判出这次压缩的"。
+	// Reason 取值见 CompactionReason*（threshold / provider_error）。
+	Reason          string  `json:"reason,omitempty"`
+	Threshold       int     `json:"threshold,omitempty"`
+	Model           string  `json:"model,omitempty"`
+	ContextWindow   int     `json:"context_window,omitempty"`
+	PrefixTokens    int64   `json:"prefix_tokens,omitempty"`
+	EstimatedTokens int     `json:"estimated_tokens,omitempty"`
+	Bias            float64 `json:"bias,omitempty"`
 }
 
 func nowISO8601() string {

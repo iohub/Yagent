@@ -37,17 +37,40 @@ func TestCompressionOptionsFromConfig_MapsEveryConfigField(t *testing.T) {
 
 	// 两侧字段数必须相等：reflect 是编译期之外唯一能发现"config 加了一个键而 Options 没跟上"
 	// 的手段。失败时的正确修法是把新键同时加进 compression.Options 与本函数的映射。
-	cfgFields, optFields := reflect.TypeOf(ec).NumField(), reflect.TypeOf(got).NumField()
+	//
+	// 只数"用户能写的键"（导出 + 带 toml 标签）：存在性标记（未导出）不是配置项，
+	// 不该被算成"config 有 N 个字段"。
+	cfgFields, optFields := configurableKeyCount(ec), reflect.TypeOf(got).NumField()
 	if cfgFields != optFields {
-		t.Errorf("config.EnhancedCommanderConfig 有 %d 个字段，compression.Options 只有 %d 个 —— 新增压缩配置项必须同步扩展两侧", cfgFields, optFields)
+		t.Errorf("config.EnhancedCommanderConfig 有 %d 个配置键，compression.Options 只有 %d 个 —— 新增压缩配置项必须同步扩展两侧", cfgFields, optFields)
 	}
 }
 
-// TestCompressionOptionsFromConfig_ZeroConfigMeansNoCompression 不启用压缩的 Agent（chat / meta）
-// 走的就是这条零值路径：Options 全零 = 第一/二/三档全部不可达，与重构前"五个字段都不设"等价。
-func TestCompressionOptionsFromConfig_ZeroConfigMeansNoCompression(t *testing.T) {
-	if got := compressionOptionsFromConfig(config.EnhancedCommanderConfig{}); got != (compression.Options{}) {
-		t.Errorf("零值配置的转换结果 = %+v, want 全零（不压缩）", got)
+// configurableKeyCount 数一个配置段里用户能写的键：导出字段且带非 "-" 的 toml 标签。
+func configurableKeyCount(v interface{}) int {
+	t := reflect.TypeOf(v)
+	n := 0
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if f.PkgPath != "" { // 未导出（如 contextCompressionKeyDefined 存在性标记）
+			continue
+		}
+		if tag := f.Tag.Get("toml"); tag == "" || tag == "-" {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
+// TestCompressionOptionsFromConfig_ZeroConfigDefaultsToEnabled 钉住缺省语义的翻转：
+// enable_context_compression 现在是**缺省为开** —— 连 [enhanced_commander] 整段都没写
+// （零值 EnhancedCommanderConfig，存在性标记为 false）也是启用压缩。
+// "不启用压缩的 Agent"（chat / meta）走的是 DefaultExecutorConfig 的全零 Options 那条路，
+// 不经过这个转换函数，所以那条零值断言保持成立。
+func TestCompressionOptionsFromConfig_ZeroConfigDefaultsToEnabled(t *testing.T) {
+	if got := compressionOptionsFromConfig(config.EnhancedCommanderConfig{}); got != (compression.Options{Enabled: true}) {
+		t.Errorf("零值配置的转换结果 = %+v, want Enabled=true（未设置 → 缺省启用）", got)
 	}
 	if DefaultExecutorConfig().Compression != (compression.Options{}) {
 		t.Errorf("DefaultExecutorConfig().Compression = %+v, want 全零", DefaultExecutorConfig().Compression)

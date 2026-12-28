@@ -223,7 +223,7 @@ func (p *Planner) accountAssistantResponse(step *plannerStep, i int, resp *llm.R
 	}
 
 	if step.rollout != nil && step.rollout.Enabled() {
-		if writeErr := step.rollout.WriteTokenCount(promptTokens, completionTokens, totalTokens, cacheCreationTokens, cacheReadTokens); writeErr != nil {
+		if writeErr := step.rollout.WriteTokenCountWithDiag(promptTokens, completionTokens, totalTokens, cacheCreationTokens, cacheReadTokens, tokenCountDiag(step.measured, *step.messages, resp)); writeErr != nil {
 			slog.Warn("Rollout: failed to write director token_count", "error", writeErr)
 		}
 	}

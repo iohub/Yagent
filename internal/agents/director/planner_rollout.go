@@ -160,17 +160,12 @@ func (j *directorJournal) checkpoint(stopReason string) {
 	})
 }
 
-// kind 与 savedTokens 是给 /resume 重建 ⧉ 压缩段用的；Summary 的文案不动
+// compacted 落一条压缩快照。诊断字段（Reason/Threshold/Model/ContextWindow/PrefixTokens/
+// EstimatedTokens/Bias）由 planner_compress.go 填好传进来；Summary 的文案不动
 // （历史恢复与人工排查都依赖它）。
-func (j *directorJournal) compacted(kind, summary string, tokensBefore, tokensAfter, savedTokens int) {
+func (j *directorJournal) compacted(payload memory.CompactedPayload) {
 	if !j.enabled() {
 		return
 	}
-	_ = j.rw.WriteCompacted(memory.CompactedPayload{
-		Summary:      summary,
-		TokensBefore: tokensBefore,
-		TokensAfter:  tokensAfter,
-		Kind:         kind,
-		SavedTokens:  savedTokens,
-	})
+	_ = j.rw.WriteCompacted(payload)
 }

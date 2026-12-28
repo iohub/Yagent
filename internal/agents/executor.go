@@ -512,13 +512,49 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 				if cfg.LLM != nil {
 					modelName = cfg.LLM.Model()
 				}
-				threshold := compression.ResolveThreshold(modelName, cfg.Compression.Threshold)
+				// 软/硬两级阈值（与 Director 共用同一个解析点）：第一档规则截断看 soft，
+				// 第二/三档 emergency/ultimate 看 hard。
+				info := compression.ResolveThresholdInfo(modelName, cfg.Compression.Threshold)
+				soft, hard := info.Soft, info.Hard
+				// 诊断用的 provider 计量快照：值拷贝，第二/三档会把 measured 作废，快照必须
+				// 取在任何一档动手之前。
+				prefixAtEntry := measured
+				// 本地估算也取"动手前"的值：第一档是就地截断（改写 messages 的元素），
+				// 第二档触发时再扫全量只会量到被截短的列表。惰性求值 —— 没有压缩发生时
+				// 一次都不算；第一档一旦真的截断，stats.OriginalTokens 就是动手前的数。
+				estAtEntry := -1
+				entryEstimate := func() int {
+					if estAtEntry < 0 {
+						estAtEntry = compression.EstimateMessagesTokens(messages)
+					}
+					return estAtEntry
+				}
+				compactionPayload := func(kind, summary string, before, after, saved, threshold int) memory.CompactedPayload {
+					d := compression.DiagFor(prefixAtEntry, entryEstimate())
+					return memory.CompactedPayload{
+						Summary:         summary,
+						TokensBefore:    before,
+						TokensAfter:     after,
+						Kind:            kind,
+						SavedTokens:     saved,
+						Reason:          memory.CompactionReasonThreshold,
+						Threshold:       threshold,
+						Model:           modelName,
+						ContextWindow:   info.Window,
+						PrefixTokens:    d.PrefixTokens,
+						EstimatedTokens: d.EstimatedTokens,
+						Bias:            d.Bias,
+					}
+				}
 				keepTokens := cfg.Compression.KeepTokens
 				if keepTokens <= 0 {
 					keepTokens = compression.DefaultToolResultKeepTokens
 				}
 				var compStats *compression.ContextCompressionStats
-				messages, compStats = compression.TruncateToolResultsToBudget(messages, measured, threshold, keepTokens)
+				messages, compStats = compression.TruncateToolResultsToBudget(messages, measured, soft, keepTokens)
+				if compStats != nil && compStats.TruncatedCount > 0 {
+					estAtEntry = compStats.OriginalTokens // 第一档已就地改写 messages：钉住动手前的估算
+				}
 				if compStats != nil && compStats.TruncatedCount > 0 && cfg.Publisher != nil {
 					truncatedTools := make([]map[string]interface{}, len(compStats.TruncatedTools))
 					for ti, tool := range compStats.TruncatedTools {
@@ -545,22 +581,18 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 						"saved_percent", compStats.SavedPercent,
 						"truncated_count", compStats.TruncatedCount)
 					if rw := memory.GetRolloutWriter(ctx); rw != nil && rw.Enabled() {
-						_ = rw.WriteCompacted(memory.CompactedPayload{
-							Summary: fmt.Sprintf(
-								"tool-result truncation: %d results compacted, saved %d tokens (%d → %d)",
-								compStats.TruncatedCount, compStats.SavedTokens,
-								compStats.OriginalTokens, compStats.CompressedTokens),
-							TokensBefore: compStats.OriginalTokens,
-							TokensAfter:  compStats.CompressedTokens,
-							Kind:         memory.CompactionKindRule,
-							SavedTokens:  compStats.SavedTokens,
-						})
+						_ = rw.WriteCompacted(compactionPayload(memory.CompactionKindRule, fmt.Sprintf(
+							"tool-result truncation: %d results compacted, saved %d tokens (%d → %d)",
+							compStats.TruncatedCount, compStats.SavedTokens,
+							compStats.OriginalTokens, compStats.CompressedTokens),
+							compStats.OriginalTokens, compStats.CompressedTokens, compStats.SavedTokens, soft))
 					}
 				}
 
-				if compression.OverThreshold(messages, measured, threshold) {
+				if compression.OverThreshold(messages, measured, hard) {
+					entryEstimate() // 重写前钉住估算（第一档没截断时列表仍是入口那一份）
 					activity.Heartbeat(ctx, "compress:emergency")
-					newMessages, emergencyStats := compression.EmergencyCompressMessages(ctx, messages, cfg.UserInput, threshold, cfg.LLM, cfg.AgentName, compression.DefaultEmergencyCompressKeepLastN)
+					newMessages, emergencyStats := compression.EmergencyCompressMessages(ctx, messages, cfg.UserInput, hard, cfg.LLM, cfg.AgentName, compression.DefaultEmergencyCompressKeepLastN)
 					messages = newMessages
 					measured = compression.Prefix{}
 					history = make([]llm.Message, len(messages))
@@ -584,21 +616,17 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 						"kept_blocks", emergencyStats.KeptBlocks,
 						"summarized_by_llm", emergencyStats.SummarizedByLLM)
 					if rw := memory.GetRolloutWriter(ctx); rw != nil && rw.Enabled() {
-						_ = rw.WriteCompacted(memory.CompactedPayload{
-							Summary: fmt.Sprintf(
-								"emergency compression: %d blocks extracted, %d summarized, %d kept, saved %d tokens (%d → %d)",
-								emergencyStats.ExtractedBlocks, emergencyStats.SummarizedBlocks,
-								emergencyStats.KeptBlocks, emergencyStats.SavedTokens,
-								emergencyStats.OriginalTokens, emergencyStats.CompressedTokens),
-							TokensBefore: emergencyStats.OriginalTokens,
-							TokensAfter:  emergencyStats.CompressedTokens,
-							Kind:         memory.CompactionKindEmergency,
-							SavedTokens:  emergencyStats.SavedTokens,
-						})
+						_ = rw.WriteCompacted(compactionPayload(memory.CompactionKindEmergency, fmt.Sprintf(
+							"emergency compression: %d blocks extracted, %d summarized, %d kept, saved %d tokens (%d → %d)",
+							emergencyStats.ExtractedBlocks, emergencyStats.SummarizedBlocks,
+							emergencyStats.KeptBlocks, emergencyStats.SavedTokens,
+							emergencyStats.OriginalTokens, emergencyStats.CompressedTokens),
+							emergencyStats.OriginalTokens, emergencyStats.CompressedTokens, emergencyStats.SavedTokens, hard))
 					}
-					if compression.OverThreshold(messages, measured, threshold) && cfg.Compression.UltimateEnabled && cfg.UltimateThinkLink != nil {
+					if compression.OverThreshold(messages, measured, hard) && cfg.Compression.UltimateEnabled && cfg.UltimateThinkLink != nil {
+						entryEstimate() // 同上：第二档没触发时列表还是入口那一份
 						ultCompressor := compression.NewContextCompressor(cfg.LLM, cfg.AgentName, cfg.UltimateThinkLink)
-						newMessages, ultStats := ultCompressor.ApplyUltimate(messages, threshold, nil, cfg.Compression.UltimateKeepPlans)
+						newMessages, ultStats := ultCompressor.ApplyUltimate(messages, hard, nil, cfg.Compression.UltimateKeepPlans)
 						messages = newMessages
 						measured = compression.Prefix{}
 						history = make([]llm.Message, len(messages))
@@ -619,22 +647,17 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 							"original_tokens", ultStats.OriginalTokens,
 							"compressed_tokens", ultStats.CompressedTokens,
 							"saved_tokens", ultStats.SavedTokens,
-							"threshold", threshold,
+							"threshold", hard,
 							"total_plans", ultStats.TotalPlans,
 							"kept_plans", ultStats.KeptPlans,
 							"user_inputs", ultStats.UserInputs,
 							"truncated", ultStats.Truncated)
 						if rw := memory.GetRolloutWriter(ctx); rw != nil && rw.Enabled() {
-							_ = rw.WriteCompacted(memory.CompactedPayload{
-								Summary: fmt.Sprintf(
-									"ultimate compression: context rebuilt from %d user inputs + %d/%d Thought & Plan blocks, saved %d tokens (%d → %d)",
-									ultStats.UserInputs, ultStats.KeptPlans, ultStats.TotalPlans,
-									ultStats.SavedTokens, ultStats.OriginalTokens, ultStats.CompressedTokens),
-								TokensBefore: ultStats.OriginalTokens,
-								TokensAfter:  ultStats.CompressedTokens,
-								Kind:         memory.CompactionKindUltimate,
-								SavedTokens:  ultStats.SavedTokens,
-							})
+							_ = rw.WriteCompacted(compactionPayload(memory.CompactionKindUltimate, fmt.Sprintf(
+								"ultimate compression: context rebuilt from %d user inputs + %d/%d Thought & Plan blocks, saved %d tokens (%d → %d)",
+								ultStats.UserInputs, ultStats.KeptPlans, ultStats.TotalPlans,
+								ultStats.SavedTokens, ultStats.OriginalTokens, ultStats.CompressedTokens),
+								ultStats.OriginalTokens, ultStats.CompressedTokens, ultStats.SavedTokens, hard))
 						}
 					}
 				}
@@ -790,7 +813,7 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 		}
 
 		if rw := memory.GetRolloutWriter(ctx); rw != nil && rw.Enabled() {
-			if writeErr := rw.WriteTokenCount(promptTokens, completionTokens, totalTokens, cacheCreationTokens, cacheReadTokens); writeErr != nil {
+			if writeErr := rw.WriteTokenCountWithDiag(promptTokens, completionTokens, totalTokens, cacheCreationTokens, cacheReadTokens, tokenCountDiagFor(measured, messages, resp)); writeErr != nil {
 				slog.Warn("Rollout: failed to write token_count", "error", writeErr)
 			}
 		}

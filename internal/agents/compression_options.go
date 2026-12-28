@@ -19,7 +19,8 @@ import (
 // 新增压缩配置项时只改这一个函数。
 func compressionOptionsFromConfig(ec config.EnhancedCommanderConfig) compression.Options {
 	return compression.Options{
-		Enabled:           ec.EnableContextCompression,
+		// 读取走访问器：enable_context_compression 缺省为开，未设置 → true、显式 false → false。
+		Enabled:           ec.ContextCompressionEnabled(),
 		Threshold:         ec.ContextCompressionThreshold,
 		KeepTokens:        ec.ToolResultKeepTokens,
 		UltimateEnabled:   ec.EnableUltimateCompression,

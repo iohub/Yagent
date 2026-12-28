@@ -34,7 +34,7 @@ type plannerStep struct {
 	measured       compression.Prefix
 	writeComplete  func(stopReason string)
 	writeAborted   func(reason, stopReason string)
-	writeCompacted func(kind, summary string, before, after, saved int)
+	writeCompacted func(memory.CompactedPayload)
 	// steerCursor 是本轮已注入到的 steering Seq（游标由调用方持有，邮箱不消费）。
 	// 起点是 Run 开始时的 mb.Cursor()：本轮之前到达的指令不在本轮重新注入。
 	steerCursor int64
@@ -65,8 +65,8 @@ func (p *Planner) Run(ctx context.Context, in PlanInput) (PlanResult, error) {
 	defer journal.abortUnclaimed()
 	writeComplete := func(stopReason string) { journal.complete(stopReason) }
 	writeAborted := func(reason, stopReason string) { journal.aborted(reason, stopReason) }
-	writeCompacted := func(kind, summary string, before, after, saved int) {
-		journal.compacted(kind, summary, before, after, saved)
+	writeCompacted := func(payload memory.CompactedPayload) {
+		journal.compacted(payload)
 	}
 
 	if p.cfg.Journal != nil {
@@ -153,6 +153,8 @@ func (p *Planner) Run(ctx context.Context, in PlanInput) (PlanResult, error) {
 	for i := 0; i < initialMsgCount; i++ {
 		journal.writeMessage(messages[i])
 	}
+	// 会话启动的有效配置快照（必须落在 session_meta 之后：写 session_meta 的那次 writeMessage 已经完成）。
+	journal.writeCompressionConfig()
 
 	// 一步之内的三段职责按文件切分：LLM 调用与响应记账在 planner_llm.go，
 	// 收尾判定与委派编排在 planner_delegate.go。它们共用下面这份状态束。
