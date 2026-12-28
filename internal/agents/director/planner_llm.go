@@ -51,12 +51,14 @@ func (p *Planner) toolsForStep() []llm.ToolDef {
 // （steering.ErrInterrupt）：不重试、不记熔断失败，Run 回到循环顶部先注入再重调
 // （见 planner_steer_interrupt.go）。它与 aborted 是两回事：aborted 是 ctx 取消，
 // 终止事件已经写好；steered 不是终止，Run 照常往下跑。
+//
+// 第五种出口是上下文超长（P0-C，planner_provider_error.go）：强制紧急压缩后立刻重发一次。
 func (p *Planner) callLLMWithRetry(step *plannerStep, i int) (resp *llm.Response, llmErr error, aborted bool, steered bool) {
 	maxRetries := 0
 	if p.cfg.Recovery != nil {
 		maxRetries = p.cfg.Recovery.LLMRetries()
 	}
-	for attempt := 0; attempt <= maxRetries; attempt++ {
+	for attempt, ctxExceededRetried := 0, false; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
 			wait := time.Duration(1<<(attempt-1)) * time.Second
 			if wait > 30*time.Second {
@@ -181,6 +183,14 @@ func (p *Planner) callLLMWithRetry(step *plannerStep, i int) (resp *llm.Response
 		if p.cfg.Recovery != nil {
 			p.cfg.Recovery.RecordLLMFailureStats()
 			consecutiveFailures = p.cfg.Recovery.ConsecutiveLLMFailures()
+		}
+		// 上下文超长兜底（planner_provider_error.go）：第一次 → 强制紧急压缩后**立刻重发**
+		// （不占重试预算、不等退避）；第二次仍超长或摘要失败 → 直接以 llm_error 收尾。
+		if retryNow, fallbackErr := p.ctxExceededFallback(step, llmErr, &ctxExceededRetried); fallbackErr != nil {
+			return nil, fallbackErr, false, false
+		} else if retryNow {
+			attempt = -1 // 下一轮 attempt=0：立刻重发，且不吃掉正常重试预算
+			continue
 		}
 		slog.Warn("DirectorAgent LLM error, will retry",
 			"error", llmErr, "step", i, "attempt", attempt,

@@ -298,7 +298,8 @@ const (
 )
 
 // 压缩触发判据（CompactedPayload.Reason）：这条 compacted 记录是哪条判据触发的。
-// 本批只写 threshold；provider_error 预留给"上下文超限报错"那条入口。
+//   - threshold：阈值驱动的三档压缩（planner_compress.go 的 applyContextCompression）；
+//   - provider_error：provider 直接报"上下文超长"，兜底压缩（planner_provider_error.go）。
 const (
 	CompactionReasonThreshold     = "threshold"
 	CompactionReasonProviderError = "provider_error"

@@ -771,13 +771,22 @@ func (e *AnthropicEngine) parseStreamResponse(ctx context.Context, body io.Reade
 	return resp, nil
 }
 
+// parseErrorResponse 把非 200 响应转成结构化错误（ProviderHTTPError）：状态码与
+// error.type/message 必须留给上层 —— Director 的"上下文超长兜底"靠
+// IsContextLengthExceeded 判定，只看拼出来的字符串会把普通 400 一起认成超长。
+// Error() 的文案与改动前逐字一致。
 func (e *AnthropicEngine) parseErrorResponse(resp *http.Response) error {
 	body, _ := io.ReadAll(resp.Body)
 	var errBody anthropicErrorBody
 	if json.Unmarshal(body, &errBody) == nil && errBody.Error.Message != "" {
-		return fmt.Errorf("anthropic API error (status %d): %s - %s", resp.StatusCode, errBody.Error.Type, errBody.Error.Message)
+		return &ProviderHTTPError{
+			Provider:   "anthropic",
+			StatusCode: resp.StatusCode,
+			Type:       errBody.Error.Type,
+			Message:    errBody.Error.Message,
+		}
 	}
-	return fmt.Errorf("anthropic API error (status %d): %s", resp.StatusCode, string(body))
+	return &ProviderHTTPError{Provider: "anthropic", StatusCode: resp.StatusCode, Raw: string(body)}
 }
 
 func isRetriableHTTPStatus(statusCode int) bool {
