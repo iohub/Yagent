@@ -921,8 +921,9 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 
 		// 写入侧预算闸门：提交之前跑一次，产物同时进 messages / history / rollout 与
 		// tool_call_result 事件 —— 只截 messages 却把原文写进 rollout 会让回放与现场分成两份。
-		// 两条执行路径（串行 execOneToolCall 与并行闭包）都调它：并行那一支在 join 之前就
-		// Publish 了结果，闸门只装在 commitToolCall 里的话事件里仍是 422KB 的原文。
+		// 两条执行路径（串行 execOneToolCall 与并行闭包）都调它：并行那一支在 commit 之前就
+		// Publish 了结果（commit 只在父线程按序落账），闸门只装在 commitToolCall 里的话
+		// 事件里仍是 422KB 的原文。
 		toolBudget := newToolResultGate(&cfg)
 		gateToolResult := func(tc llm.ToolCall, toolResult string) string {
 			return toolBudget.Apply(tc.Function.Name, tc.ID, toolResult).Text
@@ -986,7 +987,7 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 				continue
 			}
 
-			toolbatch.Run(ctx, seg, maxParallel,
+			toolbatch.RunWithHooks(ctx, seg, maxParallel,
 				func(callCtx context.Context, i int) (toolResult string) {
 					tc := toolCalls[i]
 					defer func() {
@@ -1003,7 +1004,7 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 						res = fmt.Sprintf("Tool %s not found", tc.Function.Name)
 					}
 					// 闸门在 Publish 之前：这条事件是 TUI / 协议侧的 tool 卡片正文，
-					// 发原文等于把 422KB 也塞进事件通道（join 里那次 commit 拿到的已是截断版）。
+					// 发原文等于把 422KB 也塞进事件通道（OnCommit 那段拿到的已是截断版）。
 					res = gateToolResult(tc, res)
 					if cfg.Publisher != nil {
 						cfg.Publisher.Publish("tool_call_result", map[string]interface{}{
@@ -1014,8 +1015,12 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 					}
 					return res
 				},
-				func(i int, res string) {
-					commitToolCall(toolCalls[i], res, false)
+				// OnCommit 有序提交（原索引序、父线程单线程）；OnItemDone 留 nil ——
+				// 本批只接线到 Hooks 形态，即时"元素已完成"事件是 P1-B 的事。
+				toolbatch.Hooks[string]{
+					OnCommit: func(i int, res string) {
+						commitToolCall(toolCalls[i], res, false)
+					},
 				},
 			)
 		}

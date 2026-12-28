@@ -602,12 +602,21 @@ func Plan(total int, isParallelizable func(i int) bool) []Segment
 // Runs one segment. Parallel segments fan out across at most `parallel`
 // goroutines (each wrapped in panic recovery via guardedExec); serial
 // segments run one at a time. onCommit fires exactly once per element,
-// in ORIGINAL index order, after results are in — keeping memory appends,
-// events, and rollout accounting deterministic regardless of completion
-// order.
+// in ORIGINAL index order — keeping memory appends, events, and rollout
+// accounting deterministic regardless of completion order. The commit gate
+// is a per-element readiness signal, NOT a whole-group join: an element
+// commits the moment its own result is in; a slow sibling only blocks itself.
 func Run[T any](ctx context.Context, seg Segment, parallel int,
     exec func(ctx context.Context, i int) T,
     onCommit func(i int, res T))
+
+// RunWithHooks is the full two-callback form: OnCommit is ordered (above);
+// OnItemDone fires right when an element finishes, on that element's own
+// goroutine (unordered, does not wait for siblings) so callers can publish
+// an immediate "element done" event. Run == RunWithHooks with OnCommit only.
+func RunWithHooks[T any](ctx context.Context, seg Segment, parallel int,
+    exec func(ctx context.Context, i int) T,
+    hooks Hooks[T])
 ```
 
 **Parallelizability predicate**: a tool participates in a parallel run group only if its `Adapter.IsReadOnly()` is true (see 4.1), it is not interactive, and it is not deny-listed. The deny-list currently contains `agent_exit` (stop semantics) and `delegate_meta` (registry side effects) — these always execute in place, serially. Among the built-in delegate tools only `delegate_repo` is marked read-only (`WithReadOnly(true)`); `delegate_coding/devops/browser/meta` are not, since coding writes files, devops runs processes, and browser/meta have session-wide side effects. Parallelism is capped by `MaxParallelReadOnlyTools`: 0/negative → default 4, 1 → strict serial kill-switch (bit-for-bit legacy behavior), upper-clamped to 8.

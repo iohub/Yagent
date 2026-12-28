@@ -179,12 +179,18 @@ func (p *Planner) finishStepOrDelegate(step *plannerStep, i int, choice llm.Choi
 
 	for _, seg := range plan {
 		stop := ""
-		toolbatch.Run(step.ctx, seg, maxParallel, execPlannerToolCall,
-			func(i int, out plannerToolOutcome) {
-				if stop != "" {
-					return
-				}
-				stop = commitPlannerToolCall(i, out)
+		// 走 RunWithHooks 是因为 P1-B 要在 OnItemDone 里立刻发"某委派已完成"事件
+		// （快元素不再被慢兄弟扣住）；本批只接线，OnItemDone 故意留 nil，行为等价。
+		// OnCommit 仍是有序提交（原索引序、父线程单线程），所以下面的 stop 变量
+		// 与"第一个收尾决定说了算"的语义不用改。
+		toolbatch.RunWithHooks(step.ctx, seg, maxParallel, execPlannerToolCall,
+			toolbatch.Hooks[plannerToolOutcome]{
+				OnCommit: func(i int, out plannerToolOutcome) {
+					if stop != "" {
+						return
+					}
+					stop = commitPlannerToolCall(i, out)
+				},
 			})
 		if stop == "cancelled" {
 			step.writeAborted(step.ctx.Err().Error(), StopKindOf(step.ctx.Err(), step.ctx))

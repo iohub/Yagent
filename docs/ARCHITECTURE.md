@@ -596,12 +596,20 @@ func Plan(total int, isParallelizable func(i int) bool) []Segment
 
 ```go
 // 运行一个段。并行段在至多 `parallel` 个 goroutine 间扇出（每个都经
-// guardedExec 包裹 panic 恢复）；串行段一次执行一个。结果就绪后，
-// onCommit 对每个元素恰好触发一次，且严格按原始下标顺序——无论完成
-// 顺序如何，内存追加、事件与 rollout 记账都保持确定性。
+// guardedExec 包裹 panic 恢复）；串行段一次执行一个。onCommit 对每个元素
+// 恰好触发一次，且严格按原始下标顺序——无论完成顺序如何，内存追加、事件与
+// rollout 记账都保持确定性。提交门是"每个元素自己的一格就绪信号"而非整组
+// join：前序元素一算完就立刻提交，慢兄弟只挡它自己。
 func Run[T any](ctx context.Context, seg Segment, parallel int,
     exec func(ctx context.Context, i int) T,
     onCommit func(i int, res T))
+
+// RunWithHooks 是带两个回调的完整形态：OnCommit 有序（同上）；OnItemDone 在
+// 元素算完的当下、于该元素自己的 goroutine 上触发（不保证顺序、不等兄弟），
+// 供上层立刻发"某元素已完成"的事件。Run 等价于只填 OnCommit 的简写。
+func RunWithHooks[T any](ctx context.Context, seg Segment, parallel int,
+    exec func(ctx context.Context, i int) T,
+    hooks Hooks[T])
 ```
 
 **可并行性谓词**：工具只有在满足以下条件时才参与并行运行组：其 `Adapter.IsReadOnly()` 为 true（见 4.1）、非交互式、且未被列入禁止清单。禁止清单目前包含 `agent_exit`（停止语义）与 `delegate_meta`（注册表副作用）——它们始终原位串行执行。内建委派工具中只有 `delegate_repo` 被标记为只读（`WithReadOnly(true)`）；`delegate_coding/devops/browser/meta` 则不然，因为 coding 写文件、devops 运行进程、browser/meta 具有会话级副作用。并行度由 `MaxParallelReadOnlyTools` 封顶：0/负数 → 默认 4，1 → 严格串行的急停开关（与旧版逐位一致），上限钳制到 8。

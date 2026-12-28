@@ -298,3 +298,182 @@ func TestRun_ExecUsesCallersContextNotDomainContext(t *testing.T) {
 		}
 	}
 }
+
+// TestParallelCommitWithoutWaitingForSlowSibling 钉住 P1-A 的核心语义：
+// 并行段的 commit 门是"每个元素自己那一格就绪信号"，不再是整组的 WaitGroup join ——
+// slot0 一算完就立刻 commit，即使 slot1 还在跑（现场事故：快的 delegate_repo 被慢的
+// delegate_devops 扣住，rollout 数分钟零新行）。
+func TestParallelCommitWithoutWaitingForSlowSibling(t *testing.T) {
+	const slowDur = 300 * time.Millisecond
+
+	seg := Segment{Parallel: true, Indices: []int{0, 1}}
+	var slot1ExecReturned atomic.Bool
+
+	var mu sync.Mutex
+	var commitOrder []int
+	var slot1ExecEnd time.Time
+	commitAt := map[int]time.Time{}
+
+	RunWithHooks(context.Background(), seg, 4,
+		func(ctx context.Context, i int) int {
+			if i == 0 {
+				return 0
+			}
+			time.Sleep(slowDur)
+			mu.Lock()
+			slot1ExecEnd = time.Now()
+			mu.Unlock()
+			slot1ExecReturned.Store(true)
+			return 1
+		},
+		Hooks[int]{
+			// OnCommit 在父线程（=本测试 goroutine）上跑，所以这里可以直接 t.Errorf。
+			OnCommit: func(i int, res int) {
+				if i == 0 && slot1ExecReturned.Load() {
+					t.Errorf("commit(0) 发生在 slot1 exec 返回之后 —— 又被慢兄弟挡住了")
+				}
+				mu.Lock()
+				commitOrder = append(commitOrder, i)
+				commitAt[i] = time.Now()
+				mu.Unlock()
+				if res != i {
+					t.Errorf("commit(%d) 拿到 res=%d, want %d", i, res, i)
+				}
+			},
+		})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(commitOrder) != 2 || commitOrder[0] != 0 || commitOrder[1] != 1 {
+		t.Fatalf("onCommit 顺序 = %v, want [0 1]", commitOrder)
+	}
+	if !commitAt[0].Before(slot1ExecEnd) {
+		t.Fatalf("commit(0) 时刻 %v 不早于 slot1 exec 返回时刻 %v —— slot0 被慢兄弟扣住了",
+			commitAt[0], slot1ExecEnd)
+	}
+}
+
+// TestParallelItemDoneNotifiedImmediately 完成回调（OnItemDone）对快元素先到、慢元素后到，
+// 且不被慢兄弟阻塞：快元素的回调必须在慢元素 exec 还在飞的时候就发生（而不是等 join）。
+func TestParallelItemDoneNotifiedImmediately(t *testing.T) {
+	const slowDur = 300 * time.Millisecond
+
+	seg := Segment{Parallel: true, Indices: []int{0, 1}}
+	var slot1ExecReturned atomic.Bool
+
+	var mu sync.Mutex
+	var notifyOrder []int
+	var notifyCount = map[int]int{}
+
+	RunWithHooks(context.Background(), seg, 4,
+		func(ctx context.Context, i int) int {
+			if i == 0 {
+				return i
+			}
+			time.Sleep(slowDur)
+			slot1ExecReturned.Store(true)
+			return i
+		},
+		Hooks[int]{
+			OnItemDone: func(i int, res int) {
+				if i == 0 && slot1ExecReturned.Load() {
+					t.Errorf("OnItemDone(0) 在 slot1 exec 返回之后才发生 —— 通知被慢兄弟阻塞了")
+				}
+				mu.Lock()
+				notifyOrder = append(notifyOrder, i)
+				notifyCount[i]++
+				mu.Unlock()
+			},
+		})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(notifyOrder) != 2 || notifyOrder[0] != 0 || notifyOrder[1] != 1 {
+		t.Fatalf("OnItemDone 到达顺序 = %v, want [0 1]（快元素先到、慢元素后到）", notifyOrder)
+	}
+	for i := 0; i < 2; i++ {
+		if notifyCount[i] != 1 {
+			t.Fatalf("元素 %d 的 OnItemDone 被调用 %d 次, want 恰好 1 次", i, notifyCount[i])
+		}
+	}
+}
+
+// TestParallelOrderKeptWhenLaterItemFinishesFirst 后序元素先完成时：它的完成回调先到，
+// 但 commit 仍按原索引序等前序 —— tool 消息必须与 tool_calls 顺序配对。
+func TestParallelOrderKeptWhenLaterItemFinishesFirst(t *testing.T) {
+	const slowDur = 300 * time.Millisecond
+
+	seg := Segment{Parallel: true, Indices: []int{0, 1}}
+
+	var mu sync.Mutex
+	var notifyOrder, commitOrder []int
+
+	RunWithHooks(context.Background(), seg, 4,
+		func(ctx context.Context, i int) int {
+			if i == 0 {
+				time.Sleep(slowDur) // slot0 慢、slot1 快：完成顺序与索引序相反
+			}
+			return i * 10
+		},
+		Hooks[int]{
+			OnItemDone: func(i int, res int) {
+				mu.Lock()
+				notifyOrder = append(notifyOrder, i)
+				mu.Unlock()
+			},
+			OnCommit: func(i int, res int) {
+				mu.Lock()
+				commitOrder = append(commitOrder, i)
+				mu.Unlock()
+				if res != i*10 {
+					t.Errorf("commit(%d) 拿到 res=%d, want %d", i, res, i*10)
+				}
+			},
+		})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(notifyOrder) != 2 || notifyOrder[0] != 1 || notifyOrder[1] != 0 {
+		t.Fatalf("OnItemDone 到达顺序 = %v, want [1 0]（后序元素先完成）", notifyOrder)
+	}
+	if len(commitOrder) != 2 || commitOrder[0] != 0 || commitOrder[1] != 1 {
+		t.Fatalf("onCommit 顺序 = %v, want [0 1]（提交顺序必须保持原索引序）", commitOrder)
+	}
+}
+
+// TestOnItemDoneAlsoFiredOnSerialFastPath 串行快路径（非并行段 / 单元素 / 并行度 1）也照发
+// OnItemDone，且先于 OnCommit —— 否则落在串行段的元素（如串行工具 / kill-switch 开启时
+// 全仓只有串行）会让上层的"元素已完成"事件凭空少一条。
+func TestOnItemDoneAlsoFiredOnSerialFastPath(t *testing.T) {
+	segs := []struct {
+		name     string
+		seg      Segment
+		parallel int
+	}{
+		{"serial-segment", Segment{Parallel: false, Indices: []int{3}}, 4},
+		{"group-size-one", Segment{Parallel: true, Indices: []int{3}}, 4},
+		{"kill-switch-parallel-1", Segment{Parallel: true, Indices: []int{3, 4}}, 1},
+	}
+
+	for _, tc := range segs {
+		t.Run(tc.name, func(t *testing.T) {
+			var order []string
+			RunWithHooks(context.Background(), tc.seg, tc.parallel,
+				func(ctx context.Context, i int) int { return i },
+				Hooks[int]{
+					OnItemDone: func(i int, res int) { order = append(order, "done") },
+					OnCommit:   func(i int, res int) { order = append(order, "commit") },
+				})
+
+			want := 2 * len(tc.seg.Indices)
+			if len(order) != want {
+				t.Fatalf("回调次数 = %d, want %d (%v)", len(order), want, order)
+			}
+			for k := 0; k < len(tc.seg.Indices); k++ {
+				if order[2*k] != "done" || order[2*k+1] != "commit" {
+					t.Fatalf("第 %d 个元素的回调序 = %v, want done→commit", k, order[2*k:2*k+2])
+				}
+			}
+		})
+	}
+}
