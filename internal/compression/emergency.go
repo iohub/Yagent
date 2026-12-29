@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"yagent/internal/llm"
+	"yagent/internal/telemetry/genai"
 	"yagent/internal/thinklink"
 	"yagent/internal/tokenutil"
 )
@@ -251,6 +252,13 @@ func EmergencyCompressMessages(ctx context.Context, messages []llm.Message, orig
 		if stats.SavedTokens < 0 {
 			stats.SavedTokens = 0
 		}
+	}
+
+	// 指标（设计文档 §8）：一次紧急压缩 = 一次 yagent.context.compaction.count。
+	// 放在返回前统一判断：本函数只在超限时才被调用（executor 的第二档 / ApplyEmergency），
+	// 而 stats 非 nil 就代表它确实重建了上下文（含 LLM 总结与降级截断两条路径）。
+	if stats != nil {
+		genai.IncCompaction()
 	}
 
 	return newMessages, stats

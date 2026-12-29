@@ -16,6 +16,7 @@ import (
 
 	"yagent/internal/gitinfo"
 	"yagent/internal/supervise"
+	"yagent/internal/telemetry/genai"
 )
 
 type rolloutWriterCtxKey struct{}
@@ -178,6 +179,9 @@ func (w *RolloutWriter) writeLoop(file *os.File) {
 	for {
 		select {
 		case job := <-w.q:
+			// 出队后也上报一次深度：队列从满回到空的那一刻是"背压解除"的直接证据
+			// （只报入队侧的话，永远看不到它降下来）。len(chan) 不取锁。
+			genai.SetRolloutQueueDepth(len(w.q))
 			if job.reply != nil {
 				// 读回之前必须看见全部已入队的记录（§7.3：检查点指纹由读侧算）。
 				flush()
@@ -201,6 +205,7 @@ func (w *RolloutWriter) writeLoop(file *os.File) {
 			for {
 				select {
 				case job := <-w.q:
+					genai.SetRolloutQueueDepth(len(w.q)) // 收尾排空时同样如实上报
 					if len(job.data) > 0 {
 						if _, err := w.buf.Write(job.data); err != nil && w.pendingErr == nil {
 							w.pendingErr = err
@@ -241,6 +246,10 @@ func (w *RolloutWriter) enqueueLocked(recordType string, data []byte) error {
 	}
 	select {
 	case w.q <- rolloutJob{data: data}:
+		// 入队后上报队列深度（yagent.rollout.queue.depth）：**采样式**观测，不改背压语义
+		// —— 队列满时生产者照样在这里阻塞。len(chan) 无需取 w.mu（写循环才碰 w.mu 的
+		// 那半边字段，q 本身从不重新赋值）。
+		genai.SetRolloutQueueDepth(len(w.q))
 		return nil
 	case <-w.quit:
 		return nil

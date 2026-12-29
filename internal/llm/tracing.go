@@ -132,11 +132,16 @@ func finishReasonsOf(resp *Response) []string {
 }
 
 // agentNameOf 取调用方声明的 Agent 名并归一化成受控枚举（空 → "unknown"）。
+//
+// 归一化走 genai.NormalizeAgentName（与 internal/agents 的 executorAgentName 同一个入口）：
+// opts.AgentName 在子 Agent 路径上放的是**展示名**（"Coding-Agent"），只交给
+// SanitizeAgentName 会被归成 "custom"，于是 inference_calls 指标上所有内建子 Agent 的
+// LLM 轮次都被标成同一个 custom。
 func agentNameOf(opts *CallOptions) string {
 	if opts == nil || opts.AgentName == "" {
 		return "unknown"
 	}
-	name, _ := genai.SanitizeAgentName(opts.AgentName)
+	name, _ := genai.NormalizeAgentName(opts.AgentName)
 	return name
 }
 

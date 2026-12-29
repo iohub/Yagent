@@ -432,3 +432,41 @@ func TestSanitizeAgentName(t *testing.T) {
 		t.Errorf("净化不幂等: (%q, %q)", name, id)
 	}
 }
+
+// TestNormalizeAgentName 钉住「展示名折叠」这一层（SanitizeAgentName 之上的那层）：
+// 内建子 Agent 对外报的是展示名（"Coding-Agent"），折叠后必须落到委派目标名（"coding"），
+// 否则 gen_ai.invoke_agent.* 指标上所有内建子 Agent 都会被归成 "custom"；Custom Agent 的
+// 展示名仍落 custom，且 gen_ai.agent.id 用的是折叠**前**的原始展示名；空串落 unknown。
+func TestNormalizeAgentName(t *testing.T) {
+	cases := []struct {
+		raw  string
+		name string
+		id   string
+	}{
+		{"Coding-Agent", "coding", ""},
+		{"Repo-Agent", "repo", ""},
+		{"Chat-Agent", "chat", ""},
+		{"DevOps-Agent", "devops", ""},
+		{"Browser-Agent", "browser", ""},
+		{"CODING-AGENT", "coding", ""},
+		{"coding", "coding", ""},
+		{"Custom", "custom", ""},
+		{"custom", "custom", ""},
+		{"director", "director", ""},
+		{"", "unknown", ""},
+		{"   ", "unknown", ""},
+		{"Security Auditor", "custom", "Security Auditor"},
+		{"My-Weird-Agent", "custom", "My-Weird-Agent"},
+		{"security_auditor", "custom", "security_auditor"},
+	}
+	for _, c := range cases {
+		name, id := NormalizeAgentName(c.raw)
+		if name != c.name || id != c.id {
+			t.Errorf("NormalizeAgentName(%q) = (%q, %q), want (%q, %q)", c.raw, name, id, c.name, c.id)
+		}
+		// 对归一化结果再调一次不变（llm 侧与 agents 侧可能各调一次）。
+		if again, id2 := NormalizeAgentName(name); again != name || id2 != "" {
+			t.Errorf("NormalizeAgentName 不幂等: NormalizeAgentName(%q) = (%q, %q)", name, again, id2)
+		}
+	}
+}

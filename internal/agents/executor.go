@@ -293,15 +293,11 @@ func teachColdTool(cfg *ExecutorConfig, name string) string {
 // 内建子 Agent 的 cfg.AgentName 是展示名（Name() 返回 "Coding-Agent" / "Repo-Agent" …），
 // 而 genai 白名单收的是委派目标名（"coding" / "repo" / …，与 delegateTargets() 同源）：
 // 直接送 SanitizeAgentName 会把所有内建子 Agent 都归成 "custom"，工具调用数就分不出谁在
-// 干活。这里只做"去后缀 + 小写"（展示名 → 目标名），仍不命中的 —— plasma Custom Agent 的
-// DisplayName —— 由 SanitizeAgentName 兜到 "custom"，绝不进高基数标签。
+// 干活。归一化（"去后缀 + 小写" → 白名单兜底）已下沉到 genai.NormalizeAgentName ——
+// internal/llm 的 agentNameOf 走的是同一个入口，两处不会再各自实现一份而漂移。
 func executorAgentName(raw string) string {
-	name := strings.ToLower(strings.TrimSpace(raw))
-	if i := strings.IndexByte(name, '-'); i > 0 {
-		name = name[:i]
-	}
-	sanitized, _ := genai.SanitizeAgentName(name)
-	return sanitized
+	name, _ := genai.NormalizeAgentName(raw)
+	return name
 }
 
 func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResult, retErr error) {

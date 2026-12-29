@@ -276,3 +276,39 @@ func SanitizeAgentName(raw string) (agentName, agentID string) {
 	}
 	return "custom", name
 }
+
+// NormalizeAgentName 把**展示名**风格的 agent 名归一化成低基数枚举：它是
+// SanitizeAgentName 之上的一层「展示名折叠」，两者是全仓唯一的 agent 名归一化入口。
+//
+// 为什么需要这一层：内建子 Agent 对外报的名字是展示名（各 Agent 的 Name() 返回
+// "Coding-Agent" / "Repo-Agent" / "DevOps-Agent" …），而白名单收的是委派目标名
+// （"coding" / "repo" / "devops" …，与 delegateTargets() 同源）。直接把展示名交给
+// SanitizeAgentName 会把所有内建子 Agent 归成 "custom"，于是
+// gen_ai.invoke_agent.inference_calls / tool_calls 上分不出谁在干活。这里先小写、再取
+// 首个 '-' 前段（"Coding-Agent" → "coding"），折叠结果仍不命中白名单的（plasma Custom
+// Agent 的 DisplayName）由 SanitizeAgentName 兜到 "custom"。
+//
+// 与 SanitizeAgentName 的差别只有这一层折叠，其余语义一致：
+//   - "Coding-Agent" → ("coding", "")；"custom" → ("custom", "")；"" → ("unknown", "")；
+//   - 折叠后仍不命中 → ("custom", 折叠**前**的原始展示名)：真实名走 gen_ai.agent.id，
+//     用的是调用方给的原始名，不是被截断的那半截。
+//
+// 幂等：对返回的 agentName 再调一次 NormalizeAgentName 结果不变。
+func NormalizeAgentName(raw string) (agentName, agentID string) {
+	defer func() {
+		if recover() != nil {
+			agentName, agentID = "unknown", ""
+		}
+	}()
+	trimmed := strings.TrimSpace(raw)
+	name := strings.ToLower(trimmed)
+	if i := strings.IndexByte(name, '-'); i > 0 { // i > 0：以 '-' 开头的名字不折成空串
+		name = name[:i]
+	}
+	sanitized, id := SanitizeAgentName(name)
+	if id == "" { // 命中白名单（含 "custom" 自身）或空 → 已是受控枚举
+		return sanitized, ""
+	}
+	// 折叠后仍不命中白名单：真实名用**折叠前**的原始展示名（不是被截断的那半截）。
+	return "custom", trimmed
+}

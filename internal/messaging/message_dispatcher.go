@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"yagent/internal/supervise"
+	"yagent/internal/telemetry/genai"
 )
 
 const (
@@ -105,6 +106,9 @@ func (e *dispatcherEntry) push(event *Event) {
 	case e.ch <- event:
 	default:
 		total := e.dropped.Add(1)
+		// 指标与 dropped 同源（设计文档 §8 #13）：满载丢弃是设计内的行为，Dropped()
+		// 只能被问一次，趋势要靠可累加的 counter 才看得见。
+		genai.IncEventBusDropped(1)
 		now := time.Now().UnixNano()
 		for { // CAS 限频：每消费者丢弃 warn ≤1 条/秒
 			last := e.lastWarn.Load()

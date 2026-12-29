@@ -4,7 +4,16 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"yagent/internal/telemetry/genai"
 )
+
+// circuitBreakerMetricName 是 yagent.circuit_breaker.open.count 的 name 取值。
+//
+// 低基数纪律（设计文档 §8）：CircuitBreaker 没有名字字段（一个 breaker 就是一个实例），
+// genai.IncCircuitBreakerOpen 也刻意不把 name 落进指标标签（白名单里没有"熔断器名"这个
+// 键），所以这里只传固定占位值 "default" —— 绝不把任何会变的字符串塞进指标。
+const circuitBreakerMetricName = "default"
 
 // CircuitBreaker 熔断器，防止连续失败耗尽资源。
 type CircuitBreaker struct {
@@ -99,11 +108,15 @@ func (cb *CircuitBreaker) Failure() {
 	case "closed":
 		if cb.failures >= cb.threshold {
 			cb.state = "open"
+			// 指标（设计文档 §8）：跃迁到 open 的两处各自 +1（closed→open 与
+			// half-open→open 是两次真实的熔断，各自都要记）。
+			genai.IncCircuitBreakerOpen(circuitBreakerMetricName)
 			slog.Warn("Circuit breaker opened", "failures", cb.failures, "threshold", cb.threshold)
 		}
 	case "half-open":
 		cb.state = "open"
 		cb.probeAt = time.Time{}
+		genai.IncCircuitBreakerOpen(circuitBreakerMetricName)
 		slog.Warn("Circuit breaker re-opened (half-open trial failed)")
 	}
 }
