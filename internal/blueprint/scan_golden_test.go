@@ -14,7 +14,18 @@ func TestScanSelfGolden(t *testing.T) {
 	if snap.ModulePath != "yagent" {
 		t.Fatalf("ModulePath = %q, 要 %q", snap.ModulePath, "yagent")
 	}
-	if len(snap.Leaves) != 50 {
+	if len(snap.Leaves) != 51 {
+		// 51（前 50）：新增 internal/telemetry 一片 —— OTel GenAI 风格可观测性底座
+		// （`git log --diff-filter=A -- internal/telemetry` → 024f672；本仓首次出现
+		// 该目录）。14 个文件：internal/telemetry 本体 + internal/telemetry/genai 子包
+		// （genai 折叠进父片、不单独成片）+ 测试；2 条出边：
+		//   - → internal/supervise：store.go 的落盘 goroutine 走 supervise.Root().Go
+		//     （裸 go 全仓硬禁，新包的唯一后台工作必须挂根域）；
+		//   - → internal/artifact：genai/content.go 把 YAGENT_TELEMETRY_CONTENT=ref 的
+		//     内容引用交给 artifact store（只 import 它，artifact 不回指，不成环）。
+		// 用 `go list -f '{{.ImportPath}}: {{.Imports}}' ./internal/telemetry/...` 逐条
+		// 对过来源；除此之外该片只 import 标准库（零外部依赖是这层的硬约束）。
+		//
 		// 50/182：本仓实扫新增两片（均用 `git ls-tree -d <上次 golden 提交> <dir>` 确认过
 		// 是**新目录**，不是扫描器把既有目录重新切片）：
 		//   - internal/acp：ACP 协议适配器（4e1163a，stdio 一整套），9 个文件，6 条出边
@@ -33,13 +44,20 @@ func TestScanSelfGolden(t *testing.T) {
 		// 13 个文件）—— 它是仓库里第一个 .py 代码片，因此多出一片；`plasma/tests` 与
 		// `plasma/testdata` 不单独成片（前者折叠进父片、后者被 testdata 规则排除）。
 		// 边数不变（155/155，P10 当时）：Python 不产生 Go import 边。
-		t.Fatalf("片数 = %d, golden 是 50 —— 形状变了，先确认变化来源再更新数字", len(snap.Leaves))
+		t.Fatalf("片数 = %d, golden 是 51 —— 形状变了，先确认变化来源再更新数字", len(snap.Leaves))
 	}
 	out, in := 0, 0
 	for i := range snap.Leaves {
 		out += snap.Leaves[i].EdgesOutTotal
 		in += snap.Leaves[i].EdgesInTotal
 	}
+	// 193/193（片数 51 时）：相对上一版 182/182 的 11 条**新增依赖**全部来自新片
+	// internal/telemetry（`go list -f '{{.ImportPath}} {{.Imports}}' ./...` 逐条对过）：
+	//   ① 新片 2 条出边：→ internal/supervise（落盘 goroutine 挂根域）、
+	//      → internal/artifact（genai 的 content ref 模式写 artifact store）；
+	//   ② 9 条入边：internal/{agents, agents/director, app, compression, llm, logging,
+	//      memory, messaging, recovery} → internal/telemetry(-/genai)。两个目标包都
+	//      只 import 标准库 + supervise/artifact（都不回指），不成环。
 	// 182/182（片数 50 时）：相对上一版 167/167 的 15 条**新增依赖**，来源全部落在两个
 	// 新片与 director 的落盘链上（逐条用 `go list -f '{{.Imports}}'` 确认，目标包都不回指）：
 	//   ① internal/acp 7 条：根包 → acp，acp → app / http / memory / messaging / supervise / thinklink；
@@ -97,8 +115,8 @@ func TestScanSelfGolden(t *testing.T) {
 	// 148/148：新增 internal/plasma（P0）带来 plasma→toolspec、plasma→util、agents→util
 	//（`toSnakeCase` 单源化成 `util.SnakeCase`）。更新前用 go list -f '{{.Imports}}' 逐条确认过。
 	// 更早 145/145：求助与授权从弹窗改成 footer 面板，components/user_help_dialog.go 随之删除。
-	if out != 182 || in != 182 {
-		t.Fatalf("模块级边数 out=%d in=%d, golden 是 182/182 —— 形状变了，先确认变化来源", out, in)
+	if out != 193 || in != 193 {
+		t.Fatalf("模块级边数 out=%d in=%d, golden 是 193/193 —— 形状变了，先确认变化来源", out, in)
 	}
 	for i := 1; i < len(snap.Leaves); i++ {
 		if snap.Leaves[i-1].Dir >= snap.Leaves[i].Dir {
