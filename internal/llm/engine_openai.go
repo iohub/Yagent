@@ -281,6 +281,10 @@ func (e *OpenAIEngine) generateStreaming(ctx context.Context, params openai.Chat
 
 		usage.TotalInputTokens = acc.Usage.PromptTokens
 
+		if rt := acc.Usage.CompletionTokensDetails.ReasoningTokens; rt > 0 {
+			usage.ReasoningOutputTokens = rt
+		}
+
 		if acc.Usage.PromptTokensDetails.CachedTokens > 0 {
 			usage.CacheReadInputTokens = acc.Usage.PromptTokensDetails.CachedTokens
 		}
@@ -458,6 +462,10 @@ func (e *OpenAIEngine) toResponse(completion *openai.ChatCompletion) (*Response,
 		}
 
 		resp.Usage.TotalInputTokens = completion.Usage.PromptTokens
+
+		if rt := completion.Usage.CompletionTokensDetails.ReasoningTokens; rt > 0 {
+			resp.Usage.ReasoningOutputTokens = rt
+		}
 
 		if completion.Usage.PromptTokensDetails.CachedTokens > 0 {
 			resp.Usage.CacheReadInputTokens = completion.Usage.PromptTokensDetails.CachedTokens

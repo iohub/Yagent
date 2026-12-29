@@ -78,6 +78,9 @@ const (
 	MetricUsageOutputTokens          = "gen_ai.client.inference.usage.output_tokens"
 	MetricUsageCacheReadInputTokens  = "gen_ai.client.inference.usage.cache_read.input_tokens"
 	MetricUsageCacheWriteInputTokens = "gen_ai.client.inference.usage.cache_write.input_tokens"
+	// MetricUsageReasoningOutputTokens 是 reasoning（thinking）token 数 Histogram：
+	// 只有 provider 真报了（> 0）才记 —— 0 会被后端当真实消耗进成本聚合。
+	MetricUsageReasoningOutputTokens = "gen_ai.client.inference.usage.reasoning.output_tokens"
 	// MetricInvokeAgentDuration 是 agent 调用耗时（秒），Histogram。
 	MetricInvokeAgentDuration = "gen_ai.invoke_agent.duration"
 	// MetricInvokeAgentInferenceCalls / MetricInvokeAgentToolCalls 是每次 task 的计数。

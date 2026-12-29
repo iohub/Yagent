@@ -92,6 +92,7 @@ func TestPinConstants(t *testing.T) {
 		MetricUsageOutputTokens:          "gen_ai.client.inference.usage.output_tokens",
 		MetricUsageCacheReadInputTokens:  "gen_ai.client.inference.usage.cache_read.input_tokens",
 		MetricUsageCacheWriteInputTokens: "gen_ai.client.inference.usage.cache_write.input_tokens",
+		MetricUsageReasoningOutputTokens: "gen_ai.client.inference.usage.reasoning.output_tokens",
 		MetricInvokeAgentDuration:        "gen_ai.invoke_agent.duration",
 		MetricInvokeAgentInferenceCalls:  "gen_ai.invoke_agent.inference_calls",
 		MetricInvokeAgentToolCalls:       "gen_ai.invoke_agent.tool_calls",
@@ -399,6 +400,50 @@ func TestGenAIMetricsAndLabelWhitelist(t *testing.T) {
 	if telemetry.DroppedLabels() > 0 {
 		// 本测试里没有任何非法标签；若 DroppedLabels 增长说明白名单或注册出了问题。
 		// 注意：DroppedLabels 是进程级计数，其它测试可能贡献过，故只在上面做行为断言。
+	}
+}
+
+// TestReasoningOutputTokensMetric：reasoning token 只在 provider 真报了（> 0）时记一条，
+// 0 不记（0 是"不知道"，不是"消耗 0"）。
+func TestReasoningOutputTokensMetric(t *testing.T) {
+	dir := initTestTelemetry(t)
+
+	// 报了的：> 0 → 记一条，值就是报的数。
+	RecordChatMetrics("gpt-x", "openai", 1.0, &ChatUsage{
+		InputTokens: 10, OutputTokens: 20, ReasoningOutputTokens: 7, Available: true,
+	}, 0)
+	// 没报的（Anthropic 之类）：0 → 一条都不记。
+	RecordChatMetrics("claude-x", "anthropic", 1.0, &ChatUsage{
+		InputTokens: 10, OutputTokens: 20, Available: true,
+	}, 0)
+
+	if err := telemetry.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	lines := readLines(t, dir)
+	var reasoning []map[string]any
+	for _, ln := range lines {
+		if ln["type"] != "metric" {
+			continue
+		}
+		m, _ := ln["metric"].(map[string]any)
+		if m["name"] == MetricUsageReasoningOutputTokens {
+			reasoning = append(reasoning, m)
+		}
+	}
+	if len(reasoning) != 1 {
+		t.Fatalf("%s 应记 1 条（只有 > 0 那次），得到 %d", MetricUsageReasoningOutputTokens, len(reasoning))
+	}
+	if reasoning[0]["kind"] != "histogram" {
+		t.Errorf("%s kind = %v, want histogram", MetricUsageReasoningOutputTokens, reasoning[0]["kind"])
+	}
+	if reasoning[0]["value"] != float64(7) {
+		t.Errorf("%s value = %v, want 7", MetricUsageReasoningOutputTokens, reasoning[0]["value"])
+	}
+	labels, _ := reasoning[0]["labels"].(map[string]any)
+	if labels[AttrRequestModel] != "gpt-x" || labels[AttrProviderName] != "openai" {
+		t.Errorf("reasoning 指标标签不对：%v", labels)
 	}
 }
 

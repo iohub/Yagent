@@ -72,6 +72,11 @@ type TokenUsage struct {
 	// 用于正确计算 cache 命中率：OpenAI 的 prompt_tokens 已包含 cached_tokens，
 	// 而 Anthropic 的 input_tokens 不含 cache，需要手动累加。
 	TotalInputTokens int64 `json:"total_input_tokens,omitempty"`
+	// ReasoningOutputTokens 是 provider 报出的 reasoning（thinking）token 数
+	// （OpenAI 的 completion_tokens_details.reasoning_tokens）。
+	// 0 = provider 没报（Anthropic 目前不报）：此时不写对应的指标，绝不记 0
+	// （0 会被后端当真实消耗进成本聚合，设计文档 §8 / C.5）。
+	ReasoningOutputTokens int64 `json:"reasoning_output_tokens,omitempty"`
 }
 
 // Response represents the LLM's response to a GenerateContent call.

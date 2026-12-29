@@ -109,6 +109,9 @@ type ChatUsage struct {
 	OutputTokens          int64
 	CacheReadInputTokens  int64
 	CacheWriteInputTokens int64
+	// ReasoningOutputTokens 是 provider 报的 reasoning/thinking token 数。
+	// 0 = provider 没报 → 不记对应指标（绝不记 0）。
+	ReasoningOutputTokens int64
 	Available             bool
 }
 
@@ -151,6 +154,7 @@ func chatLabels(model, provider string) map[string]string {
 //   - gen_ai.client.operation.duration（Histogram，labels: operation.name=chat /
 //     provider.name / request.model）；
 //   - usage.Available 时记 4 个 token Histogram（input / output / cache_read / cache_write）；
+//   - reasoning token 只有 provider 真报了（> 0）才记 — 0 不是"消耗 0"，是"不知道"；
 //   - ttftSeconds > 0 时记 gen_ai.client.operation.time_to_first_chunk。
 func RecordChatMetrics(model, provider string, durationSeconds float64, usage *ChatUsage, ttftSeconds float64) {
 	defer func() { _ = recover() }()
@@ -161,6 +165,9 @@ func RecordChatMetrics(model, provider string, durationSeconds float64, usage *C
 		telemetry.RecordHistogram(MetricUsageOutputTokens, float64(usage.OutputTokens), labels)
 		telemetry.RecordHistogram(MetricUsageCacheReadInputTokens, float64(usage.CacheReadInputTokens), labels)
 		telemetry.RecordHistogram(MetricUsageCacheWriteInputTokens, float64(usage.CacheWriteInputTokens), labels)
+		if usage.ReasoningOutputTokens > 0 {
+			telemetry.RecordHistogram(MetricUsageReasoningOutputTokens, float64(usage.ReasoningOutputTokens), labels)
+		}
 	}
 	if ttftSeconds > 0 {
 		telemetry.RecordHistogram(MetricTimeToFirstChunk, ttftSeconds, labels)

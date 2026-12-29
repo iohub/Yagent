@@ -2,11 +2,14 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
+	"yagent/internal/telemetry"
 	"yagent/internal/telemetry/genai"
 )
 
@@ -70,6 +73,10 @@ func (t *TracingEngine) GenerateContent(ctx context.Context, messages []Message,
 	usage := chatUsageOf(resp)
 	finishReasons := finishReasonsOf(resp)
 
+	// Opt-In 内容属性（设计文档 §9 / 附录 B 的 Opt-In 行）：默认 YAGENT_TELEMETRY_CONTENT=off
+	// → attachChatContent 立刻返回，连 JSON 序列化都不做，默认行为与加这个开关之前完全一致。
+	attachChatContent(span, messages, tools, resp)
+
 	// 先给业务口径的 error.type，再 FinishChat（其 SetError 保留已设的分类并置 Status=error）。
 	if err != nil {
 		span.SetErrorType(providerErrorType(err))
@@ -113,6 +120,7 @@ func chatUsageOf(resp *Response) *genai.ChatUsage {
 		OutputTokens:          u.CompletionTokens,
 		CacheReadInputTokens:  u.CacheReadInputTokens,
 		CacheWriteInputTokens: u.CacheCreationInputTokens,
+		ReasoningOutputTokens: u.ReasoningOutputTokens,
 		Available:             true,
 	}
 }
@@ -129,6 +137,59 @@ func finishReasonsOf(resp *Response) []string {
 		}
 	}
 	return out
+}
+
+// attachChatContent 按 YAGENT_TELEMETRY_CONTENT 把这次 chat 调用的正文交给 genai 落进 span。
+//
+// 序列化留在 llm 侧：genai 不能 import internal/llm（会成环），它只收已序列化好的字符串。
+// 内容开关 off 或 span 不在记录态时**直接返回** —— 既保证"默认不落任何正文"（设计文档
+// §9 / §11 内容泄露风险行），也不为不采的内容付 JSON 序列化与内存拷贝的代价
+// （遥测整体 off 时 span 不记录，序列化出来也没人消费）。
+//
+// 序列化失败一律忽略（该部分留空 → genai 不写对应属性）：遥测失败不得影响业务。
+func attachChatContent(span *telemetry.Span, messages []Message, tools []ToolDef, resp *Response) {
+	if !span.IsRecording() || telemetry.ContentModeValue() == telemetry.ContentOff {
+		return
+	}
+	genai.AttachChatContent(span, genai.ChatContent{
+		InputMessages:      jsonSliceString(messages),
+		OutputMessages:     jsonSliceString(choicesOf(resp)),
+		SystemInstructions: systemInstructionsOf(messages),
+		ToolDefinitions:    jsonSliceString(tools),
+	})
+}
+
+// jsonSliceString 把一个切片序列化成 JSON 字符串；空切片 / nil / 序列化失败都返回 ""
+// （= 该部分不存在，与 genai.ChatContent 的空串语义对齐）。
+func jsonSliceString[T any](v []T) string {
+	if len(v) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// choicesOf 取响应里的 choices（resp 为 nil → nil）。
+func choicesOf(resp *Response) []Choice {
+	if resp == nil {
+		return nil
+	}
+	return resp.Choices
+}
+
+// systemInstructionsOf 把 role == system 的消息内容拼成 system_instructions 属性值
+// （多条以空行分隔，纯文本可读）；没有 system 消息 → ""（不写该属性）。
+func systemInstructionsOf(messages []Message) string {
+	var parts []string
+	for _, m := range messages {
+		if m.Role == RoleSystem && strings.TrimSpace(m.Content) != "" {
+			parts = append(parts, m.Content)
+		}
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // agentNameOf 取调用方声明的 Agent 名并归一化成受控枚举（空 → "unknown"）。
