@@ -58,3 +58,37 @@ func TestInlineSchemaBeatsStaticLookup(t *testing.T) {
 		t.Errorf("Parameters() = %v, want nil（没有声明就是没有）", bare.Parameters())
 	}
 }
+
+// read_artifact 的 start_col 必须出现在 schemas.json 的参数表里：它以前只活在输出提示
+// （[continue with start_line=X start_col=Y]）里，模型在 schema 层看不到这个参数。
+// 同时钉住这次只补 read_artifact：其它工具不该被顺手塞进 start_col。
+func TestReadArtifactSchemaDeclaresStartCol(t *testing.T) {
+	sc, ok := GetSchema("read_artifact")
+	if !ok {
+		t.Fatal("schemas.json 里没有 read_artifact")
+	}
+	for _, name := range []string{"id", "start_line", "start_col", "max_lines"} {
+		if !sc.HasProperty(name) {
+			t.Errorf("read_artifact 参数表缺 %s", name)
+		}
+	}
+	if req := sc.Required(); len(req) != 1 || req[0] != "id" {
+		t.Errorf("read_artifact required = %v, want [id]（start_col 必须是可选的）", req)
+	}
+	props, ok := sc.Parameters["properties"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("read_artifact parameters.properties 形态不对: %T", sc.Parameters["properties"])
+	}
+	colProp, ok := props["start_col"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("start_col 不是对象: %T", props["start_col"])
+	}
+	if got, _ := colProp["type"].(string); got != "integer" {
+		t.Errorf("start_col.type = %q, want integer", got)
+	}
+	for _, other := range []string{"read_file", "read_note", "search_by_regex"} {
+		if s, ok := GetSchema(other); ok && s.HasProperty("start_col") {
+			t.Errorf("%s 不该有 start_col（这次只补 read_artifact）", other)
+		}
+	}
+}

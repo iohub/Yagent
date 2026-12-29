@@ -137,6 +137,8 @@ func TestReadArtifactStartLineOutOfRange(t *testing.T) {
 // 行内容用纯数字 (每行输出约 10 rune),确保 2000 行总输出 < 24000 rune 预算，
 // 预算不先触发，从而真正验证行数硬上限钳制 (而非预算截断)。
 func TestReadArtifactMaxLinesClamp(t *testing.T) {
+	// 本用例守的是旧 rune 预算下的行数钳制：read_max_tokens=0 退回 legacy 路径。
+	withReadMaxTokens(t, 0)
 	lines := make([]string, 2500)
 	for i := range lines {
 		lines[i] = fmt.Sprintf("%d", i+1)
@@ -184,6 +186,7 @@ func TestReadArtifactNotFound(t *testing.T) {
 
 // TestReadArtifactLongLine 长单行（10000 rune）：被截断展示、总返回长度受控。
 func TestReadArtifactLongLine(t *testing.T) {
+	withReadMaxTokens(t, 0)
 	long := strings.Repeat("x", 10000)
 	full := "short head\n" + long + "\nshort tail"
 	ref := saveTestArtifact(t, full)
@@ -208,6 +211,7 @@ func TestReadArtifactLongLine(t *testing.T) {
 // 一行 JSON（list_dir 的 {"count":..,"files":[..]} 就是），没有这条续读路径，
 // 写入侧闸门那句"全文见 artifact"就取不回来。
 func TestReadArtifactLongLineContinue(t *testing.T) {
+	withReadMaxTokens(t, 0)
 	long := strings.Repeat("x", 10000)
 	full := "short head\n" + long + "\nshort tail"
 	ref := saveTestArtifact(t, full)
@@ -242,6 +246,7 @@ func TestReadArtifactLongLineContinue(t *testing.T) {
 
 // TestReadArtifactDynamicFullRead 动态默认一次读完 (不传 max_lines,剩余≤2000 则一次读完)
 func TestReadArtifactDynamicFullRead(t *testing.T) {
+	withReadMaxTokens(t, 0)
 	// 构造 1200 行 artifact
 	ref := saveTestArtifact(t, multLines(1200))
 
@@ -273,6 +278,7 @@ func TestReadArtifactDynamicFullRead(t *testing.T) {
 // - 实际内容："1"→"4000"，平均约 3.5 rune
 // - 总计：≈9 rune/行 × 2000 行 = 18000 rune < 24000 预算 (安全)
 func TestReadArtifactTwoPassRead(t *testing.T) {
+	withReadMaxTokens(t, 0)
 	// 构造 4000 行，行内容极短："1","2",...,"4000"
 	lines := make([]string, 4000)
 	for i := 0; i < 4000; i++ {
@@ -326,6 +332,7 @@ func TestReadArtifactTwoPassRead(t *testing.T) {
 // 每行实际输出 ≈ 5 + 500 = 505 rune
 // 预计可输出 ≈ 24000/505 ≈ 47行 (含 header 共 48 行)
 func TestReadArtifactRuneBudget(t *testing.T) {
+	withReadMaxTokens(t, 0)
 	// 构造 100 行，每行 500 rune (不含行号前缀)
 	longLine := strings.Repeat("x", 500)
 	lines := make([]string, 100)

@@ -1120,7 +1120,7 @@
   },
   {
     "name": "read_artifact",
-    "description": "Read the full artifact content of a delegated sub-agent result, paginated by line. Use when the [Sub-Agent Result] header shows an 'artifact: <id>' field and you need details beyond the truncated summary. Params: id (required) — the artifact ID from the [Sub-Agent Result] header; start_line (optional, 1-based, default 1); max_lines (optional; omit for dynamic sizing — pages are auto-sized so typical artifacts are fully read in at most 2 calls; explicit values are clamped, hard cap 2000).",
+    "description": "Read the full artifact content of a delegated sub-agent result, paginated by line. Use when the [Sub-Agent Result] header shows an 'artifact: <id>' field and you need details beyond the truncated summary. Pages are sized by a token budget (default 2000 tokens) — follow the '[more: ...]' or '[continue with start_line=X start_col=Y]' hint at the end of a page to read further. Params: id (required) — the artifact ID from the [Sub-Agent Result] header; start_line (optional, 1-based, default 1); start_col (optional, 1-based rune column, default 1; resumes a long line truncated mid-line); max_lines (optional extra line cap; explicit values are clamped, hard cap 2000).",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1132,9 +1132,13 @@
           "type": "integer",
           "description": "1-based start line (default 1)."
         },
+        "start_col": {
+          "type": "integer",
+          "description": "1-based rune column on start_line (default 1). Use the value from a '[continue with start_line=X start_col=Y]' hint to resume a truncated long line."
+        },
         "max_lines": {
           "type": "integer",
-          "description": "Max lines to return. Omit for dynamic sizing (auto-sized so the full content is read in at most 2 calls when possible; hard cap 2000)."
+          "description": "Max lines to return — an extra cap on top of the token budget (whichever is smaller wins). Omit to let the token budget decide; explicit values are clamped, hard cap 2000."
         }
       },
       "required": [

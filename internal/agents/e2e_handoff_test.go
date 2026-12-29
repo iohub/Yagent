@@ -75,6 +75,19 @@ func mustArtifactID(t *testing.T, text string) string {
 	return m[1]
 }
 
+// lastToolContent 取该工具在 messages 里**最后一条** tool 消息正文。
+// read_artifact 的 tool 消息会有多条（先是一条 Cold 工具的教学回执，再是各页正文），
+// 翻页判断必须看最新那一页。
+func lastToolContent(msgs []llm.Message, toolName string) string {
+	last := ""
+	for _, m := range msgs {
+		if m.Role == llm.RoleTool && m.ToolName == toolName {
+			last = m.Content
+		}
+	}
+	return last
+}
+
 // subAgentResult 从会话记忆里取某次委派的工具回执（头部是 [Sub-Agent Result: <tool>]）。
 func subAgentResult(t *testing.T, history []memory.ChatMessage, toolName string) string {
 	t.Helper()
@@ -203,45 +216,58 @@ func TestE2E_Handoff_OversizedResultRoundTripsThroughArtifact(t *testing.T) {
 	longDeliverable := strings.Repeat("报告正文行，用于把结果顶出上下文预算。\n", 300) + "\nTAIL-MARKER-44771"
 	var artifactID string
 
-	engine := newScripted(map[string][]scriptStep{
-		"director": {
-			// 1) 委派，拿到"摘要 + id"
-			toolCallStep("delegate_repo", map[string]interface{}{"task": "生成一份长报告"}),
-			// 2) 按 id 调 read_artifact（它是 Cold 的，这轮只会被"教"一次）
-			func(msgs []llm.Message, _ []llm.ToolDef) *llm.Response {
-				artifactID = mustArtifactID(t, messagesText(msgs))
-				return makeToolCallResponse("read_artifact",
-					mustMarshal(t, map[string]interface{}{"id": artifactID, "start_line": 1}))
-			},
-			// 3) 教学回执必须把参数形状说清，模型才能重试；同时 read_artifact
-			//    必须已经出现在这一轮的 toolDefs 里（materialize 是 append-only）。
-			func(msgs []llm.Message, tools []llm.ToolDef) *llm.Response {
-				echo := ""
-				for _, m := range msgs {
-					if m.Role == llm.RoleTool && m.ToolName == "read_artifact" {
-						echo = m.Content
-					}
-				}
-				if !strings.Contains(echo, "schema for read_artifact was not loaded") {
-					t.Errorf("第一次调用 Cold 工具没有拿到 schema 教学回执, got %q", truncateForFailure(echo))
-				}
-				if !strings.Contains(echo, `"id"`) {
-					t.Errorf("教学回执没给出必填参数 id: %s", truncateForFailure(echo))
-				}
-				if !hasToolNamed(tools, "read_artifact") {
-					t.Errorf("取回 schema 之后 read_artifact 没进下一步的 toolDefs: %v", toolNamesOf(tools))
-				}
-				return makeToolCallResponse("read_artifact",
-					mustMarshal(t, map[string]interface{}{"id": artifactID, "start_line": 1}))
-			},
-			// 4) 全文必须已经回到上下文里。
-			func(msgs []llm.Message, _ []llm.ToolDef) *llm.Response {
-				if !strings.Contains(messagesText(msgs), "TAIL-MARKER-44771") {
-					t.Errorf("重试 read_artifact 仍没取回全文:\n%s", truncateForFailure(messagesText(msgs)))
-				}
-				return textResponse("已读到全文并确认结尾")
-			},
+	// 4) token 分页：300 行中文交付物远超默认 2000 token 的单页预算（read_artifact 的
+	//    结果不进写入侧闸门，预算靠它自己守），模型必须照 read_artifact 给出的提示
+	//    （[continue ...] / [more: ...]）翻页。提示消失（末页）之后的那一步里断言
+	//    全文已回到上下文。
+	pageStep := func(msgs []llm.Message, _ []llm.ToolDef) *llm.Response {
+		last := lastToolContent(msgs, "read_artifact")
+		if params := readArtifactNextParams(artifactID, last); params != nil {
+			return makeToolCallResponse("read_artifact", mustMarshal(t, params))
+		}
+		if !strings.Contains(messagesText(msgs), "TAIL-MARKER-44771") {
+			t.Errorf("翻页读完 read_artifact 仍没取回全文:\n%s", truncateForFailure(messagesText(msgs)))
+		}
+		return textResponse("已读到全文并确认结尾")
+	}
+
+	directorSteps := []scriptStep{
+		// 1) 委派，拿到"摘要 + id"
+		toolCallStep("delegate_repo", map[string]interface{}{"task": "生成一份长报告"}),
+		// 2) 按 id 调 read_artifact（它是 Cold 的，这轮只会被"教"一次）
+		func(msgs []llm.Message, _ []llm.ToolDef) *llm.Response {
+			artifactID = mustArtifactID(t, messagesText(msgs))
+			return makeToolCallResponse("read_artifact",
+				mustMarshal(t, map[string]interface{}{"id": artifactID, "start_line": 1}))
 		},
+		// 3) 教学回执必须把参数形状说清，模型才能重试；同时 read_artifact
+		//    必须已经出现在这一轮的 toolDefs 里（materialize 是 append-only）。
+		func(msgs []llm.Message, tools []llm.ToolDef) *llm.Response {
+			echo := lastToolContent(msgs, "read_artifact")
+			if !strings.Contains(echo, "schema for read_artifact was not loaded") {
+				t.Errorf("第一次调用 Cold 工具没有拿到 schema 教学回执, got %q", truncateForFailure(echo))
+			}
+			if !strings.Contains(echo, `"id"`) {
+				t.Errorf("教学回执没给出必填参数 id: %s", truncateForFailure(echo))
+			}
+			// start_col 必须出现在 schema 层（以前它只活在输出提示里）。
+			if !strings.Contains(echo, `"start_col"`) {
+				t.Errorf("教学回执没带上 start_col 参数声明: %s", truncateForFailure(echo))
+			}
+			if !hasToolNamed(tools, "read_artifact") {
+				t.Errorf("取回 schema 之后 read_artifact 没进下一步的 toolDefs: %v", toolNamesOf(tools))
+			}
+			return makeToolCallResponse("read_artifact",
+				mustMarshal(t, map[string]interface{}{"id": artifactID, "start_line": 1}))
+		},
+	}
+	// 翻页步数给足（非 fallback 约 3 页，fallback 按 rune 封顶约 4 页；多出来的步不会被消费）。
+	for i := 0; i < 12; i++ {
+		directorSteps = append(directorSteps, pageStep)
+	}
+
+	engine := newScripted(map[string][]scriptStep{
+		"director": directorSteps,
 		"repo": {
 			fixed(exitWithHandoff(longDeliverable, "CONCLUSION-BIG-REPORT")),
 		},

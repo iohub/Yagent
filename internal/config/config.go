@@ -251,6 +251,9 @@ type Config struct {
 
 	Blackboard BlackboardConfig `toml:"blackboard"`
 
+	// Artifact 是 read_artifact 分页预算（token）；read_max_tokens=0 = 退回旧 rune 行为。
+	Artifact ArtifactConfig `toml:"artifact"`
+
 	// Resume 是"停止/继续"（检查点重放）的预算与开关。
 	Resume ResumeConfig `toml:"resume"`
 
@@ -273,6 +276,7 @@ type Config struct {
 	// presence 标记（由 LoadFromFile 写入）：这些键"缺省为真"或"显式 0 有语义"，判定必须看键 / 段的存在性而不是零值（坑 13/26）。
 	browserSectionDefined         bool
 	blackboardSectionDefined      bool
+	artifactSectionDefined        bool
 	resumeSectionDefined          bool
 	blueprintSectionDefined       bool
 	mcpSectionDefined             bool
@@ -534,6 +538,18 @@ func LoadFromFile(path string) (*Config, error) {
 		IndexMaxNotes:  md.IsDefined("blackboard", "index_max_notes"),
 		IndexLineChars: md.IsDefined("blackboard", "index_line_chars"),
 		TTL:            md.IsDefined("blackboard", "ttl"),
+	})
+	// [artifact] read_max_tokens 的 0 有语义（退回旧 rune 分页），"没写这个键"解析出来同样是 0：
+	// 判定看键的存在性（与 [blackboard] 同一套 presence 纪律）。
+	cfg.artifactSectionDefined = sectionHasDecodedKey(md, "artifact")
+	if stale := staleKeysIn(md, "artifact"); len(stale) > 0 {
+		slog.Warn("[artifact] 段存在不认识的键，将被忽略",
+			"stale_keys", strings.Join(stale, ", "),
+			"hint", artifactKeyHint)
+	}
+	SetGlobalArtifact(cfg.Artifact, ArtifactPresence{
+		Section:       cfg.artifactSectionDefined,
+		ReadMaxTokens: md.IsDefined("artifact", "read_max_tokens"),
 	})
 	cfg.resumeSectionDefined = sectionHasDecodedKey(md, "resume")
 	if stale := staleKeysIn(md, "resume"); len(stale) > 0 {

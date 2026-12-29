@@ -55,32 +55,52 @@ func truncateForLog(s string) string { return truncateForFailure(s) }
 // readArtifactContinuedRe 匹配 read_artifact 对长单行给出的续读提示。
 var readArtifactContinuedRe = regexp.MustCompile(`\[continue with start_line=(\d+) start_col=(\d+)\]`)
 
-// readArtifactAll 照 read_artifact 自己给的续读提示翻页（start_line/start_col），把各页
-// 输出拼起来 —— 这就是模型取回被截断工具输出全文的路径。
+// readArtifactMoreRe 匹配 read_artifact 末行的翻页提示（还有 N 行没读）。
+var readArtifactMoreRe = regexp.MustCompile(`\[more: \d+ lines left; continue with start_line=(\d+)\]`)
+
+// readArtifactNextParams 从一页 read_artifact 输出里取下一页坐标；末页返回 nil。
+//
+// 优先 [continue with start_line=X start_col=Y]（本页第一行被截断、这一行还没读完），
+// 其次 [more: ... start_line=X]（下一行）。两者同时出现时先续完当前行 —— [more:]
+// 指的是本页最后一行之后的行号，跳过当前行的剩余部分就再也取不回来了。
+func readArtifactNextParams(id, page string) map[string]interface{} {
+	if m := readArtifactContinuedRe.FindStringSubmatch(page); m != nil {
+		line, _ := strconv.Atoi(m[1])
+		col, _ := strconv.Atoi(m[2])
+		return map[string]interface{}{
+			"id":         id,
+			"start_line": float64(line),
+			"start_col":  float64(col),
+		}
+	}
+	if m := readArtifactMoreRe.FindStringSubmatch(page); m != nil {
+		line, _ := strconv.Atoi(m[1])
+		return map[string]interface{}{
+			"id":         id,
+			"start_line": float64(line),
+		}
+	}
+	return nil
+}
+
+// readArtifactAll 照 read_artifact 自己给的续读提示翻页（start_line / start_col / [more:]），
+// 把各页输出拼起来 —— 这就是模型取回被截断工具输出全文的路径。
 //
 // 单行 JSON 工具输出（list_dir 正是这种）一行几万 rune，read_artifact 一次最多展示
 // 4000 rune；没有 start_col 续读的话尾部永远取不回来，截断文本里那句"全文见 artifact"
-// 就成了一句取不回的承诺。
+// 就成了一句取不回的承诺。token 预算生效后，多行正文也会被 [more:] 分页，同样照它翻。
 func readArtifactAll(t *testing.T, id string) string {
 	t.Helper()
 	var b strings.Builder
 	params := map[string]interface{}{"id": id}
 	for page := 0; ; page++ {
-		if page > 50 {
-			t.Fatalf("read_artifact 翻了 50 页还没读完 —— 续读提示在打转：%s", truncateForLog(b.String()))
+		if page > 200 {
+			t.Fatalf("read_artifact 翻了 200 页还没读完 —— 续读提示在打转：%s", truncateForLog(b.String()))
 		}
 		out := callReadArtifact(t, params)
 		b.WriteString(out)
-		m := readArtifactContinuedRe.FindStringSubmatch(out)
-		if m == nil {
+		if params = readArtifactNextParams(id, out); params == nil {
 			return b.String()
-		}
-		line, _ := strconv.Atoi(m[1])
-		col, _ := strconv.Atoi(m[2])
-		params = map[string]interface{}{
-			"id":         id,
-			"start_line": float64(line),
-			"start_col":  float64(col),
 		}
 	}
 }
