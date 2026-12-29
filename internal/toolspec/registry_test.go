@@ -415,13 +415,14 @@ func TestValidate_ProblemsAreSorted(t *testing.T) {
 // 51 → 49：consolidate_knowledge / prune_history 随知识整理机制整体删除，
 // 仓库级持久知识只剩 blueprint 一条通道。
 // 49 → 50：技能读通道 use_skill（docs/skills-and-mcp-design.md §6.4）。
+// 50 → 51：artifact 内容搜索 search_artifact（与 read_artifact 同族，六个 Agent 面可见）。
 func TestSchemasLoadAndDescribeEveryEntry(t *testing.T) {
 	if err := SchemasError(); err != nil {
 		t.Fatalf("SchemasError() = %v, want nil —— 嵌入的声明文件解析失败", err)
 	}
 	names := SchemaNames()
-	if len(names) != 50 {
-		t.Errorf("SchemaNames() = %d 条, want 50 —— 增删工具请同步这条基线与 agents 侧 gate 测试", len(names))
+	if len(names) != 51 {
+		t.Errorf("SchemaNames() = %d 条, want 51 —— 增删工具请同步这条基线与 agents 侧 gate 测试", len(names))
 	}
 	for _, n := range names {
 		s, ok := GetSchema(n)

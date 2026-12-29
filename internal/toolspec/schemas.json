@@ -1147,6 +1147,30 @@
     }
   },
   {
+    "name": "search_artifact",
+    "description": "Literal (ASCII case-insensitive) search across artifact bodies of the current project, newest artifact first. Each hit shows its 1-based line number (same coordinates as read_artifact: pass it to read_artifact(id=..., start_line=...) to read around it) plus context lines. Params: query (required, literal substring, not a regex); id (optional, restrict to one artifact); context_lines (optional, default 2, max 5).",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Literal substring to find (case-insensitive, not a regex)."
+        },
+        "id": {
+          "type": "string",
+          "description": "Restrict the search to one artifact ID (default: all artifacts of the current project)."
+        },
+        "context_lines": {
+          "type": "integer",
+          "description": "Lines of context before and after each match (default 2, clamped to 0..5)."
+        }
+      },
+      "required": [
+        "query"
+      ]
+    }
+  },
+  {
     "name": "load_tool",
     "description": "Fetch the full parameter schema of deferred tools listed in the 'Deferred tools' section, then call them. Required before using any deferred tool: until loaded you only know its name and one-line summary. Batch every tool you expect to need into one call.",
     "parameters": {

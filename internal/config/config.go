@@ -548,8 +548,9 @@ func LoadFromFile(path string) (*Config, error) {
 			"hint", artifactKeyHint)
 	}
 	SetGlobalArtifact(cfg.Artifact, ArtifactPresence{
-		Section:       cfg.artifactSectionDefined,
-		ReadMaxTokens: md.IsDefined("artifact", "read_max_tokens"),
+		Section:         cfg.artifactSectionDefined,
+		ReadMaxTokens:   md.IsDefined("artifact", "read_max_tokens"),
+		SearchMaxTokens: md.IsDefined("artifact", "search_max_tokens"),
 	})
 	cfg.resumeSectionDefined = sectionHasDecodedKey(md, "resume")
 	if stale := staleKeysIn(md, "resume"); len(stale) > 0 {

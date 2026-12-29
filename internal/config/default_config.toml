@@ -246,11 +246,14 @@ summary_max_runes = 1200     # handoff summary budget for the Director; ≤0 = d
 ttl = "168h"                 # clean a board dir untouched this long; "0" = never
 max_notes_per_board = 200    # newest notes kept per board; 0/negative = default
 
-# ── read_artifact paging budget (internal/agents/read_artifact_tool.go) ──
-# Token budget for one read_artifact page (header/footer hint lines excluded).
-# explicit 0 = legacy rune budget (24000 runes, 4000 per line); negative = 2000.
+# ── artifact read/search budgets (internal/agents/read_artifact_tool.go, search_artifact_tool.go) ──
+# read_max_tokens: token budget for ONE read_artifact page (header/footer hint lines excluded);
+#   explicit 0 = legacy rune budget (24000 runes, 4000 per line); negative = 2000.
+# search_max_tokens: token budget for the WHOLE search_artifact answer;
+#   explicit 0 = no token cap (still capped at 200 matches); negative = 2500.
 [artifact]
 read_max_tokens = 2000
+search_max_tokens = 2500
 
 # ── Stop / resume (docs/pause-resume-design.md) ──
 # WARNING: writing this section without `enable = true` switches the whole mechanism off.

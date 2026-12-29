@@ -66,6 +66,39 @@ func TestArtifactReadMaxTokensArms(t *testing.T) {
 	}
 }
 
+// search_max_tokens 的四种写法：0 = 关闭搜索预算（显式）、正数保留、负数回落默认、缺键取默认；
+// 而且它与 read_max_tokens 的 presence 互不影响。
+func TestArtifactSearchMaxTokensArms(t *testing.T) {
+	if DefaultArtifactSearchMaxTokens != 2500 {
+		t.Errorf("DefaultArtifactSearchMaxTokens = %d, want 2500", DefaultArtifactSearchMaxTokens)
+	}
+	cases := []struct {
+		name        string
+		section     string
+		wantSearch  int
+		wantReadMax int
+	}{
+		{"section_without_key", "[artifact]\n", 2500, 2000},
+		{"explicit_zero_disables", "[artifact]\nsearch_max_tokens = 0\n", 0, 2000},
+		{"positive_kept", "[artifact]\nsearch_max_tokens = 900\n", 900, 2000},
+		{"negative_falls_back", "[artifact]\nsearch_max_tokens = -1\n", 2500, 2000},
+		// 只写 read_max_tokens：search 取默认，read 的显式 0（legacy kill switch）保留 ——
+		// 两个键的 presence 各管各的。
+		{"read_only_keeps_search_default", "[artifact]\nread_max_tokens = 0\n", 2500, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			loadArtifactCfg(t, tc.section)
+			if got := GlobalArtifact().SearchMaxTokens; got != tc.wantSearch {
+				t.Errorf("search_max_tokens = %d, want %d", got, tc.wantSearch)
+			}
+			if got := GlobalArtifact().ReadMaxTokens; got != tc.wantReadMax {
+				t.Errorf("read_max_tokens = %d, want %d", got, tc.wantReadMax)
+			}
+		})
+	}
+}
+
 // 模板是用户发现这组键存在的唯一入口：两份模板都必须写上 [artifact] 与 read_max_tokens。
 func TestArtifactSectionIsInTemplates(t *testing.T) {
 	for _, path := range []string{"default_config.toml", filepath.Join("..", "..", "config", "config.toml")} {
@@ -80,6 +113,9 @@ func TestArtifactSectionIsInTemplates(t *testing.T) {
 		}
 		if !strings.Contains(body, "read_max_tokens") {
 			t.Errorf("%s 里没有 read_max_tokens（写了没人读/能读但没人发现都算静默）", path)
+		}
+		if !strings.Contains(body, "search_max_tokens") {
+			t.Errorf("%s 里没有 search_max_tokens（新增键必须能被用户发现）", path)
 		}
 	}
 }

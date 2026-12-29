@@ -142,6 +142,9 @@ func registerContextSpecs() {
 		{"read_artifact", "分页读取超预算的委派结果全文", true, func(d *toolspec.Deps) toolspec.ToolFunc {
 			return executeReadArtifact
 		}},
+		{"search_artifact", "在 artifact 正文里按字面量搜索（跨当前项目全部，可限定 id）", true, func(d *toolspec.Deps) toolspec.ToolFunc {
+			return executeSearchArtifact
+		}},
 		{"list_notes", "枚举便签板上有哪些结论（只给一行摘要，不含正文）", false, func(d *toolspec.Deps) toolspec.ToolFunc {
 			boardID := d.BoardID
 			return func(ctx context.Context, params map[string]interface{}) (interface{}, error) {

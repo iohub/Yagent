@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -175,6 +178,56 @@ func (s *Store) LoadMeta(projectID, id string) (Artifact, error) {
 		return Artifact{}, fmt.Errorf("artifact: %s: %w", id, err)
 	}
 	return parseFrontMatter(id, fmJSON)
+}
+
+// List 列出某项目下全部合法 artifact 的元数据（FullText 恒为空），按 ID 倒序（新→旧）。
+//
+// 按 ID 倒序即时间倒序：ID 以 {YYYYMMDD-HHmmss UTC}-{8 hex} 开头，字典序即时间序
+// （同秒内按随机 hex 排，时间上无意义但顺序稳定）。
+//
+// 容错取向（与 Load 的单件"硬失败"不同，列表是枚举场景）：
+//   - 目录不存在 → 空切片，不是 error（新项目尚无 artifact 是常态）；
+//   - 非法文件名（.tmp 残留、杂物）、目录、symlink 一律跳过；
+//   - 单个坏文件（残缺/坏 front-matter/未知 schema 版本）跳过，不让一个坏文件
+//     使整份列表失败 —— 调用方要的是一批，不是一个。
+//
+// 安全约束与读路径同源：projectID 白名单 + 目录拒绝 symlink；只认 ReadDir 报告的
+// 普通文件（DirEntry 不跟随 symlink），再交给 LoadMeta 过一遍 id 白名单。
+// 不 Load 全文：每条只走 LoadMeta（v2 只读 front-matter）。
+func (s *Store) List(projectID string) ([]Artifact, error) {
+	projectID, err := normalizeProjectID(projectID)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(s.root, projectID)
+	if err := rejectSymlink(dir); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return []Artifact{}, nil
+		}
+		return nil, fmt.Errorf("artifact: list %s: %w", projectID, err)
+	}
+	out := make([]Artifact, 0, len(entries))
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue // 目录 / symlink / 其它非普通文件
+		}
+		id, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok || !idPattern.MatchString(id) {
+			continue // 非法文件名（.tmp 残留、杂物等）
+		}
+		meta, err := s.LoadMeta(projectID, id)
+		if err != nil {
+			continue // 坏文件：跳过，不影响其它条目
+		}
+		meta.FullText = ""
+		out = append(out, meta)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	return out, nil
 }
 
 // LoadFullText 便捷方法：仅取回完整文本。

@@ -27,10 +27,14 @@ func withReadMaxTokens(t *testing.T, tokens int) {
 	t.Helper()
 	prev := config.GlobalArtifact()
 	t.Cleanup(func() {
-		config.SetGlobalArtifact(prev, config.ArtifactPresence{Section: true, ReadMaxTokens: true})
+		// presence 两个键都置真：prev 里的 SearchMaxTokens 即使是 0（显式关闭）也要原样恢复，
+		// 不能被"没写这个键"的默认值覆盖。
+		config.SetGlobalArtifact(prev, config.ArtifactPresence{Section: true, ReadMaxTokens: true, SearchMaxTokens: true})
 	})
-	config.SetGlobalArtifact(config.ArtifactConfig{ReadMaxTokens: tokens},
-		config.ArtifactPresence{Section: true, ReadMaxTokens: true})
+	cfg := prev
+	cfg.ReadMaxTokens = tokens
+	config.SetGlobalArtifact(cfg,
+		config.ArtifactPresence{Section: true, ReadMaxTokens: true, SearchMaxTokens: true})
 }
 
 // tokenTestLines 生成 n 行伪随机 ASCII 文本（每行 width 个字母 + 行号前缀）。
