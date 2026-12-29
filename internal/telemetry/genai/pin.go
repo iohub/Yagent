@@ -48,11 +48,29 @@ const (
 	// AttrToolName 是工具名（execute_tool span 属性与指标标签）。
 	AttrToolName = "gen_ai.tool.name"
 	// 以下四个是 Opt-In 内容属性：只有 YAGENT_TELEMETRY_CONTENT=full 才填；
-	// ref 模式改填对应的 *_ref（artifact store 的引用 ID）；默认 off 一律不采。
+	// ref 模式改填对应的 *_ref（artifact store 的引用 ID）；off 一律不采。
 	AttrInputMessages      = "gen_ai.input.messages"
 	AttrOutputMessages     = "gen_ai.output.messages"
 	AttrSystemInstructions = "gen_ai.system_instructions"
 	AttrToolDefinitions    = "gen_ai.tool.definitions"
+	// AttrPromptPrefix / AttrCompletionPrefix 是**扁平数组键**的公共前缀：完整键 =
+	// 前缀 + N + 后缀（gen_ai.prompt.0.role / gen_ai.completion.0.content）。
+	// 与上面四个「整段 JSON」属性并存：整段给 OTel 后端，扁平键给 agx（agx-tui，按
+	// OpenTelemetry GenAI 属性读时间线的工具）这类逐下标取值的查看器。仅 full 模式才写。
+	AttrPromptPrefix     = "gen_ai.prompt."
+	AttrCompletionPrefix = "gen_ai.completion."
+	// AttrRoleSuffix / AttrContentSuffix 是上面两个前缀的成员后缀。
+	AttrRoleSuffix    = ".role"
+	AttrContentSuffix = ".content"
+	// 三个工具调用内容属性（execute_tool span，仅 full 模式）：agx 靠它们在同一 span 里
+	// 成对渲染 tool_use + tool_result。arguments/result 超长会被截断，空值不写。
+	AttrToolCallID        = "gen_ai.tool.call.id"
+	AttrToolCallArguments = "gen_ai.tool.call.arguments"
+	AttrToolCallResult    = "gen_ai.tool.call.result"
+	// AttrUsageCacheReadTokens / AttrUsageCacheCreationTokens 是 cache 命中的 token 数：
+	// 与 input/output 同一条纪律 —— 只有 provider 真报了（> 0）才写，绝不写 0。
+	AttrUsageCacheReadTokens     = "gen_ai.usage.cache_read_tokens"
+	AttrUsageCacheCreationTokens = "gen_ai.usage.cache_creation_tokens"
 	// 四个内容引用属性（ContentRef 模式）。
 	AttrInputMessagesRef      = "gen_ai.input.messages_ref"
 	AttrOutputMessagesRef     = "gen_ai.output.messages_ref"

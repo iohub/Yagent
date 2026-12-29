@@ -117,10 +117,9 @@ type ChatUsage struct {
 
 // FinishChat 在 chat span 结束前落值：
 //   - usage 为 nil 或 Available == false → 不写 usage 属性（绝不写 0）；
+//   - cache read / creation 只有 provider 真报了（> 0）才写（0 = 不知道，不是"没命中"）；
 //   - finishReasons 非空才写 response.finish_reasons；
 //   - err != nil → span.SetError(err)（置 Status="error" 并填 ErrorType）。
-//
-// 注意只写 input/output 两个 token 属性；cache read/write 无对应 span 属性，走指标。
 func FinishChat(span *telemetry.Span, usage *ChatUsage, finishReasons []string, err error) {
 	defer func() { _ = recover() }()
 	if span == nil {
@@ -129,6 +128,12 @@ func FinishChat(span *telemetry.Span, usage *ChatUsage, finishReasons []string, 
 	if usage != nil && usage.Available {
 		span.SetAttr(AttrUsageInputTokens, usage.InputTokens)
 		span.SetAttr(AttrUsageOutputTokens, usage.OutputTokens)
+		if usage.CacheReadInputTokens > 0 {
+			span.SetAttr(AttrUsageCacheReadTokens, usage.CacheReadInputTokens)
+		}
+		if usage.CacheWriteInputTokens > 0 {
+			span.SetAttr(AttrUsageCacheCreationTokens, usage.CacheWriteInputTokens)
+		}
 	}
 	if len(finishReasons) > 0 {
 		span.SetAttr(AttrResponseFinishReasons, append([]string(nil), finishReasons...))

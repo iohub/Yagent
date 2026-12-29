@@ -2,10 +2,11 @@ package genai
 
 import (
 	"context"
-
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"yagent/internal/artifact"
 	"yagent/internal/telemetry"
@@ -64,9 +65,9 @@ func artifactFiles(t *testing.T, root string) []string {
 	return files
 }
 
-// TestAttachChatContentOff：默认 off，什么都不写。
+// TestAttachChatContentOff：off 是显式降级档（默认已是 full），什么都不写。
 func TestAttachChatContentOff(t *testing.T) {
-	initTestTelemetryWithContent(t, "")
+	initTestTelemetryWithContent(t, "off")
 	root := useTestContentStore(t)
 
 	_, span := StartChat(context.Background(), "gpt-x", "openai")
@@ -242,5 +243,176 @@ func TestAttachChatContentNilAndEndedSpan(t *testing.T) {
 	}
 	if files := artifactFiles(t, root); len(files) != 0 {
 		t.Errorf("已 End 的 span 不该触发 artifact 落盘，却落了 %v", files)
+	}
+}
+
+// indexedKey 拼出断言用的扁平数组键（与实现同源，避免测试里手写 gen_ai.* 字面量）。
+func indexedKey(prefix string, i int, suffix string) string {
+	return prefix + strconv.Itoa(i) + suffix
+}
+
+// TestAttachChatContentIndexedKeys：full 模式写 prompt.N.role/.content 与
+// completion.N.role/.content —— agx（agx-tui）读的就是这组扁平键。
+// 钉三件事：下标成对对齐、prompt 空正文照样占位（不吃掉后面的下标）、
+// completion 空正文整条跳过（不凭空多出一个空步）。
+func TestAttachChatContentIndexedKeys(t *testing.T) {
+	initTestTelemetryWithContent(t, "full")
+
+	_, span := StartChat(context.Background(), "gpt-x", "openai")
+	AttachChatContent(span, ChatContent{
+		PromptRoles:        []string{"system", "user", "tool"},
+		PromptContents:     []string{"you are terse", "hello", ""},
+		CompletionRoles:    []string{"assistant", "assistant", "assistant"},
+		CompletionContents: []string{"hi", "   ", "second reply"},
+	})
+
+	for k, want := range map[string]string{
+		indexedKey(AttrPromptPrefix, 0, AttrRoleSuffix):        "system",
+		indexedKey(AttrPromptPrefix, 0, AttrContentSuffix):     "you are terse",
+		indexedKey(AttrPromptPrefix, 1, AttrRoleSuffix):        "user",
+		indexedKey(AttrPromptPrefix, 1, AttrContentSuffix):     "hello",
+		indexedKey(AttrPromptPrefix, 2, AttrRoleSuffix):        "tool",
+		indexedKey(AttrPromptPrefix, 2, AttrContentSuffix):     "",
+		indexedKey(AttrCompletionPrefix, 0, AttrRoleSuffix):    "assistant",
+		indexedKey(AttrCompletionPrefix, 0, AttrContentSuffix): "hi",
+		indexedKey(AttrCompletionPrefix, 2, AttrRoleSuffix):    "assistant",
+		indexedKey(AttrCompletionPrefix, 2, AttrContentSuffix): "second reply",
+	} {
+		got, ok := span.Attrs[k]
+		if !ok {
+			t.Errorf("full 模式缺 %s（现有 attrs: %v）", k, span.Attrs)
+			continue
+		}
+		if got != want {
+			t.Errorf("%s = %v, want %q", k, got, want)
+		}
+	}
+	// 空正文的 completion（下标 1）整条不写。
+	for _, k := range []string{
+		indexedKey(AttrCompletionPrefix, 1, AttrRoleSuffix),
+		indexedKey(AttrCompletionPrefix, 1, AttrContentSuffix),
+	} {
+		if v, ok := span.Attrs[k]; ok {
+			t.Errorf("空正文的 completion 不该写 %s（= %v）", k, v)
+		}
+	}
+	span.End()
+}
+
+// TestAttachChatContentIndexedKeysHiddenInOffAndRef：扁平数组键与整段 JSON 属性同一档
+// 隐私口径 —— off / ref 一个都不写（ref 只留 artifact 引用）。
+func TestAttachChatContentIndexedKeysHiddenInOffAndRef(t *testing.T) {
+	cc := ChatContent{
+		PromptRoles:        []string{"user"},
+		PromptContents:     []string{"hello"},
+		CompletionRoles:    []string{"assistant"},
+		CompletionContents: []string{"hi"},
+	}
+	for _, mode := range []string{"off", "ref"} {
+		t.Run(mode, func(t *testing.T) {
+			initTestTelemetryWithContent(t, mode)
+			useTestContentStore(t)
+
+			_, span := StartChat(context.Background(), "gpt-x", "openai")
+			AttachChatContent(span, cc)
+			for _, k := range []string{
+				indexedKey(AttrPromptPrefix, 0, AttrRoleSuffix),
+				indexedKey(AttrPromptPrefix, 0, AttrContentSuffix),
+				indexedKey(AttrCompletionPrefix, 0, AttrRoleSuffix),
+				indexedKey(AttrCompletionPrefix, 0, AttrContentSuffix),
+			} {
+				if v, ok := span.Attrs[k]; ok {
+					t.Errorf("%s 模式不该写 %s（= %v）：正文只在 full 模式内联", mode, k, v)
+				}
+			}
+			span.End()
+		})
+	}
+}
+
+// TestAttachToolCallFull：full 模式写工具调用三件套（agx 靠它们在同一个 span 里成对
+// 渲染 tool_use + tool_result）。
+func TestAttachToolCallFull(t *testing.T) {
+	initTestTelemetryWithContent(t, "full")
+
+	_, span := StartExecuteTool(context.Background(), "read_file")
+	AttachToolCall(span, ToolCallContent{
+		ID:        "call_1",
+		Arguments: `{"target_file":"main.go"}`,
+		Result:    "package main",
+	})
+	for k, want := range map[string]string{
+		AttrToolCallID:        "call_1",
+		AttrToolCallArguments: `{"target_file":"main.go"}`,
+		AttrToolCallResult:    "package main",
+	} {
+		if got := span.Attrs[k]; got != want {
+			t.Errorf("%s = %v, want %q", k, got, want)
+		}
+	}
+	span.End()
+}
+
+// TestAttachToolCallSkipsEmptyFields：空值不写（空 result 会让查看器多渲染一个空的
+// tool_result 步），id 只有空白也按空处理。
+func TestAttachToolCallSkipsEmptyFields(t *testing.T) {
+	initTestTelemetryWithContent(t, "full")
+
+	_, span := StartExecuteTool(context.Background(), "read_file")
+	AttachToolCall(span, ToolCallContent{ID: "  ", Arguments: "", Result: ""})
+	for _, k := range []string{AttrToolCallID, AttrToolCallArguments, AttrToolCallResult} {
+		if v, ok := span.Attrs[k]; ok {
+			t.Errorf("空字段不该写 %s（= %v）", k, v)
+		}
+	}
+	span.End()
+}
+
+// TestAttachToolCallTruncates：超长正文按 rune 截断到 2000 并加后缀（不切坏 UTF-8）。
+func TestAttachToolCallTruncates(t *testing.T) {
+	initTestTelemetryWithContent(t, "full")
+
+	long := strings.Repeat("中", toolCallContentMaxRunes+500)
+	_, span := StartExecuteTool(context.Background(), "run_bash")
+	AttachToolCall(span, ToolCallContent{ID: "call_long", Arguments: long, Result: long})
+
+	got, _ := span.Attrs[AttrToolCallResult].(string)
+	if !strings.HasSuffix(got, toolCallTruncatedSuffix) {
+		t.Errorf("超长 result 没加截断后缀: %q…", got[max(0, len(got)-20):])
+	}
+	if n := utf8.RuneCountInString(strings.TrimSuffix(got, toolCallTruncatedSuffix)); n != toolCallContentMaxRunes {
+		t.Errorf("截断后正文 = %d 个 rune, want %d", n, toolCallContentMaxRunes)
+	}
+	if !utf8.ValidString(got) {
+		t.Error("截断切坏了 UTF-8")
+	}
+	// 截断同样适用于 arguments。
+	if args, _ := span.Attrs[AttrToolCallArguments].(string); !strings.HasSuffix(args, toolCallTruncatedSuffix) {
+		t.Errorf("超长 arguments 没加截断后缀")
+	}
+	// 没超限的正文原样落（不加后缀）。
+	_, short := StartExecuteTool(context.Background(), "read_file")
+	AttachToolCall(short, ToolCallContent{ID: "call_short", Result: "ok"})
+	if got := short.Attrs[AttrToolCallResult]; got != "ok" {
+		t.Errorf("未超限的 result = %v, want ok", got)
+	}
+	span.End()
+	short.End()
+}
+
+// TestAttachToolCallSkippedUnlessFull：off / ref 不写工具参数与结果（它们是业务正文）。
+func TestAttachToolCallSkippedUnlessFull(t *testing.T) {
+	for _, mode := range []string{"off", "ref"} {
+		t.Run(mode, func(t *testing.T) {
+			initTestTelemetryWithContent(t, mode)
+			_, span := StartExecuteTool(context.Background(), "read_file")
+			AttachToolCall(span, ToolCallContent{ID: "call_1", Arguments: `{"a":1}`, Result: "body"})
+			for _, k := range []string{AttrToolCallID, AttrToolCallArguments, AttrToolCallResult} {
+				if v, ok := span.Attrs[k]; ok {
+					t.Errorf("%s 模式不该写 %s（= %v）", mode, k, v)
+				}
+			}
+			span.End()
+		})
 	}
 }

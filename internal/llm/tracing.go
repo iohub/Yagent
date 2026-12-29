@@ -73,8 +73,9 @@ func (t *TracingEngine) GenerateContent(ctx context.Context, messages []Message,
 	usage := chatUsageOf(resp)
 	finishReasons := finishReasonsOf(resp)
 
-	// Opt-In 内容属性（设计文档 §9 / 附录 B 的 Opt-In 行）：默认 YAGENT_TELEMETRY_CONTENT=off
-	// → attachChatContent 立刻返回，连 JSON 序列化都不做，默认行为与加这个开关之前完全一致。
+	// Opt-In 内容属性（设计文档 §9 / 附录 B 的 Opt-In 行）：默认 YAGENT_TELEMETRY_CONTENT=full
+	// → 正文（含 prompt.N / completion.N 扁平键）落进 span，agx 这类 GenAI 渲染器才看得见；
+	// 显式设成 off 时 attachChatContent 立刻返回，连 JSON 序列化都不做。
 	attachChatContent(span, messages, tools, resp)
 
 	// 先给业务口径的 error.type，再 FinishChat（其 SetError 保留已设的分类并置 Status=error）。
@@ -141,9 +142,10 @@ func finishReasonsOf(resp *Response) []string {
 
 // attachChatContent 按 YAGENT_TELEMETRY_CONTENT 把这次 chat 调用的正文交给 genai 落进 span。
 //
-// 序列化留在 llm 侧：genai 不能 import internal/llm（会成环），它只收已序列化好的字符串。
-// 内容开关 off 或 span 不在记录态时**直接返回** —— 既保证"默认不落任何正文"（设计文档
-// §9 / §11 内容泄露风险行），也不为不采的内容付 JSON 序列化与内存拷贝的代价
+// 序列化留在 llm 侧：genai 不能 import internal/llm（会成环），它只收已序列化好的字符串
+// 与两组扁平数组（prompt.N / completion.N 的 role+content）。
+// 内容开关 off 或 span 不在记录态时**直接返回** —— 既保证 off 时不落任何正文（设计文档
+// §11 内容泄露风险行），也不为不采的内容付 JSON 序列化与内存拷贝的代价
 // （遥测整体 off 时 span 不记录，序列化出来也没人消费）。
 //
 // 序列化失败一律忽略（该部分留空 → genai 不写对应属性）：遥测失败不得影响业务。
@@ -151,12 +153,42 @@ func attachChatContent(span *telemetry.Span, messages []Message, tools []ToolDef
 	if !span.IsRecording() || telemetry.ContentModeValue() == telemetry.ContentOff {
 		return
 	}
+	roles, contents := promptPairs(messages)
+	cRoles, cContents := completionPairs(resp)
 	genai.AttachChatContent(span, genai.ChatContent{
 		InputMessages:      jsonSliceString(messages),
 		OutputMessages:     jsonSliceString(choicesOf(resp)),
 		SystemInstructions: systemInstructionsOf(messages),
 		ToolDefinitions:    jsonSliceString(tools),
+		PromptRoles:        roles,
+		PromptContents:     contents,
+		CompletionRoles:    cRoles,
+		CompletionContents: cContents,
 	})
+}
+
+// promptPairs 把输入消息摊成两个等长切片（prompt.N.role / .content 扁平键的取值，
+// 键名常量见 genai/pin.go）：
+// role 取 Role 原文（system / user / assistant / tool 照写 —— 按 GenAI 属性读的查看器
+// 自己会跳过非 user/assistant），content 取消息正文。两个切片同长、下标一一对应，
+// 于是 role 与 content 永远不会错位。
+func promptPairs(messages []Message) (roles, contents []string) {
+	for _, m := range messages {
+		roles = append(roles, string(m.Role))
+		contents = append(contents, m.Content)
+	}
+	return roles, contents
+}
+
+// completionPairs 是 promptPairs 的另一侧（completion.N.* 扁平键）：role 固定 assistant
+// （这是模型回的那一侧）。Content 为空的 choice（只回了工具调用）照样占位，写不写由
+// genai 那边按"空正文跳过"决定。
+func completionPairs(resp *Response) (roles, contents []string) {
+	for _, c := range choicesOf(resp) {
+		roles = append(roles, string(RoleAssistant))
+		contents = append(contents, c.Content)
+	}
+	return roles, contents
 }
 
 // jsonSliceString 把一个切片序列化成 JSON 字符串；空切片 / nil / 序列化失败都返回 ""

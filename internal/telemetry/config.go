@@ -12,16 +12,19 @@ import (
 	"time"
 )
 
-// ContentMode 控制 Opt-In 内容属性（输入/输出消息正文、系统提示词、工具定义）的采集级别
-// （设计文档 §9：默认 off，绝不默认落正文）。
+// ContentMode 控制 Opt-In 内容属性（输入/输出消息正文、系统提示词、工具定义、
+// 工具调用参数与结果）的采集级别（设计文档 §9）。
+//
+// 默认值自「agx 直读 trace」起是 **ContentFull**（环境变量显式写 off / ref 仍可降级）：
+// 默认 off 时 span 上没有任何正文字段，agx 这类 GenAI 渲染器打开 trace 只能看到空步。
 type ContentMode int
 
 const (
-	// ContentOff 默认：不采任何内容属性。
+	// ContentOff：不采任何内容属性（YAGENT_TELEMETRY_CONTENT=off 显式开启这条隐私口径）。
 	ContentOff ContentMode = iota
 	// ContentRef 只写内容在 artifact store 里的引用 ID（*_ref 属性）。
 	ContentRef
-	// ContentFull 内联正文（只有显式开启时才落）。
+	// ContentFull 内联正文（默认值：正文直接落在 span 属性上）。
 	ContentFull
 )
 
@@ -47,7 +50,8 @@ type Config struct {
 	Dir string
 	// RetentionDays 是 jsonl 保留天数。<=0 → YAGENT_TELEMETRY_RETENTION_DAYS，再默认 7。
 	RetentionDays int
-	// Content 是内容采集级别。零值（ContentOff）→ YAGENT_TELEMETRY_CONTENT，默认 off。
+	// Content 是内容采集级别。零值（ContentOff）→ YAGENT_TELEMETRY_CONTENT，默认 full
+	// （显式写 off / ref 才降级；见 ContentMode 的注释）。
 	Content ContentMode
 }
 
@@ -110,9 +114,16 @@ func resolveConfig(cfg Config) (mode, dir string, retentionDays int, content Con
 	content = cfg.Content
 	if content == ContentOff {
 		switch strings.ToLower(strings.TrimSpace(os.Getenv(envContent))) {
+		case "off":
+			content = ContentOff
 		case "ref":
 			content = ContentRef
 		case "full":
+			content = ContentFull
+		default:
+			// 默认 full：正文要落进 span，agx（agx-tui）这类按 GenAI 属性渲染的查看器才看得见
+			// 对话与工具参数/结果 —— 默认 off 时用户打开 trace 只能看到一堆空步。
+			// 只要显式写 YAGENT_TELEMETRY_CONTENT=off（或 ref）就能把正文关掉/降级成引用。
 			content = ContentFull
 		}
 	}

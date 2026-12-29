@@ -11,11 +11,8 @@ package llm_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -51,31 +48,14 @@ func flushTelemetry(t *testing.T) {
 // readJSONLines 读取 dir 下全部 *.jsonl 并逐行解析。
 func readJSONLines(t *testing.T, dir string) []map[string]any {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	lines, err := telemetry.ReadTraceLines(dir)
 	if err != nil {
-		t.Fatalf("glob %s: %v", dir, err)
+		t.Fatalf("读 trace 落盘: %v", err)
 	}
-	if len(files) == 0 {
-		t.Fatalf("%s 下没有任何 *.jsonl（遥测没有落盘）", dir)
+	if len(lines) == 0 {
+		t.Fatalf("%s 下没有任何 trace 落盘（遥测没有落盘）", dir)
 	}
-	var out []map[string]any
-	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatalf("read %s: %v", f, err)
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			var m map[string]any
-			if err := json.Unmarshal([]byte(line), &m); err != nil {
-				t.Fatalf("jsonl 行不可解析: %v\n%s", err, line)
-			}
-			out = append(out, m)
-		}
-	}
-	return out
+	return lines
 }
 
 // spanLines 过滤出 span 行（type == "span"），返回 span 载荷。
@@ -201,12 +181,20 @@ func TestTracingEngine_ChatSpanAndMetrics(t *testing.T) {
 
 	attrs := attrsOf(t, sp)
 	wantAttrs := map[string]any{
-		genai.AttrOperationName:         genai.OperationChat,
-		genai.AttrRequestModel:          "scripted-mock",
-		genai.AttrProviderName:          "scripted",
-		genai.AttrUsageInputTokens:      float64(12), // TotalInputTokens 优先于 PromptTokens(11)
-		genai.AttrUsageOutputTokens:     float64(7),
-		genai.AttrResponseFinishReasons: []any{"stop"},
+		genai.AttrOperationName:     genai.OperationChat,
+		genai.AttrRequestModel:      "scripted-mock",
+		genai.AttrProviderName:      "scripted",
+		genai.AttrUsageInputTokens:  int64(12), // TotalInputTokens 优先于 PromptTokens(11)
+		genai.AttrUsageOutputTokens: int64(7),
+		// cache 命中只有 > 0 才写（这里是 3 / 2，两个都得落）。
+		genai.AttrUsageCacheReadTokens:     int64(3),
+		genai.AttrUsageCacheCreationTokens: int64(2),
+		genai.AttrResponseFinishReasons:    []any{"stop"},
+		// 扁平数组键（agx 读这一组）：默认内容级别 full。
+		genai.AttrPromptPrefix + "0" + genai.AttrRoleSuffix:        string(llm.RoleUser),
+		genai.AttrPromptPrefix + "0" + genai.AttrContentSuffix:     "hi",
+		genai.AttrCompletionPrefix + "0" + genai.AttrRoleSuffix:    string(llm.RoleAssistant),
+		genai.AttrCompletionPrefix + "0" + genai.AttrContentSuffix: "hello",
 	}
 	for k, want := range wantAttrs {
 		got, ok := attrs[k]

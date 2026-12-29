@@ -1,6 +1,10 @@
 package genai
 
 import (
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
 	"yagent/internal/artifact"
 	"yagent/internal/telemetry"
 )
@@ -16,6 +20,17 @@ type ChatContent struct {
 	OutputMessages     string // JSON of response choices
 	SystemInstructions string
 	ToolDefinitions    string
+
+	// PromptRoles / PromptContents 是 prompt 的**扁平数组键**取值（gen_ai.prompt.N.role /
+	// .content），CompletionRoles / CompletionContents 是 completion 的同一组（gen_ai.completion.N.*）。
+	//
+	// 为什么要两份：整段 JSON 属性（上面四个）是给 OTel 后端的，而 agx（agx-tui）这类
+	// GenAI 渲染器只认 prompt.N / completion.N 这组扁平键。两组数据同源，差别只是形状。
+	// 下标一一对应：roles[i] 与 contents[i] 描述同一条消息，长度不等时按较短一侧对齐。
+	PromptRoles        []string
+	PromptContents     []string
+	CompletionRoles    []string
+	CompletionContents []string
 }
 
 // contentStore 是 ref 模式写正文用的 artifact store。
@@ -95,6 +110,34 @@ func attachInline(span *telemetry.Span, cc ChatContent) {
 	if cc.ToolDefinitions != "" {
 		span.SetAttr(AttrToolDefinitions, cc.ToolDefinitions)
 	}
+	attachIndexedMessages(span, cc)
+}
+
+// attachIndexedMessages 写 prompt.N / completion.N 这组扁平数组键（agx 读的就是它）。
+//
+// 纪律：role 与 content 成对写，下标对齐 —— 只写一半会让查看器把两条消息错配成一条
+// （agx 的 indexed_messages 只认「同一 N 上 role 与 content 都在」的项）。
+//   - prompt：role 照写（system / user / assistant / tool 全写，agx 自己跳过非 user/assistant），
+//     content 空也写空串（占位，保证下标不错位）；
+//   - completion：content 为空的项**整条跳过**（只回了工具调用时没有正文，写个空壳只会让
+//     查看器多出一个空步）；跳过不影响后续下标（agx 按下标号而不是按序数取值）。
+func attachIndexedMessages(span *telemetry.Span, cc ChatContent) {
+	for i, n := 0, min(len(cc.PromptRoles), len(cc.PromptContents)); i < n; i++ {
+		span.SetAttr(indexedAttr(AttrPromptPrefix, i, AttrRoleSuffix), cc.PromptRoles[i])
+		span.SetAttr(indexedAttr(AttrPromptPrefix, i, AttrContentSuffix), cc.PromptContents[i])
+	}
+	for i, n := 0, min(len(cc.CompletionRoles), len(cc.CompletionContents)); i < n; i++ {
+		if strings.TrimSpace(cc.CompletionContents[i]) == "" {
+			continue
+		}
+		span.SetAttr(indexedAttr(AttrCompletionPrefix, i, AttrRoleSuffix), cc.CompletionRoles[i])
+		span.SetAttr(indexedAttr(AttrCompletionPrefix, i, AttrContentSuffix), cc.CompletionContents[i])
+	}
+}
+
+// indexedAttr 拼出「前缀 + 下标 + 后缀」的扁平数组键（gen_ai.prompt.0.role）。
+func indexedAttr(prefix string, i int, suffix string) string {
+	return prefix + strconv.Itoa(i) + suffix
 }
 
 // attachRef 是 ref 模式：正文落 artifact store，span 上只留 artifact://<ID>。
@@ -118,4 +161,57 @@ func attachRef(span *telemetry.Span, cc ChatContent) {
 		}
 		span.SetAttr(p.refAttr, contentRefPrefix+ref.ID)
 	}
+}
+
+// ToolCallContent 是一次工具调用的 Opt-In 内容（只有 full 模式才落 span）。
+//
+// ID 是 provider 侧的调用 ID：查看器（agx）靠它在同一个 span 里把 tool_use 与
+// tool_result 配成一对。Arguments / Result 是原始文本（JSON 串 / 工具输出）。
+type ToolCallContent struct {
+	ID        string
+	Arguments string
+	Result    string
+}
+
+const (
+	// toolCallContentMaxRunes 是单个工具调用内容属性的字符上限（按 rune 计，不切坏 UTF-8）：
+	// 工具结果动辄几万字符，原样内联会把 trace 文件撑大几个数量级。
+	toolCallContentMaxRunes = 2000
+	// toolCallTruncatedSuffix 是截断后追加的后缀：明确告诉读者"后面还有，只是没落盘"。
+	toolCallTruncatedSuffix = "…[truncated]"
+)
+
+// AttachToolCall 按 YAGENT_TELEMETRY_CONTENT 把工具调用内容写进 execute_tool span：
+//
+//	full → 写 gen_ai.tool.call.id / .arguments / .result（超长按 rune 截断到 2000 并加后缀；
+//	       空值不写 —— 空 result 会让查看器凭空多渲染一个空的 tool_result 步）
+//	ref / off → 什么都不写：工具参数与结果同样是业务正文，ref 模式的隐私口径一并适用
+//
+// 必须在 span.End() 之前调用（End 之后写入是 no-op，属性会被丢掉）。
+// 全函数 panic-safe：遥测失败不得影响业务。
+func AttachToolCall(span *telemetry.Span, tc ToolCallContent) {
+	defer func() { _ = recover() }()
+	if span == nil || !span.IsRecording() {
+		return
+	}
+	if telemetry.ContentModeValue() != telemetry.ContentFull {
+		return
+	}
+	if id := strings.TrimSpace(tc.ID); id != "" {
+		span.SetAttr(AttrToolCallID, id)
+	}
+	if args := truncateToolContent(tc.Arguments); args != "" {
+		span.SetAttr(AttrToolCallArguments, args)
+	}
+	if res := truncateToolContent(tc.Result); res != "" {
+		span.SetAttr(AttrToolCallResult, res)
+	}
+}
+
+// truncateToolContent 把工具内容按 rune 截断到 toolCallContentMaxRunes（超限才加后缀）。
+func truncateToolContent(s string) string {
+	if s == "" || utf8.RuneCountInString(s) <= toolCallContentMaxRunes {
+		return s
+	}
+	return string([]rune(s)[:toolCallContentMaxRunes]) + toolCallTruncatedSuffix
 }

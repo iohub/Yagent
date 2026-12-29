@@ -10,7 +10,6 @@ package director
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -36,31 +35,14 @@ func setupDirectorTelemetry(t *testing.T) string {
 // readDirectorTelemetryLines 把 dir 下全部 *.jsonl 逐行解析（读之前必须先 Shutdown flush）。
 func readDirectorTelemetryLines(t *testing.T, dir string) []map[string]any {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	lines, err := telemetry.ReadTraceLines(dir)
 	if err != nil {
-		t.Fatalf("glob %s: %v", dir, err)
+		t.Fatalf("读 trace 落盘: %v", err)
 	}
-	if len(files) == 0 {
-		t.Fatalf("%s 下没有任何 *.jsonl（遥测没有落盘）", dir)
+	if len(lines) == 0 {
+		t.Fatalf("%s 下没有任何 trace 落盘（遥测没有落盘）", dir)
 	}
-	var out []map[string]any
-	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatalf("read %s: %v", f, err)
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			var m map[string]any
-			if err := json.Unmarshal([]byte(line), &m); err != nil {
-				t.Fatalf("jsonl 行不可解析: %v\n%s", err, line)
-			}
-			out = append(out, m)
-		}
-	}
-	return out
+	return lines
 }
 
 // findDirectorSpan 找第一条指定名字的 span 行（返回 span 载荷）。
@@ -155,23 +137,24 @@ func TestPlannerRunRootInvokeAgentSpan(t *testing.T) {
 	}
 
 	// step 级信息走 span event：两轮（委派 + 纯文本收尾）→ step 0 与 step 1。
+	// step 是整型属性：信封的 intValue 解回来是 int64（旧 NDJSON 逐行 parse 是 float64）。
 	events, ok := sp["events"].([]any)
 	if !ok {
 		t.Fatalf("span 缺 events: %v", sp)
 	}
-	steps := map[float64]bool{}
+	steps := map[int64]bool{}
 	for _, e := range events {
 		ev, ok := e.(map[string]any)
 		if !ok || ev["name"] != "step" {
 			continue
 		}
 		if a, ok := ev["attrs"].(map[string]any); ok {
-			if n, ok := a["step"].(float64); ok {
+			if n, ok := a["step"].(int64); ok {
 				steps[n] = true
 			}
 		}
 	}
-	for _, want := range []float64{0, 1} {
+	for _, want := range []int64{0, 1} {
 		if !steps[want] {
 			t.Errorf("缺 step event step=%v；已落 %v", want, steps)
 		}

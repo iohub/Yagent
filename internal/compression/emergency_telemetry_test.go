@@ -11,10 +11,6 @@ package compression
 
 import (
 	"context"
-	"encoding/json"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"yagent/internal/llm"
@@ -56,31 +52,14 @@ func TestEmergencyCompressRecordsCompactionMetric(t *testing.T) {
 // readCompressionTelemetryLines 逐行解析 dir 下全部 *.jsonl（读之前必须先 Shutdown flush）。
 func readCompressionTelemetryLines(t *testing.T, dir string) []map[string]any {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	lines, err := telemetry.ReadTraceLines(dir)
 	if err != nil {
-		t.Fatalf("glob %s: %v", dir, err)
+		t.Fatalf("读 trace 落盘: %v", err)
 	}
-	if len(files) == 0 {
-		t.Fatalf("%s 下没有任何 *.jsonl（遥测没有落盘）", dir)
+	if len(lines) == 0 {
+		t.Fatalf("%s 下没有任何 trace 落盘（遥测没有落盘）", dir)
 	}
-	var out []map[string]any
-	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatalf("read %s: %v", f, err)
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			var m map[string]any
-			if err := json.Unmarshal([]byte(line), &m); err != nil {
-				t.Fatalf("jsonl 行不可解析: %v\n%s", err, line)
-			}
-			out = append(out, m)
-		}
-	}
-	return out
+	return lines
 }
 
 // compressionMetricValues 按落盘顺序取出某个指标的全部取值。

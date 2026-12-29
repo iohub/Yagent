@@ -114,8 +114,9 @@ func TestFullChain_TelemetrySpanTree(t *testing.T) {
 }
 
 // stepEventIndices 摘出 span 上 name == "step" 的 event 的 step 值集合。
-func stepEventIndices(sp map[string]any) map[float64]bool {
-	out := map[float64]bool{}
+// step 是整型属性：信封的 intValue 解回来是 int64（旧 NDJSON 逐行 parse 是 float64）。
+func stepEventIndices(sp map[string]any) map[int64]bool {
+	out := map[int64]bool{}
 	events, _ := sp["events"].([]any)
 	for _, e := range events {
 		ev, ok := e.(map[string]any)
@@ -123,7 +124,7 @@ func stepEventIndices(sp map[string]any) map[float64]bool {
 			continue
 		}
 		if a, ok := ev["attrs"].(map[string]any); ok {
-			if n, ok := a["step"].(float64); ok {
+			if n, ok := a["step"].(int64); ok {
 				out[n] = true
 			}
 		}

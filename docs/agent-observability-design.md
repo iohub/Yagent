@@ -11,7 +11,7 @@ span / metric，默认落本地 JSONL，OTLP 导出留作可选项。**本文不
 |---|---|
 | 适用模块 | `internal/telemetry`（新包）、`internal/agents`、`internal/agents/director`、`internal/llm`、`internal/memory`、`internal/messaging`、`internal/logging`、`internal/http` |
 | 关键类型 | `telemetry.Tracer`、`telemetry.Span`、`telemetry.Meter`、`telemetry.SpanExporter`（拟）、`genai.Mapper`（拟） |
-| 关键常量与开关 | `YAGENT_TELEMETRY=off\|local\|otlp`、`YAGENT_TELEMETRY_CONTENT=off\|ref\|full`（拟）；沿用 `llm.Tier`（`internal/llm/router.go:16`）、`llm.TokenUsage`（`internal/llm/engine.go:65`） |
+| 关键常量与开关 | `YAGENT_TELEMETRY=off\|local\|otlp`、`YAGENT_TELEMETRY_CONTENT=full\|ref\|off`（默认 full）；沿用 `llm.Tier`（`internal/llm/router.go:16`）、`llm.TokenUsage`（`internal/llm/engine.go:65`） |
 | 对照规范 | OTel GenAI Semantic Conventions v0.1.0（Status: Development），仓库 github.com/open-telemetry/semantic-conventions-genai |
 | 证据来源 | 基于仓库当前代码实测（非推断） |
 
@@ -198,8 +198,8 @@ JSON-RPC 通道（`docs/acp-adapter-research.md:80` 那组约束里"agent MUST N
                                       │
                     ┌─────────────────┴──────────────────┐
                     ▼                                    ▼
-        本地 JSONL（P0 默认，唯一实现）        OTLP exporter（P2，可选、可裁剪）
-        ~/.yagent/data/traces/<date>.jsonl     不引 OTel Go SDK：自带 protobuf 编码
+        本地 OTLP JSON 信封（P0 默认）      OTLP exporter（P2，可选、可裁剪）
+        ~/.yagent/data/traces/<date>.jsonl     不引 OTel Go SDK：自带 OTLP JSON 信封编码
 ```
 
 **为什么不把 OTel Go SDK 拉进主链**：主链现在只有 `gin` / `melody` / 两个 provider SDK 这种
@@ -317,11 +317,34 @@ invoke_agent director                    INTERNAL  planner_run.go:43      [root=
 
 ## 9. 导出、采样、成本与隐私
 
-**存储与轮转**：默认落 `~/.yagent/data/traces/<date>.jsonl`（按天分文件，与
-`~/.yagent/logs/app-<date>.log` 的日期口径一致）。**轮转是必须的**：全局 slog 现在
-"无轮转"（`logging/logger.go:47` 只开当天的文件、不清理旧文件），trace 的体量比日志大一个
-量级（每条 task 数十个 span），不加保留期策略会在几个月内吃满磁盘。建议保留 N 天
-（默认 7）由启动时的一次清扫负责。
+**存储与轮转**：默认落 `~/.yagent/data/traces/`（按天分文件，与
+`~/.yagent/logs/app-<date>.log` 的日期口径一致），一天两个文件：
+
+- `<date>.jsonl` —— **span 的单个 OTLP JSON 信封**（顶层 `resourceSpans`；`resource.attributes`
+  至少含 `service.name=yagent`，scope 固定名；span 字段为 traceId / spanId / parentSpanId /
+  name / kind / startTimeUnixNano / endTimeUnixNano / attributes / events / links / status）。
+  每次 flush **原子重写**当天的整份信封（写同目录临时文件再 rename，reader 不会读到半份
+  JSON）；当天首次写之前先把已有文件读回来合并（重启不丢上一个进程的 span；升级当天的旧
+  NDJSON 逐行迁移其中的 `type:"span"` 行）。span 按 start 排序、属性按键名排序 → 同样的
+  输入必得同样的字节。解码走 `telemetry.ReadTraceLines` / `telemetry.DecodeSpans`（导出给
+  六处测试读取器与离线工具）。
+- `<date>.metrics.jsonl` —— 指标 NDJSON（一行一条 `{ts,service,type:"metric",metric:{…}}`，
+  行形状与改造前完全一致）。span 与 metric 分家：信封是整份重写的 O(当天 span 数) 操作，
+  不能拿 500ms 一次的定时 flush 去重刷它（只有 metric 的 flush 不重写信封）。
+
+为什么用 OTLP JSON 信封：**agx（agx-tui 0.4.2）按内容识别 OTLP JSON**（整文件是单个 JSON 且
+含 `resourceSpans` 即判为 OTelJson，扩展名无关），用户直接
+`agx ~/.yagent/data/traces/<date>.jsonl` 就能看到 user/assistant/tool 时间线与 token 用量
+（逐行 NDJSON 一定解析失败）。为此 chat span 还要带 `gen_ai.prompt.{N}.role/.content` 与
+`gen_ai.completion.{N}.role/.content`（见附录 B），`execute_tool` span 带
+`gen_ai.tool.call.id/.arguments/.result`，且内容默认 **full** —— 否则 agx 打开只能看到空步。
+agx 在存在普通 LLM span 时会丢弃 `invoke_agent` 这类聚合 span（agx 自身的行为，不影响文件
+仍是完整 OTLP）。
+
+**轮转是必须的**：全局 slog 现在"无轮转"（`logging/logger.go:47` 只开当天的文件、不清理旧
+文件），trace 的体量比日志大一个量级（每条 task 数十个 span），不加保留期策略会在几个月内
+吃满磁盘。建议保留 N 天（默认 7）由启动时的一次清扫负责 —— 清扫同时覆盖 `<date>.jsonl` 与
+`<date>.metrics.jsonl`。
 
 **有界队列 + 丢遥测不阻塞**。注意这里要与 rollout 的语义**反过来**：
 `rollout_writer.go:39` 的注释明确写了"满了就阻塞生产者（背压），绝不丢记录"—— rollout 是
@@ -338,14 +361,17 @@ trace，在它 `End()` 时已经知道结果，不需要额外的缓冲追溯机
 
 | 环境变量 | 取值 | 语义 |
 |---|---|---|
-| `YAGENT_TELEMETRY` | `off` \| `local`（默认）\| `otlp` | `off` = 所有 tracer/meter 变 no-op（零分配、零 goroutine）；`local` = 只写本地 JSONL；`otlp` = 本地 + 导出 |
-| `YAGENT_TELEMETRY_CONTENT` | `off`（默认）\| `ref` \| `full` | 控制 Opt-In 属性（`gen_ai.input.messages` 等）；`ref` 时把正文写进 artifact store（`internal/artifact/store.go:22` 的 ID 白名单 `idPattern`、`:28-33` `Ref`），span 上只留 `gen_ai.input.messages_ref` 这类 URI；`full` 才内联正文 |
+| `YAGENT_TELEMETRY` | `off` \| `local`（默认）\| `otlp` | `off` = 所有 tracer/meter 变 no-op（零分配、零 goroutine）；`local` = 只写本地文件（`<date>.jsonl` span 信封 + `<date>.metrics.jsonl` 指标）；`otlp` = 本地 + 导出 |
+| `YAGENT_TELEMETRY_CONTENT` | `full`（默认）\| `ref` \| `off` | 控制 Opt-In 属性（`gen_ai.input.messages` 等 + `gen_ai.prompt.{N}.*` / `gen_ai.completion.{N}.*` / `gen_ai.tool.call.*` / `gen_ai.usage.cache_*_tokens`）；`full` 内联正文（默认：agx 直读 trace 需要正文字段，否则只看到空步）；`ref` 时把正文写进 artifact store（`internal/artifact/store.go:22` 的 ID 白名单 `idPattern`、`:28-33` `Ref`），span 上只留 `gen_ai.input.messages_ref` 这类 URI；`off` 一个内容属性都不采 |
 
 **审计提醒（必须写进文档，因为它是个既有的独立问题）**：`LogLLMContent`
 （`internal/llm/llm.go:143`）**已经无条件地把 LLM 原文写进 `llm-<date>.log`**（无论是
-prompt 还是回复），没有开关也没有脱敏。这意味着"遥测默认不采内容"的安全性在**日志一侧已经
-被破坏了**。这不是本方案要修的（改它属于 `internal/llm` 的日志策略变更），但任何"我们默认
-不落内容"的说法都必须附带这条事实，否则是误导。
+prompt 还是回复），没有开关也没有脱敏。自「agx 直读 trace」起 `YAGENT_TELEMETRY_CONTENT`
+默认是 **full**（正文内联进 span 是 agx 显示对话与工具参数/结果的前提），所以"遥测默认不采
+内容"的说法也不再成立：要关掉正文得显式写 `YAGENT_TELEMETRY_CONTENT=off`（`ref` 则只留
+artifact 引用）。两条叠加意味着 trace 与日志一样含原文，敏感内容的保护只能靠目录权限与保留期
+（默认 7 天）；要真正脱敏仍须改 `LogLLMContent` 与内容属性，属独立待修问题（改它属于
+`internal/llm` 的日志策略变更），不是本方案的范围。
 
 ## 10. 分阶段落地 P0/P1/P2
 
@@ -386,7 +412,7 @@ prompt 还是回复），没有开关也没有脱敏。这意味着"遥测默认
 | 回放 / 恢复兼容性 | `SessionMeta` 只加 `omitempty` 字段（§7 #9），不改 `Write*` 签名；验证：用旧 rollout 文件回放，断言解析不报错、`trace_id` 为空 |
 | stdout 污染（TUI / ACP） | 遥测只写文件；验证：`grep` 断言 `internal/telemetry` 里无 `os.Stdout` / `fmt.Print`，并在 ACP 集成测试里断言 stdout 只有 JSON-RPC 行 |
 | 指标高基数 | 标签白名单表（§8）+ meter 侧拒绝非法标签；`gen_ai.agent.name` 只允许受控枚举，Custom Agent 走 `gen_ai.agent.id` |
-| 内容泄露 | `YAGENT_TELEMETRY_CONTENT` 默认 `off`；`ref` 模式只写 artifact ID。**同时必须承认** `LogLLMContent`（`llm.go:143`）已无条件写原文，属独立待修问题（§9） |
+| 内容泄露 | `YAGENT_TELEMETRY_CONTENT` 默认 `full`（agx 直读 trace 需要正文；显式写 `off` 关闭、`ref` 只写 artifact ID）。**同时必须承认** `LogLLMContent`（`llm.go:143`）已无条件写原文，属独立待修问题（§9） |
 | 并发父子错乱（并行工具批 / 并行委派） | 父 span 只从**传下去的 ctx** 取，不读任何共享可变字段（对比 `director_surface.go` 里那些被刻意避免的"全局槽"）；验证：`go test -race` + 并行批测试断言所有兄弟 span 的 `ParentID` 相同 |
 | 观测本身出 bug 拖垮任务 | 全部 telemetry 调用 panic-safe（`defer recover`）；回滚开关 `YAGENT_TELEMETRY=off` 使所有调用退化为 no-op |
 
@@ -394,8 +420,9 @@ prompt 还是回复），没有开关也没有脱敏。这意味着"遥测默认
 
 把已经贯通全链的 `ctx` 当 trace 载体，新增一个零依赖的 `internal/telemetry` 包 + 一层集中
 的 `gen_ai.*` 映射（pin 在 v0.1.0），用 13 个埋点点亮"Director → LLM → 工具 → 子 Agent"
-的因果链，默认落本地 JSONL、内容默认不采，OTLP 导出留作可选 P2 —— 不引 OTel Go SDK，
-不加 `/metrics`，也一个字不改现有日志与 rollout 的写入路径。
+的因果链，默认落本地 OTLP JSON 信封（`<date>.jsonl`，可被 agx 直接打开）+ 指标 NDJSON
+（`<date>.metrics.jsonl`）、内容默认 full（可显式 `off` / `ref` 降级），OTLP 导出留作可选
+P2 —— 不引 OTel Go SDK，不加 `/metrics`，也一个字不改现有日志与 rollout 的写入路径。
 
 ---
 
@@ -494,12 +521,15 @@ prompt 还是回复），没有开关也没有脱敏。这意味着"遥测默认
 | `Choice.FinishReason` | `gen_ai.response.finish_reasons` | Recommended | 数组 |
 | `TokenUsage.PromptTokens` / `TotalInputTokens` | `gen_ai.usage.input_tokens` | Recommended | `engine.go:66,74` |
 | `TokenUsage.CompletionTokens` | `gen_ai.usage.output_tokens` | Recommended | `engine.go:67` |
-| `TokenUsage.CacheReadInputTokens` | 指标 `…usage.cache_read.input_tokens` | — | 无对应 span 属性，走指标 |
-| `TokenUsage.CacheCreationInputTokens` | 指标 `…usage.cache_write.input_tokens` | — | 同上 |
+| `TokenUsage.CacheReadInputTokens` | `gen_ai.usage.cache_read_tokens` + 指标 `…usage.cache_read.input_tokens` | Recommended | provider 真报了（>0）才写 span 属性，绝不写 0 |
+| `TokenUsage.CacheCreationInputTokens` | `gen_ai.usage.cache_creation_tokens` + 指标 `…usage.cache_write.input_tokens` | Recommended | 同上 |
 | `TC.Function.Name` | `gen_ai.tool.name` | — | `execute_tool` span 标签 |
+| `TC.ID` / `TC.Function.Arguments` / 工具结果 | `gen_ai.tool.call.id` / `.arguments` / `.result` | Opt-In | `execute_tool` span（`executor.go` 与 `director.go` 两处）；默认 full 才写，正文按 2000 rune 截断（后缀 `…[truncated]`），空值不写 |
 | `ToolDef` 定义列表 | `gen_ai.tool.definitions` | Opt-In | `YAGENT_TELEMETRY_CONTENT=full` 才填 |
 | `*step.messages` / `resp.Choices` | `gen_ai.input.messages` / `output.messages` | Opt-In | `ref` 模式改填 `*_ref` → `artifact.Ref.ID`（`store.go:28-33`） |
-| 系统提示词 | `gen_ai.system_instructions` | Opt-In | 同上，默认不采 |
+| `*step.messages` 按下标展开 | `gen_ai.prompt.{N}.role` / `.content` | Opt-In | agx 读的扁平键；仅 `full`（`ref` / `off` 不写）；下标与输入顺序一一对应 |
+| `resp.Choices` 按下标展开 | `gen_ai.completion.{N}.role` / `.content` | Opt-In | 同上；空正文的项整条跳过 |
+| 系统提示词 | `gen_ai.system_instructions` | Opt-In | 同上；默认 full，`off` / `ref` 不落明文 |
 | `session.DelegationID` / `ParentSessionID` | （无对应规范字段） | — | 放 span 私有属性 `yagent.delegation_id`；**不进指标标签** |
 | `router.Tier` | （无对应规范字段） | — | 放 `yagent.tier`（3 值低基数）；不进 span 的 gen_ai.* |
 
@@ -670,7 +700,7 @@ ctx := otel.GetTextMapPropagator().Extract(context.Background(), carrier)
 |---|---|---|
 | 配置 TracerProvider **不要跳过 Resource** | 至少设 `service.name`，否则后端分不清数据来自哪个 Agent；生产用 `sdktrace.WithBatcher(exporter)` 而非同步导出，避免遥测管道拖慢推理延迟 | §9 有界队列 + 批量落盘；Resource 字段进 `store.go` 的每行 envelope |
 | **Token 计数的可用性要显式处理** | response 里没有 usage 时**不要**写 `gen_ai.usage.input_tokens: 0` —— 0 会被后端当真实值参与成本聚合；应省略该属性，或用 `usage.available=false` 之类标记区分"不可用"与"零消耗" | §8 指标表 + 附录 B：`TotalInputTokens`（`engine.go:71-74`）的口径注释即此问题的同类；`TokenUsage` 指针为 nil 时整体省略属性 |
-| **Prompt / response 内容默认不捕获** | 语义约定要求内容捕获必须显式 opt-in 且经脱敏；`util-genai` 用 `CompletionHook` 异步卸载大 payload，`agentotel` 用 `WithPayloadCapture(redactor, …)` 在附加到 span event 之前先跑 redactor；生产应保持关闭 | §9 `YAGENT_TELEMETRY_CONTENT=off` 默认 + `ref` 模式落 artifact；并已标注 `LogLLMContent`（`llm.go:143`）这一既有例外 |
+| **Prompt / response 内容捕获须显式 opt-in 且经脱敏** | 语义约定要求内容捕获必须显式 opt-in 且经脱敏；`util-genai` 用 `CompletionHook` 异步卸载大 payload，`agentotel` 用 `WithPayloadCapture(redactor, …)` 在附加到 span event 之前先跑 redactor；生产应保持关闭 | 本仓取 opt-in 口径但**默认 full**（agx 直读 trace 需要正文）；要关掉写 `YAGENT_TELEMETRY_CONTENT=off`，`ref` 模式落 artifact、span 只留引用；并已标注 `LogLLMContent`（`llm.go:143`）这一既有例外 |
 | **指标基数要主动控制** | `gen_ai.request.model`、`gen_ai.system`（旧名，新名 `gen_ai.provider.name`）是合理维度；`user.id`、`session.id`、`tool.call.id` **不要**做 metric 标签，只出现在 trace 属性里；`agentotel` 的 cardinality allowlist 正是为此 | §8 低基数标签纪律（禁 `task_id` / `session_id` / `delegation_id`）+ §10 P1 的 meter 非法标签断言 |
 
 ### C.6 对 yagent 的取舍结论：三条都不选，但纪律全收

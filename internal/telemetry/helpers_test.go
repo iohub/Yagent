@@ -2,10 +2,6 @@ package telemetry
 
 import (
 	"context"
-	"encoding/json"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -22,29 +18,14 @@ func initTestLocal(t *testing.T) string {
 	return dir
 }
 
-// readJSONLines 读取 dir 下全部 jsonl 文件并逐行解析成 map（验证可解析性 + 字段取值）。
+// readJSONLines 读取 dir 下全部落盘并还原成「行形状」的 map 切片：<date>.jsonl 的 OTLP
+// 信封解回 span 行（type:"span"）、<date>.metrics.jsonl 逐行解析成 metric 行（type:"metric"）。
+// 解码本身在 ReadTraceLines 里（生产侧导出的解码器），测试只负责把错误变成 Fatal。
 func readJSONLines(t *testing.T, dir string) []map[string]any {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	lines, err := ReadTraceLines(dir)
 	if err != nil {
-		t.Fatalf("glob %s: %v", dir, err)
+		t.Fatalf("读 trace 落盘: %v", err)
 	}
-	var out []map[string]any
-	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatalf("read %s: %v", f, err)
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			var m map[string]any
-			if err := json.Unmarshal([]byte(line), &m); err != nil {
-				t.Fatalf("jsonl 行不可解析: %v\n%s", err, line)
-			}
-			out = append(out, m)
-		}
-	}
-	return out
+	return lines
 }

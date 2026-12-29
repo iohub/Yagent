@@ -88,7 +88,9 @@ func TestStoreWritesSpanAndMetric(t *testing.T) {
 		t.Errorf("duration_ms = %v，不应为负", spanLine["duration_ms"])
 	}
 	attrs, _ := spanLine["attrs"].(map[string]any)
-	if attrs["a"] != float64(1) || attrs["b"] != "two" || attrs["c"] != true {
+	// 整型属性在信封里是 intValue（十进制字符串），解码回 int64 —— 与旧 NDJSON 逐行
+	// 解析出来的 float64 不同，这是新落盘契约的一部分（见 DecodeSpans 的注释）。
+	if attrs["a"] != int64(1) || attrs["b"] != "two" || attrs["c"] != true {
 		t.Errorf("attrs 不对：%v", attrs)
 	}
 	events, _ := spanLine["events"].([]any)
@@ -138,12 +140,16 @@ func TestQueueFullDropsWithoutBlocking(t *testing.T) {
 
 func TestRetentionCleanup(t *testing.T) {
 	dir := t.TempDir()
-	old := filepath.Join(dir, "2001-01-01.jsonl")
-	today := filepath.Join(dir, time.Now().Format("2006-01-02")+".jsonl")
-	if err := os.WriteFile(old, []byte("{}\n"), 0o644); err != nil {
-		t.Fatalf("prepare old file: %v", err)
+	today := time.Now().Format("2006-01-02")
+	oldTrace := filepath.Join(dir, "2001-01-01.jsonl")
+	oldMetrics := filepath.Join(dir, "2001-01-01.metrics.jsonl")
+	todayTrace := filepath.Join(dir, today+".jsonl")
+	for _, f := range []string{oldTrace, oldMetrics} {
+		if err := os.WriteFile(f, []byte("{}\n"), 0o644); err != nil {
+			t.Fatalf("prepare old file %s: %v", f, err)
+		}
 	}
-	if err := os.WriteFile(today, []byte(""), 0o644); err != nil {
+	if err := os.WriteFile(todayTrace, []byte(""), 0o644); err != nil {
 		t.Fatalf("prepare today file: %v", err)
 	}
 
@@ -153,10 +159,13 @@ func TestRetentionCleanup(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = Shutdown(context.Background()) })
 
-	if _, err := os.Stat(old); !os.IsNotExist(err) {
-		t.Fatalf("超出保留期的旧 jsonl 未被清扫：%v", err)
+	// span 信封与指标文件同属一天的遥测，保留期清扫必须两种一起清。
+	for _, f := range []string{oldTrace, oldMetrics} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Fatalf("超出保留期的旧文件 %s 未被清扫：%v", filepath.Base(f), err)
+		}
 	}
-	if _, err := os.Stat(today); err != nil {
+	if _, err := os.Stat(todayTrace); err != nil {
 		t.Fatalf("当天的 jsonl 不应被删：%v", err)
 	}
 }
@@ -205,14 +214,24 @@ func TestInitReentrant(t *testing.T) {
 }
 
 func TestContentModeValue(t *testing.T) {
+	// 默认值自「agx 直读 trace」起是 full：env 置空时正文内联进 span。
 	t.Setenv("YAGENT_TELEMETRY", "off")
 	t.Setenv("YAGENT_TELEMETRY_CONTENT", "")
 
 	if err := Init(Config{Dir: t.TempDir()}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
+	if got := ContentModeValue(); got != ContentFull {
+		t.Fatalf("默认内容级别应为 full，得到 %v", got)
+	}
+
+	// 显式写 off 仍能把正文关掉（隐私口径不能被默认值改没）。
+	t.Setenv("YAGENT_TELEMETRY_CONTENT", "off")
+	if err := Init(Config{Dir: t.TempDir()}); err != nil {
+		t.Fatalf("Init env off: %v", err)
+	}
 	if got := ContentModeValue(); got != ContentOff {
-		t.Fatalf("默认内容级别应为 off，得到 %v", got)
+		t.Fatalf("env off 得到 %v", got)
 	}
 
 	if err := Init(Config{Dir: t.TempDir(), Content: ContentRef}); err != nil {

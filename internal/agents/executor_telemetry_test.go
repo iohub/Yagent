@@ -9,10 +9,6 @@ package agents
 
 import (
 	"context"
-	"encoding/json"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"yagent/internal/llm"
@@ -98,11 +94,52 @@ func TestRunToolCallEmitsExecuteToolSpan(t *testing.T) {
 	}
 }
 
+// TestRunToolCallAttachesToolCallContent：execute_tool span 要带齐 agx 渲染工具步需要的
+// 三件套（tool.call.id / .arguments / .result 三个 GenAI 属性）。这里走真 adapter 的完整出口 ——
+// 参数与结果都非空，三个属性一次性验全（早退出口的 result 是空串，按契约不写）。
+func TestRunToolCallAttachesToolCallContent(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("YAGENT_TELEMETRY_CONTENT", "full")
+	if err := telemetry.Init(telemetry.Config{Mode: "local", Dir: dir}); err != nil {
+		t.Fatalf("telemetry.Init: %v", err)
+	}
+	t.Cleanup(func() { _ = telemetry.Shutdown(context.Background()) })
+
+	cfg := &ExecutorConfig{
+		AgentName: "Coding-Agent",
+		Surface:   tools.NewSurfaceFromAdapters("test-agent", newFastAdapter("probe_tool", "probe", "PROBE_RESULT")),
+	}
+	if _, _, err := runToolCall(context.Background(), cfg, llm.ToolCall{
+		ID:       "call_content_1",
+		Function: llm.FunctionCall{Name: "probe_tool", Arguments: `{"path":"main.go"}`},
+	}); err != nil {
+		t.Fatalf("runToolCall() error = %v", err)
+	}
+	if err := telemetry.Shutdown(context.Background()); err != nil {
+		t.Fatalf("telemetry.Shutdown: %v", err)
+	}
+
+	sp := findExecutorSpan(t, readExecutorTelemetryLines(t, dir), genai.SpanNameExecuteTool("probe_tool"))
+	attrs, _ := sp["attrs"].(map[string]any)
+	// 工具结果是 JSON 编码后的字符串（adapter 返回的 string 被序列化成 `"PROBE_RESULT"`），
+	// 断言写的是落盘后的原文。
+	for k, want := range map[string]any{
+		genai.AttrToolCallID:        "call_content_1",
+		genai.AttrToolCallArguments: `{"path":"main.go"}`,
+		genai.AttrToolCallResult:    `"PROBE_RESULT"`,
+	} {
+		if got := attrs[k]; got != want {
+			t.Errorf("%s = %#v, want %#v", k, got, want)
+		}
+	}
+}
+
 // TestDirectorToolRunnerCallEmitsExecuteToolSpan：Director 侧工具入口起 execute_tool span，
 // 并且 ad.Call 拿到的 ctx 必须已经带着这个 span（§7 #4 的"toolCtx 从带 span 的 ctx 派生"）。
 // 用 delegate_alpha 走的是已有用例验证过的完整委派路径（槽位 / 超时 / 生命周期事件）。
 func TestDirectorToolRunnerCallEmitsExecuteToolSpan(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("YAGENT_TELEMETRY_CONTENT", "full")
 	if err := telemetry.Init(telemetry.Config{Mode: "local", Dir: dir}); err != nil {
 		t.Fatalf("telemetry.Init: %v", err)
 	}
@@ -141,6 +178,18 @@ func TestDirectorToolRunnerCallEmitsExecuteToolSpan(t *testing.T) {
 	if got := attrs[genai.AttrToolName]; got != "delegate_alpha" {
 		t.Errorf("%s = %v, want delegate_alpha", genai.AttrToolName, got)
 	}
+	// Director 侧同样要落工具调用三件套（与 executor.go 的埋点同形）：入参是 Call 的
+	// argsJSON / callID，结果是命名返回值 out（delegate_alpha 的 string 结果会被 JSON
+	// 编码成 `"deliverable"`，断言写落盘后的原文）。
+	for k, want := range map[string]any{
+		genai.AttrToolCallID:        "call_tel_1",
+		genai.AttrToolCallArguments: `{"task":"x"}`,
+		genai.AttrToolCallResult:    `"deliverable"`,
+	} {
+		if got := attrs[k]; got != want {
+			t.Errorf("%s = %#v, want %#v", k, got, want)
+		}
+	}
 
 	calls := findExecutorMetric(t, lines, genai.MetricInvokeAgentToolCalls)
 	if labels, _ := calls["labels"].(map[string]any); labels[genai.AttrAgentName] != "director" {
@@ -152,31 +201,14 @@ func TestDirectorToolRunnerCallEmitsExecuteToolSpan(t *testing.T) {
 // readExecutorTelemetryLines 把 dir 下全部 *.jsonl 逐行解析（读之前必须先 Shutdown flush）。
 func readExecutorTelemetryLines(t *testing.T, dir string) []map[string]any {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	lines, err := telemetry.ReadTraceLines(dir)
 	if err != nil {
-		t.Fatalf("glob %s: %v", dir, err)
+		t.Fatalf("读 trace 落盘: %v", err)
 	}
-	if len(files) == 0 {
-		t.Fatalf("%s 下没有任何 *.jsonl（遥测没有落盘）", dir)
+	if len(lines) == 0 {
+		t.Fatalf("%s 下没有任何 trace 落盘（遥测没有落盘）", dir)
 	}
-	var out []map[string]any
-	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatalf("read %s: %v", f, err)
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			var m map[string]any
-			if err := json.Unmarshal([]byte(line), &m); err != nil {
-				t.Fatalf("jsonl 行不可解析: %v\n%s", err, line)
-			}
-			out = append(out, m)
-		}
-	}
-	return out
+	return lines
 }
 
 // findExecutorSpan 找第一条指定名字的 span 行（返回 span 载荷）。

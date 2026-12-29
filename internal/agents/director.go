@@ -873,6 +873,14 @@ func (r *directorToolRunner) Call(ctx context.Context, name string, argsJSON str
 		if retErr != nil {
 			span.SetError(retErr)
 		}
+		// Opt-In 工具调用内容（设计文档 §9；只有 YAGENT_TELEMETRY_CONTENT=full 才落）：
+		// 与 executor.go 的 runToolCall 同形 —— 入参在作用域里，结果是命名返回值 out，
+		// 所以统一放在这个覆盖全部出口的 defer 里，且早于 span.End()（defer 是 LIFO）。
+		genai.AttachToolCall(span, genai.ToolCallContent{
+			ID:        callID,
+			Arguments: argsJSON,
+			Result:    out,
+		})
 	}()
 
 	a := r.agent

@@ -2,11 +2,7 @@ package genai
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"yagent/internal/telemetry"
@@ -26,28 +22,11 @@ func initTestTelemetry(t *testing.T) string {
 
 func readLines(t *testing.T, dir string) []map[string]any {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	lines, err := telemetry.ReadTraceLines(dir)
 	if err != nil {
-		t.Fatalf("glob: %v", err)
+		t.Fatalf("读 trace 落盘: %v", err)
 	}
-	var out []map[string]any
-	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatalf("read %s: %v", f, err)
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			var m map[string]any
-			if err := json.Unmarshal([]byte(line), &m); err != nil {
-				t.Fatalf("jsonl 行不可解析: %v\n%s", err, line)
-			}
-			out = append(out, m)
-		}
-	}
-	return out
+	return lines
 }
 
 // TestPinConstants 钉死语义约定的拼写：改错任何一条都要在这里失败。
