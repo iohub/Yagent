@@ -25,6 +25,8 @@ import (
 	"yagent/internal/pause"
 	"yagent/internal/steering"
 	"yagent/internal/supervise"
+	"yagent/internal/telemetry"
+	"yagent/internal/telemetry/genai"
 	"yagent/internal/tokenutil"
 	"yagent/internal/tools"
 	"yagent/internal/toolspec"
@@ -165,7 +167,27 @@ func NormalizeMaxParallelReadOnlyTools(n int) int {
 	}
 }
 
-func runToolCall(ctx context.Context, cfg *ExecutorConfig, tc llm.ToolCall) (string, bool, error) {
+func runToolCall(ctx context.Context, cfg *ExecutorConfig, tc llm.ToolCall) (toolResult string, claimed bool, retErr error) {
+	// execute_tool span（设计文档 §7 #3）：入口就起，覆盖全部出口（解析不到 adapter、冷工具、
+	// agent_exit 超限、真执行）。ctx 换成带 span 的那一份 —— 下面的 cancelCtx / toolCtx 全部
+	// 由它派生，ad.Call 因此拿到 trace 坐标；并行批里每个元素各自一个兄弟 span（§6 要点 3）。
+	//
+	// startTime 提到入口（原本在 adapter 解析之后）：span 的起止与 logToolCall 的计时必须
+	// 同源，两把尺子量同一段代码迟早对不上账。差值只是 resolveAdapter + 一次 Publish。
+	startTime := time.Now()
+	ctx, span := genai.StartExecuteTool(ctx, tc.Function.Name)
+	defer span.End()
+	// 命名返回值是为了这一层能覆盖所有出口（含早退与 execErr 那条）；遥测 off 时
+	// genai/telemetry 全是 no-op、span 为 nil（*Span 方法 nil-receiver 安全）。
+	toolAgent := executorAgentName(cfg.AgentName)
+	defer func() {
+		genai.RecordExecuteToolDuration(tc.Function.Name, time.Since(startTime).Seconds())
+		genai.IncToolCalls(toolAgent)
+		if retErr != nil {
+			span.SetError(retErr)
+		}
+	}()
+
 	activity.Heartbeat(ctx, "tool:start:"+tc.Function.Name)
 
 	if cfg.Publisher != nil {
@@ -184,7 +206,6 @@ func runToolCall(ctx context.Context, cfg *ExecutorConfig, tc llm.ToolCall) (str
 		return teachColdTool(cfg, tc.Function.Name), true, nil
 	}
 
-	startTime := time.Now()
 	if strings.HasPrefix(tc.Function.Name, "delegate_") {
 		agentName := strings.TrimPrefix(tc.Function.Name, "delegate_")
 		LogDelegateCall(tc.Function.Name, agentName, tc.Function.Arguments)
@@ -265,6 +286,22 @@ func teachColdTool(cfg *ExecutorConfig, name string) string {
 		return fmt.Sprintf("Error: cannot load schema for %s: %v", name, err)
 	}
 	return fmt.Sprintf("Error: schema for %s was not loaded. Full schema:\n%s\nRetry the call now with these parameters.", name, schema)
+}
+
+// executorAgentName 把 ExecutorConfig.AgentName 归一化成 genai 的 agent 名低基数枚举。
+//
+// 内建子 Agent 的 cfg.AgentName 是展示名（Name() 返回 "Coding-Agent" / "Repo-Agent" …），
+// 而 genai 白名单收的是委派目标名（"coding" / "repo" / …，与 delegateTargets() 同源）：
+// 直接送 SanitizeAgentName 会把所有内建子 Agent 都归成 "custom"，工具调用数就分不出谁在
+// 干活。这里只做"去后缀 + 小写"（展示名 → 目标名），仍不命中的 —— plasma Custom Agent 的
+// DisplayName —— 由 SanitizeAgentName 兜到 "custom"，绝不进高基数标签。
+func executorAgentName(raw string) string {
+	name := strings.ToLower(strings.TrimSpace(raw))
+	if i := strings.IndexByte(name, '-'); i > 0 {
+		name = name[:i]
+	}
+	sanitized, _ := genai.SanitizeAgentName(name)
+	return sanitized
 }
 
 func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResult, retErr error) {
@@ -469,6 +506,11 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 	var measured compression.Prefix
 
 	for i := startStep; i < cfg.MaxSteps; i++ {
+		// step 级信息用 span event 承载，不为每轮开 span（设计文档 §6 要点 1 + §7 #5）。
+		// ctx 若是 delegateTo 传进来的，这个 event 就挂在子 invoke_agent span 上。
+		if s := telemetry.From(ctx); s != nil {
+			s.AddEvent("step", map[string]any{"step": i})
+		}
 		if perr := pause.From(ctx).Wait(ctx); perr != nil {
 			stopKind.record("", perr)
 			return ExecutorResult{}, perr

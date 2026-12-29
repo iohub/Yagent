@@ -22,6 +22,7 @@ import (
 	"yagent/internal/memory"
 	"yagent/internal/pause"
 	"yagent/internal/plasma"
+	"yagent/internal/telemetry/genai"
 	"yagent/internal/thinklink"
 	"yagent/internal/tokenutil"
 	"yagent/internal/tools"
@@ -849,7 +850,26 @@ func (r *directorToolRunner) Specs() []llm.ToolDef {
 	return r.agent.surfaceOrDefault().Defs()
 }
 
-func (r *directorToolRunner) Call(ctx context.Context, name string, argsJSON string, callID string) (string, error) {
+func (r *directorToolRunner) Call(ctx context.Context, name string, argsJSON string, callID string) (out string, retErr error) {
+	// execute_tool span（设计文档 §7 #4）：Director 侧全部工具调用都从这一个入口走，
+	// delegate_* 也在内 —— 于是自然形成 execute_tool delegate_coding → invoke_agent coding
+	// 的父子链（子 span 在 delegateTo 里起，父 ctx 就是这里传下去的那份带 span 的 ctx）。
+	//
+	// ctx 在入口就换成带 span 的：下面所有 cancelCtx / toolCtx（排队等槽、delegate 的
+	// activity 超时分支、普通工具超时分支）都由它派生。命名返回值 + defer 是为了覆盖
+	// 所有出口 —— 本函数有多个 return（不报错早退、排队超时、三种超时分类、成功），
+	// 逐点补 SetError 必漏；遥测 off 时 span 为 nil，*Span 方法 nil-receiver 安全。
+	toolStart := time.Now()
+	ctx, span := genai.StartExecuteTool(ctx, name)
+	defer span.End()
+	defer func() {
+		genai.RecordExecuteToolDuration(name, time.Since(toolStart).Seconds())
+		genai.IncToolCalls("director")
+		if retErr != nil {
+			span.SetError(retErr)
+		}
+	}()
+
 	a := r.agent
 
 	ad, state := a.resolveTool(name)

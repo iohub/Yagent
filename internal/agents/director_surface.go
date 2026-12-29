@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"yagent/internal/blackboard"
 	"yagent/internal/config"
 	"yagent/internal/memory"
 	"yagent/internal/plasma"
+	"yagent/internal/telemetry/genai"
 	"yagent/internal/tools"
 	"yagent/internal/toolspec"
 )
@@ -137,7 +139,7 @@ func (a *DirectorAgent) surfaceOrDefault() *tools.Surface {
 
 // delegateTo 是全部 delegate_ 工具的唯一实现：解析 context_refs → 便签板 → 子任务 rollout →
 // 档位路由 → 运行 → 写便签 → 分级摘要（超预算落 artifact）。
-func (a *DirectorAgent) delegateTo(ctx context.Context, target string, params map[string]interface{}) (interface{}, error) {
+func (a *DirectorAgent) delegateTo(ctx context.Context, target string, params map[string]interface{}) (out interface{}, retErr error) {
 	task, ok := params["task"].(string)
 	if !ok || strings.TrimSpace(task) == "" {
 		return nil, fmt.Errorf("task parameter required")
@@ -169,7 +171,38 @@ func (a *DirectorAgent) delegateTo(ctx context.Context, target string, params ma
 	}
 	ctx = a.routeCtx(ctx, target, task)
 
-	result, err := agent.Run(ctx, packedTask)
+	// 子 invoke_agent span（设计文档 §6 要点 4 / §7 #5）：子 Agent 是同进程同步调用，所以
+	// 这是父 execute_tool span 的真子节点 —— 父 ctx 就是 directorToolRunner.Call 一路传下来
+	// 的那份（已带 execute_tool span，且 board/rollout/route 的值都在，StartInvokeAgent 只
+	// 往上叠一层，原值不丢）。**不置 Root**：一条 task 只有根 span 另起 trace。
+	//
+	// agent.name 走受控枚举（§6 要点 6）：内置目标名（coding / repo / …）原样命中白名单，
+	// Custom Agent 的真实名落到 genai 的 agent id 属性，绝不进 agent name 属性（那会打爆基数）。
+	// conversation.id 与根 span 同值（a.taskID，一次 task 一个）；取不到时回落 rollout
+	// session id，仍取不到就是空 —— 不编一个假 ID。
+	agentName, agentID := genai.SanitizeAgentName(target)
+	convID := a.taskID
+	if convID == "" {
+		convID = memory.RolloutSessionIDFrom(ctx)
+	}
+	runCtx, span := genai.StartInvokeAgent(ctx, genai.InvokeAgentOptions{
+		AgentName:      agentName,
+		AgentID:        agentID,
+		ConversationID: convID,
+		Description:    "yagent sub-agent delegation",
+	})
+	defer span.End()
+	invokeStart := time.Now()
+	// 命名返回值 + defer：子 Agent 报错、收尾摘要报错、panic 展开三条路径都要记 duration
+	// 并关 span（LIFO：先记 / 置错，最后 End）。遥测 off 时 span 为 nil，均安全。
+	defer func() {
+		genai.RecordInvokeAgentDuration(agentName, time.Since(invokeStart).Seconds())
+		if retErr != nil {
+			span.SetError(retErr)
+		}
+	}()
+
+	result, err := agent.Run(runCtx, packedTask)
 	// 结果交给本次调用的载体，由 directorToolRunner 在 ad.Call 返回后注入记忆并写 RunState。
 	// 这里不直接碰 Director 上的全局槽 —— 并行委派下那会串味（见 delegationOutcome）。
 	recordDelegationOutcome(ctx, result)

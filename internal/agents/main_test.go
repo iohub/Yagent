@@ -24,6 +24,13 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 
+	// 遥测默认是 local 模式（写 ~/.yagent/data/traces/<date>.jsonl）。下面已经把 $HOME
+	// 指向临时目录，本该写不到真实目录；仍然显式关掉 —— 照 internal/llm/main_test.go：
+	// 免得每个用例都起一遍 store goroutine，也免得哪天 $HOME 隔离被挪走时静默开始往
+	// 开发者真实目录写。要断言 span/指标的用例自行 telemetry.Init(...)（显式字段优先
+	// 于环境变量，不受这里的默认值影响）。
+	os.Setenv("YAGENT_TELEMETRY", "off")
+
 	home, err := os.MkdirTemp("", "yagent-agents-test-home-")
 	if err != nil {
 		os.Exit(1)

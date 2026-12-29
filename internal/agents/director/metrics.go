@@ -3,6 +3,9 @@ package director
 import (
 	"sync"
 	"time"
+
+	"yagent/internal/telemetry"
+	"yagent/internal/telemetry/genai"
 )
 
 // MetricsCollector 负责收集和聚合 Director 的可观测性指标。
@@ -27,8 +30,15 @@ func (m *MetricsCollector) RecordLLMDuration(d time.Duration) {
 		return
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.durationMs["llm_total"] += float64(d.Milliseconds())
+	m.mu.Unlock()
+
+	// 转接（设计文档 §7 #6/#7）：上面那份 map 累计是旧口径（plasma/evolve 的事后账本），
+	// 原样保留；这里额外喂一次 telemetry meter，让 director 的 LLM 耗时也进与 chat span
+	// 同一套指标出口。标签只用 genai 常量（§8 低基数纪律）。
+	// enabled=false 时不喂：关掉计量开关的行为必须与改动前完全一致。
+	telemetry.RecordHistogram(genai.MetricOperationDuration, d.Seconds(),
+		map[string]string{genai.AttrOperationName: genai.OperationChat})
 }
 
 // Snapshot 返回当前指标的快照。

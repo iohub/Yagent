@@ -11,6 +11,8 @@ import (
 	"yagent/internal/memory"
 	"yagent/internal/pause"
 	"yagent/internal/steering"
+	"yagent/internal/telemetry"
+	"yagent/internal/telemetry/genai"
 )
 
 // MaxNonDelegationPrompts 是没委派任何子 Agent 时允许注入"强制委派"提醒的次数。
@@ -40,7 +42,35 @@ type plannerStep struct {
 	steerCursor int64
 }
 
-func (p *Planner) Run(ctx context.Context, in PlanInput) (PlanResult, error) {
+func (p *Planner) Run(ctx context.Context, in PlanInput) (plan PlanResult, retErr error) {
+	// 根 invoke_agent span（设计文档 §6 / §7 #1）：一次 task 一条 trace。Root 让它另起
+	// trace_id（不继承 ctx 上的父 span）；Director 走三档路由，**刻意不填 request.model**
+	// （§6 要点 5）—— 模型只在 chat span 上由 TracingEngine 落真实值。
+	//
+	// conversation.id 取 TaskID（门面 SetBoardScope 写、director.go 透传，一次 task 一个
+	// 值）；空则回落 rollout session id（同样是这次运行一个值，不会一会有一会没有）。
+	//
+	// 命名返回值只为下面这个 defer 能看见错误：成功/取消/失败都要记一次 duration，
+	// 出错还要把 span 置 error。defer 顺序 = LIFO：先记 duration/置错，最后 span.End()。
+	convID := in.TaskID
+	if convID == "" {
+		convID = memory.RolloutSessionIDFrom(ctx)
+	}
+	ctx, span := genai.StartInvokeAgent(ctx, genai.InvokeAgentOptions{
+		AgentName:      "director",
+		ConversationID: convID,
+		Description:    "yagent director main loop",
+		Root:           true,
+	})
+	defer span.End()
+	runStart := time.Now()
+	defer func() {
+		genai.RecordInvokeAgentDuration("director", time.Since(runStart).Seconds())
+		if retErr != nil {
+			span.SetError(retErr)
+		}
+	}()
+
 	p.state.HasDelegated = false
 	p.state.NonDelegationPrompts = 0
 
@@ -168,6 +198,11 @@ func (p *Planner) Run(ctx context.Context, in PlanInput) (PlanResult, error) {
 	}
 
 	for i := 0; i < p.cfg.MaxSteps; i++ {
+		// step 级信息用 span event 承载，不为每轮开 span（设计文档 §6 要点 1 + §7 #1）：
+		// 挂在上面那个 root invoke_agent span 上。遥测 off 时 From 返回 nil，跳过。
+		if s := telemetry.From(ctx); s != nil {
+			s.AddEvent("step", map[string]any{"step": i})
+		}
 		// 暂停闸门（A 层）与子 Agent 用同一个：ctx 不取消，停在 step 边界，
 		// 放开后原地继续。p.state.Step 不推进 —— 这一步根本没跑过，
 		// 推进会让恢复侧的游标多算一步。
