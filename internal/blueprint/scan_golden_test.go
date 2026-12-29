@@ -51,6 +51,13 @@ func TestScanSelfGolden(t *testing.T) {
 		out += snap.Leaves[i].EdgesOutTotal
 		in += snap.Leaves[i].EdgesInTotal
 	}
+	// 195/195（片数 51 时）：相对上一版 194/194 多 1 条**新增依赖** —— internal/app
+	// 首次 import internal/artifact（app.go 的 initOnce.Do 里挂 artifact.GC，与
+	// blackboard.GC 同一处启动清理）。用
+	// `go list -f '{{.ImportPath}} {{.Imports}}' ./internal/app` 确认过只多这一条边，
+	// artifact 自身只多 import 了 log/slog / sort / strings 等标准库（GC 与埋点），
+	// 不回指 app（不成环）。
+	//
 	// 194/194（片数 51 时）：相对上一版 193/193 多 1 条**新增依赖**——internal/telemetry
 	// 首次 import internal/util（store.go 的 span 信封整份重写走 util.AtomicWrite：写同目录
 	// 临时文件再 rename，全仓唯一原子写实现，棘轮 scripts/check_no_inline_atomic_write.sh）。
@@ -122,8 +129,8 @@ func TestScanSelfGolden(t *testing.T) {
 	// 148/148：新增 internal/plasma（P0）带来 plasma→toolspec、plasma→util、agents→util
 	//（`toSnakeCase` 单源化成 `util.SnakeCase`）。更新前用 go list -f '{{.Imports}}' 逐条确认过。
 	// 更早 145/145：求助与授权从弹窗改成 footer 面板，components/user_help_dialog.go 随之删除。
-	if out != 194 || in != 194 {
-		t.Fatalf("模块级边数 out=%d in=%d, golden 是 194/194 —— 形状变了，先确认变化来源", out, in)
+	if out != 195 || in != 195 {
+		t.Fatalf("模块级边数 out=%d in=%d, golden 是 195/195 —— 形状变了，先确认变化来源", out, in)
 	}
 	for i := 1; i < len(snap.Leaves); i++ {
 		if snap.Leaves[i-1].Dir >= snap.Leaves[i].Dir {

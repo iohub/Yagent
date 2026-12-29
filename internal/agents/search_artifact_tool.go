@@ -3,8 +3,10 @@ package agents
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
+	"time"
 
 	"yagent/internal/agents/director"
 	"yagent/internal/artifact"
@@ -51,11 +53,66 @@ type searchArtifactBlock struct {
 	lines []searchArtifactLine
 }
 
+// searchArtifactTrace 汇总一次 search_artifact 调用的埋点字段。
+// **纪律：只记检索词、计数、布尔与耗时 —— 命中行的正文一个字都不进日志**
+// （那些行就是被搜的 artifact 正文本身）。
+type searchArtifactTrace struct {
+	query        string // 已截到 searchArtifactQueryLogRunes 个 rune
+	id           string // 限定了单份 artifact 时才非空
+	scannedArts  int
+	scannedLines int
+	matches      int
+	truncated    bool // 命中上限或 token 预算截断
+	budgetTrunc  bool
+	err          string // 非空 = 本次调用失败；值是短原因码
+}
+
+// searchArtifactQueryLogRunes 是检索词进日志的最长 rune 数：超过就截断加省略号。
+// 80 rune 够看清"搜了什么"，又不至于让一条日志被模型贴进来的长串撑爆。
+const searchArtifactQueryLogRunes = 80
+
+// truncateSearchArtifactQuery 把检索词裁到日志预算内（不切断多字节字符）。
+func truncateSearchArtifactQuery(q string) string {
+	runes := []rune(q)
+	if len(runes) <= searchArtifactQueryLogRunes {
+		return q
+	}
+	return string(runes[:searchArtifactQueryLogRunes]) + "…"
+}
+
 // executeSearchArtifact search_artifact 工具 handler。
+//
+// 埋点：唯一出口是 return，故用 defer 汇聚一条 slog.Debug —— query（截断后）、
+// 扫描 artifact 数、扫描行数、命中数、是否截断、耗时。Debug 级别：每次工具调用一条，
+// Info 会按步刷屏；日志里没有正文。
 func executeSearchArtifact(ctx context.Context, params map[string]interface{}) (interface{}, error) {
+	start := time.Now()
+	var trace searchArtifactTrace
+	defer func() {
+		attrs := []any{
+			"query", trace.query,
+			"ok", trace.err == "",
+			"artifacts_scanned", trace.scannedArts,
+			"lines_scanned", trace.scannedLines,
+			"matches", trace.matches,
+			"truncated", trace.truncated,
+			"budget_truncated", trace.budgetTrunc,
+			"duration_ms", time.Since(start).Milliseconds(),
+		}
+		if trace.id != "" {
+			attrs = append(attrs, "artifact_id", trace.id)
+		}
+		if trace.err != "" {
+			attrs = append(attrs, "error", trace.err)
+		}
+		slog.Debug("search_artifact", attrs...)
+	}()
+
 	// 1. 参数解析与校验。query 是字面量（不分词、不正则），只裁首尾空白判空。
 	query := strings.TrimSpace(stringParam(params, "query"))
+	trace.query = truncateSearchArtifactQuery(query)
 	if query == "" {
+		trace.err = "empty_query"
 		return searchArtifactErrorText("query is required: search_artifact needs a non-empty literal string"), nil
 	}
 	contextLines := intParam(params, "context_lines", searchArtifactDefaultContextLines)
@@ -66,6 +123,7 @@ func executeSearchArtifact(ctx context.Context, params map[string]interface{}) (
 		contextLines = searchArtifactMaxContextLines
 	}
 	id := strings.TrimSpace(stringParam(params, "id"))
+	trace.id = id
 
 	// 2. projectID 与 read_artifact / FinalizeResult 同源；store 每次重读
 	//    YAGENT_ARTIFACT_ROOT（DefaultStore），测试可 t.Setenv 隔离。
@@ -78,6 +136,7 @@ func executeSearchArtifact(ctx context.Context, params map[string]interface{}) (
 	if id != "" {
 		meta, err := store.LoadMeta(projectID, id)
 		if err != nil {
+			trace.err = "load_meta_failed"
 			return readArtifactLoadError(id, err), nil
 		}
 		meta.FullText = ""
@@ -85,6 +144,7 @@ func executeSearchArtifact(ctx context.Context, params map[string]interface{}) (
 	} else {
 		list, err := store.List(projectID)
 		if err != nil {
+			trace.err = "list_failed"
 			return searchArtifactErrorText(fmt.Sprintf("search_artifact failed: %v", err)), nil
 		}
 		metas = list
@@ -183,8 +243,13 @@ func executeSearchArtifact(ctx context.Context, params map[string]interface{}) (
 	}
 
 	if cancelErr != nil {
+		trace.err = "canceled"
+		trace.scannedArts, trace.scannedLines, trace.matches = scannedArts, scannedLines, totalMatches
 		return searchArtifactErrorText(fmt.Sprintf("search_artifact canceled: %v", cancelErr)), nil
 	}
+	// 扫描阶段的落点先记进埋点：命中的算成功（ok=true），"0 命中"也是一种结果。
+	trace.scannedArts, trace.scannedLines, trace.matches = scannedArts, scannedLines, totalMatches
+	trace.truncated = moreMatches
 	if totalMatches == 0 {
 		return fmt.Sprintf("no matches for %q (searched %d artifacts, %d lines)", query, scannedArts, scannedLines), nil
 	}
@@ -278,6 +343,9 @@ func executeSearchArtifact(ctx context.Context, params map[string]interface{}) (
 		fmt.Fprintf(&out, "[truncated: search output hit the [artifact] search_max_tokens budget (%d tokens); narrow query, pass id=%s, or lower context_lines]\n",
 			budget, idHint)
 	}
+	// 埋点收尾：两种截断（命中上限 / token 预算）都算 truncated，预算那一种再单独标出来。
+	trace.truncated = moreMatches || budgetTruncated
+	trace.budgetTrunc = budgetTruncated
 	return out.String(), nil
 }
 

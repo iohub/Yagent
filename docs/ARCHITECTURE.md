@@ -102,13 +102,14 @@ yagent/
 │   │   ├── consolidation_worker.go # 异步记忆整理（单 goroutine + channel）
 │   │   ├── repo_memory.go      # 仓库记忆缓存（SharedMemory 支撑）
 │   │   ├── result.go           # AgentResult 收尾（摘要 + artifact 接线）
-│   │   ├── read_artifact_tool.go # read_artifact 工具（分页取回被卸载的结果）
+│   │   ├── read_artifact_tool.go # read_artifact 工具（按 token 预算分页取回被卸载的结果）
+│   │   ├── search_artifact_tool.go # search_artifact 工具（在 artifact 正文里字面量搜索）
 │   │   ├── ports.go            # 窄的按消费者接口（端口与适配器）
 │   │   ├── knowledge_hook.go   # 知识提取钩子
 │   │   ├── git_checkpoint.go   # Git checkpoint 机制
 │   │   └── tools.json          # 工具定义清单（26 个工具）
 │   ├── compression/       # 三级上下文压缩（Phase 3-0 新增）
-│   ├── artifact/          # 子 Agent 输出卸载存储（新增）
+│   ├── artifact/          # 子 Agent 输出卸载存储：v2 两段式格式、流式读、GC（见 §10）
 │   ├── thinklink/         # 终极压缩日志（新增）
 │   ├── tools/             # 工具系统（adapter、registry、workspace_guard、delegate 辅助）
 │   │   └── browser/       # 10 个浏览器工具（browser_* 前缀）
@@ -384,6 +385,7 @@ Director 通过 Adapters 向 LLM 暴露工具，其中核心是 6 个委派工�
 | `delegate_devops` | DevOpsAgent | 系统操作、Shell 命令 |
 | `delegate_browser` | BrowserAgent | 浏览器自动化 |
 | `read_artifact` | — | 按 artifact ID 分页取回先前被卸载的 AgentResult |
+| `search_artifact` | — | 在 artifact 正文里做字面量搜索（行号与 `read_artifact` 的 `start_line` 同源） |
 
 #### 3.2.3 Director Run 流程
 
@@ -784,6 +786,7 @@ delegateCoding := tools.NewAdapter("delegate_coding", "Delegate coding task to C
 | **知识** | `consolidate_knowledge` | 整理知识 |
 | | `prune_history` | 清理历史知识 |
 | **Artifact** | `read_artifact`（代码中注册） | 按 ID 分页取回被卸载的子 Agent 输出 |
+| | `search_artifact`（代码中注册） | 在 artifact 正文里做字面量搜索 |
 | **委派**（代码中注册） | `delegate_repo` | 委派代码分析 |
 | | `delegate_coding` | 委派编码任务 |
 | | `delegate_chat` | 委派对话 |
@@ -1338,28 +1341,67 @@ type Ref struct {
 }
 
 type Artifact struct {
-    SchemaVersion int    `json:"schema_version"` // 恒为 1
+    SchemaVersion int    `json:"schema_version"` // 写侧恒为 2；读侧 1/2 都认
     ID            string `json:"id"`
     Agent         string `json:"agent"`
     Task          string `json:"task"`
     ProjectID     string `json:"project_id"`
     Summary       string `json:"summary"`
-    FullText      string `json:"full_text"`
-    CharCount     int    `json:"char_count"` // 全文 rune 数
-    CreatedAt     string `json:"created_at"` // RFC3339
+    FullText      string `json:"full_text,omitempty"`  // v2 写盘时留空（正文在分隔符之后）
+    CharCount     int    `json:"char_count"`           // 全文 rune 数
+    LineCount     int    `json:"line_count,omitempty"` // 全文行数，0 = 未记录（读侧回退统计）
+    CreatedAt     string `json:"created_at"`           // RFC3339
+    Kind          string `json:"kind,omitempty"`       // 写入来源，空 = 未标注
 }
+
+const (
+    KindDelegateResult = "delegate_result" // agents.FinalizeResult 落盘的委派结果全文
+    KindToolOutput     = "tool_output"     // toolresult 预算闸门落盘的工具输出全文
+    KindTelemetry      = "telemetry"       // telemetry/genai ref 模式落盘的 LLM 正文
+)
 
 type Store struct {
     root string // artifact 根目录
 }
 ```
 
+`SchemaVersion` 的语义（`internal/artifact/store.go`）：
+
+| 版本 | 磁盘形态 | 读写 |
+|--------|----------------|---------|
+| 1 | 整份 `Artifact` 的 JSON 单文件（正文被转义成一条巨型单行） | 只读兼容，不再写 |
+| 2 | JSON front-matter + 原文 body 两段式（`format.go`） | 当前写侧格式 |
+
 ### 10.2 持久化
 
-- **位置**：`~/.yagent/data/artifacts/{projectID}/{id}.json`（可经 `YAGENT_ARTIFACT_ROOT` 环境变量覆盖；`DefaultStore()` 应用默认值）
+- **位置**：`~/.yagent/data/artifacts/{projectID}/{id}.json`（可经 `YAGENT_ARTIFACT_ROOT` 环境变量覆盖；`DefaultStore()` 每次调用重读该变量）。`YAGENT_ARTIFACT_DISABLE=1` 是整包 kill switch（既不写也不删）
+- **v2 磁盘格式**（`artifact/format.go`）—— 照 `internal/blackboard/note.go` 的先例：
+
+  ```
+  ---
+  <json front-matter：元数据，不含 full_text>
+  ---
+  <raw full_text，逐字节原样>
+  ```
+
+  正文里的换行/引号/`<>&` 因此原样落盘（v1 里它们被 `json.MarshalIndent` 转义成 `\n` / `\"`），磁盘上可直接 ripgrep 跨行匹配，读侧也不必把 10MB 文本整份解进内存。读侧以「文件是否以 `---\n` 开头」分流，v1 存量文件继续可读、不迁移
 - **原子写**：文件先写为 `{id}.json.tmp`，再经 `os.Rename` 原子换位——读取者永远不会看到写入一半的 artifact
-- **API**：`Save(projectID, agent, task, summary, fullText) (Ref, error)`、`UpdateSummary(projectID, id, summary)`、`Load(projectID, id) (Artifact, error)`、`LoadFullText(projectID, id) (string, error)`
-- **ID 生成**：`newArtifactID()` 生成时间戳 + 随机十六进制 ID；`ComputeProjectID(projectPath)`（director 子包内）派生按项目的目录
+- **安全**：`idPattern`（`^\d{8}-\d{6}-[0-9a-f]{8}$`）与 `projectIDPattern`（`^[A-Za-z0-9_]{1,128}$`，空串归 `default`）在路径构造前强校验，穿越形态连校验都过不去；读写与 GC 一律 `os.Lstat` 拒 symlink
+- **API**：
+
+  | API | 用途 |
+  |-------|---------|
+  | `Save(projectID, agent, task, summary, fullText)` | 落盘一份 artifact，返回 `Ref`（等价于 `SaveWithKind(..., kind="")`） |
+  | `SaveWithKind(..., kind)` | 同上并写入 `Kind`（三条写入路径各一个取值，见 10.1） |
+  | `UpdateSummary(projectID, id, summary)` | 读-改-写回摘要（自然把 v1 文件升级为 v2） |
+  | `Load(projectID, id)` | 整份读出（含正文） |
+  | `LoadMeta(projectID, id)` | **只读 front-matter**（元数据，不把正文读进内存） |
+  | `WalkBody(projectID, id, fn)` | 流式逐行遍历正文，回调返回 false 即早停 |
+  | `TotalLines(projectID, id)` | 正文实际行数（`line_count` 缺失时回退统计） |
+  | `List(projectID)` | 项目内全部 artifact 的**元数据**，时间倒序，跳过坏文件与 symlink |
+  | `GC(GCOptions{TTL, MaxFilesPerProject})` | 磁盘清理，见 10.5 |
+
+- **ID 生成**：`newArtifactID()` 生成 `{YYYYMMDD-HHmmss UTC}-{8 位 crypto/rand hex}`；`ComputeProjectID(projectPath)`（director 子包内）派生按项目的目录 —— 两个 ID 形态同时是 GC 的 TTL 判据来源（见 10.5）
 
 ### 10.3 摘要生成（artifact/summary.go）
 
@@ -1386,15 +1428,43 @@ sequenceDiagram
     RES-->>COND: AgentResult (Text, Summary, ArtifactRef, Memory)
     COND->>COND: FormatForDirector → tool-result slot shows Summary + Ref only
     Note over COND,TOOL: When full detail is needed
-    COND->>TOOL: read_artifact(artifact_id)
-    TOOL->>STORE: LoadFullText(projectID, id)
-    STORE-->>TOOL: Full text
-    TOOL-->>COND: Full text (paged into context on demand)
+    COND->>TOOL: read_artifact(artifact_id, start_line, max_lines)
+    TOOL->>STORE: LoadMeta(projectID, id) → line_count / agent
+    STORE-->>TOOL: front-matter only
+    TOOL->>STORE: WalkBody(projectID, id, fn) 早停即停
+    STORE-->>TOOL: 逐行流
+    TOOL-->>COND: 一页正文（token 预算内）+ [more:...] 续读提示
+    COND->>TOOL: search_artifact(query)
+    TOOL->>STORE: List(projectID) + WalkBody(...)
+    STORE-->>TOOL: 命中行 + 行号（与 read_artifact 同一套 1-based 坐标）
 ```
 
 - `AgentResult.ArtifactRef *artifact.Ref`（`internal/agents/types.go`）：输出小到可以内联保留时为 nil
-- Director 暴露 `read_artifact` 工具（自 `read_artifact_tool.go` 注册），LLM 可在需要时拉回任意 artifact 的全文
+- Director 暴露 `read_artifact` 工具（自 `read_artifact_tool.go` 注册），LLM 可在需要时拉回任意 artifact 的全文；读路径是 `LoadMeta`（只读 front-matter）+ `WalkBody`（逐行回调、早停即停），不再把整份正文解进内存
+- `search_artifact` 工具（`internal/agents/search_artifact_tool.go`，6 个 Agent 面都拿得到）：在 artifact 正文里做**字面量**搜索，只走 `List` + `WalkBody` 两个流式接口；命中的行号与 `read_artifact` 的 `start_line` 同源，模型可以搜到哪行就从哪行接着读。`read_artifact` / `search_artifact` 都声明 `ResultBudgetExempt`（不进写入侧结果闸门），所以各自的预算必须自己守
 - 内存：这里不涉及对话内存；artifact 纯以 `(projectID, id)` 寻址
+
+### 10.5 配置（`[artifact]`）
+
+| 键 | 默认 | 含义 |
+|------|---------|---------|
+| `read_max_tokens` | `2000` | `read_artifact` 单页正文的 token 预算（头/尾提示行不算）。**显式 `0` = 退回旧的 rune 预算**（24000 rune / 单行 4000 rune）的 kill switch；负数按未配置取默认 |
+| `search_max_tokens` | `2500` | `search_artifact` 整份返回的 token 预算（含块头/块尾）。**显式 `0` = 关闭 token 预算**（仍受 200 命中上限保护） |
+| `ttl` | `"0"` | 单个 artifact 的存活时长，超过即由启动 GC 删除。**`"0"` = 不做 TTL 淘汰**（默认） |
+| `max_files_per_project` | `0` | 每个 projectID 目录保留的最新 artifact 个数，超出的按 ID 升序删最旧。**`0` = 不做配额淘汰**（默认） |
+
+`read_max_tokens` / `search_max_tokens` 的 0 有语义，"没写这个键"解析出来同样是 0，所以这两个键按 TOML **键存在性**（`toml.MetaData.IsDefined`）区分；`ttl` / `max_files_per_project` 默认值本就是 0 且 0 表示关闭，无需存在性标记。两项清理**默认都关着**（详见 10.6）。
+
+### 10.6 磁盘清理（`artifact/gc.go`）
+
+`GC(GCOptions{TTL, MaxFilesPerProject}) (removed int, err error)`：`<=0` 一律「不做这件事」，两个都 `<=0` 直接返回 `0, nil` —— 也就是默认不删任何文件。
+
+- **挂载点**：`internal/app/app.go` 的 `initOnce.Do`，紧挨 `blackboard.GC` 之后同步调用；`artifact.Disabled()`（`YAGENT_ARTIFACT_DISABLE=1`）为真时整体跳过，与写侧共用同一个 kill switch；失败只 `slog.Warn`，不阻塞启动
+- **根目录**：`DefaultStore()`（与写侧同源，`YAGENT_ARTIFACT_ROOT` 一致生效）
+- **TTL 判据 = 单个 artifact 自身的创建时间**，不是 project 目录 mtime：blackboard 的 board 是会话级容器（整板过期合理），而 artifact 的 project 是长期容器 —— 每次新写入都会刷新目录 mtime，照搬目录 mtime 会让 TTL 永不触发。创建时间三级回退：① ID 前缀里的 UTC 时间戳（不打开文件，绝大多数走这条）；② front-matter 的 `created_at`；③ 文件 mtime（坏文件兜底，避免永远赖在盘上）
+- **配额淘汰**：某 project 下文件数超上限时，按文件名升序（= 时间序）删最旧的，直到 `<=` 上限；与 TTL 可同时生效（先 TTL 再配额）
+- **安全取向**（照 `internal/blackboard/gc.go`）：只下探根目录一层、只处理命中 `projectIDPattern` 的目录与命中 `idPattern` 的 `*.json`；显式 `os.Lstat` 拒 symlink（既不下探 symlink 项目目录，也不删 symlink 条目）；单条失败 `slog.Warn` 后继续；只有根目录 `ReadDir` 的非 NotExist 错误才返回 error；幂等、无状态、可重入
+- **已知缺口**：GC **不看引用关系** —— 被某条便签的 `artifact_ids`、某轮 messages 里的引用文本或某个 `AgentResult.ArtifactRef` 指着的 artifact 照样会被删（删掉之后 `read_artifact` 报 not found）。豁免需要一份跨包的反向引用索引，产品决策未定，因此两个阈值默认都是 0
 
 ---
 

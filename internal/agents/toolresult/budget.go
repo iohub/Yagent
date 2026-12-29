@@ -36,6 +36,21 @@ type Store interface {
 	Save(projectID, agent, task, summary, fullText string) (artifact.Ref, error)
 }
 
+// kindStore 是 Store 的可选扩展：*artifact.Store 有 SaveWithKind，能在落盘时打上
+// kind=artifact.KindToolOutput（供将来按来源差异化清理）。做成可选接口而不是直接写进
+// Store，是为了不让"只实现了 Save 的假实现"被迫跟着改 —— 缺这个能力时退回 Save。
+type kindStore interface {
+	SaveWithKind(projectID, agent, task, summary, fullText, kind string) (artifact.Ref, error)
+}
+
+// saveToolOutput 用带 kind 的入口落盘，注入的 Store 没有该能力时退回 Save。
+func saveToolOutput(st Store, projectID, agent, task, summary, fullText string) (artifact.Ref, error) {
+	if ks, ok := st.(kindStore); ok {
+		return ks.SaveWithKind(projectID, agent, task, summary, fullText, artifact.KindToolOutput)
+	}
+	return st.Save(projectID, agent, task, summary, fullText)
+}
+
 // Gate 是一条工具结果的预算闸门。
 //
 // MaxTokens <= 0 = 闸门关闭（跳过整个判定，保持旧行为）：这是 [agent] tool_result_max_tokens = 0
@@ -80,7 +95,8 @@ func (g Gate) Apply(toolName, callID, result string) Result {
 	// 先落盘拿 ID，再截断：引用行里的 ID 必须指向一份真实存在的全文。
 	id := ""
 	if g.Store != nil && !artifact.Disabled() {
-		ref, err := g.Store.Save(
+		ref, err := saveToolOutput(
+			g.Store,
 			g.ProjectID, g.Agent,
 			fmt.Sprintf("tool output: %s (call_id=%s)", toolName, callID),
 			fmt.Sprintf("工具输出全文（%s，原始 %d tokens）", toolName, original),

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // loadArtifactCfg 加载一份带指定 [artifact] 段的最小配置，测试结束恢复全局缺省。
@@ -99,6 +100,46 @@ func TestArtifactSearchMaxTokensArms(t *testing.T) {
 	}
 }
 
+// ttl / max_files_per_project：默认 0（不启用删除），正数保留，负数按 0（脏值不生产"当场过期"）。
+func TestArtifactGCOptionsArms(t *testing.T) {
+	if d := DefaultArtifactConfig(); d.TTL != 0 || d.MaxFilesPerProject != 0 {
+		t.Errorf("默认清理阈值 = (ttl=%v, max_files=%d), want (0, 0)（默认不启用删除）",
+			d.TTL, d.MaxFilesPerProject)
+	}
+	cases := []struct {
+		name    string
+		section string
+		wantTTL time.Duration
+		wantMax int
+	}{
+		{"section_without_keys", "[artifact]\n", 0, 0},
+		{"absent_section", "", 0, 0},
+		{"positive_kept", "[artifact]\nttl = \"720h\"\nmax_files_per_project = 50\n", 720 * time.Hour, 50},
+		{"negative_ttl_clamped", "[artifact]\nttl = \"-1h\"\n", 0, 0},
+		{"negative_max_clamped", "[artifact]\nmax_files_per_project = -3\n", 0, 0},
+		// 两个清理键与两个预算键互不干扰：只写 ttl 不会把 read/search 的默认值顶掉。
+		{"ttl_only_keeps_budgets", "[artifact]\nttl = \"24h\"\n", 24 * time.Hour, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			loadArtifactCfg(t, tc.section)
+			got := GlobalArtifact()
+			if got.TTL != tc.wantTTL {
+				t.Errorf("ttl = %v, want %v", got.TTL, tc.wantTTL)
+			}
+			if got.MaxFilesPerProject != tc.wantMax {
+				t.Errorf("max_files_per_project = %d, want %d", got.MaxFilesPerProject, tc.wantMax)
+			}
+			if got.ReadMaxTokens != DefaultArtifactReadMaxTokens {
+				t.Errorf("read_max_tokens = %d, want %d", got.ReadMaxTokens, DefaultArtifactReadMaxTokens)
+			}
+			if got.SearchMaxTokens != DefaultArtifactSearchMaxTokens {
+				t.Errorf("search_max_tokens = %d, want %d", got.SearchMaxTokens, DefaultArtifactSearchMaxTokens)
+			}
+		})
+	}
+}
+
 // 模板是用户发现这组键存在的唯一入口：两份模板都必须写上 [artifact] 与 read_max_tokens。
 func TestArtifactSectionIsInTemplates(t *testing.T) {
 	for _, path := range []string{"default_config.toml", filepath.Join("..", "..", "config", "config.toml")} {
@@ -116,6 +157,13 @@ func TestArtifactSectionIsInTemplates(t *testing.T) {
 		}
 		if !strings.Contains(body, "search_max_tokens") {
 			t.Errorf("%s 里没有 search_max_tokens（新增键必须能被用户发现）", path)
+		}
+		// 清理的两个键同理：写进模板，用户才知道 GC 是存在的、默认是关的。
+		if !strings.Contains(body, "max_files_per_project") {
+			t.Errorf("%s 里没有 max_files_per_project", path)
+		}
+		if !strings.Contains(body, "ttl") {
+			t.Errorf("%s 里没有 ttl", path)
 		}
 	}
 }

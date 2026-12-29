@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"yagent/internal/agents/director"
@@ -61,12 +63,54 @@ var artifactFallbackProbe = func() bool {
 	return tokenutil.IsFallback()
 }
 
+// readArtifactTrace 汇总一次 read_artifact 调用的埋点字段。
+// **纪律：只记 ID / 计数 / 布尔 / 耗时，正文一个字都不进日志**（正文本就是可能几十万字符的
+// 工具输出，写进日志等于把 artifact 落盘的理由又抵消一遍）。
+type readArtifactTrace struct {
+	id        string
+	agent     string
+	total     int    // artifact 总行数（0 = 还没读到元数据）
+	lines     int    // 本次实际返回的行数
+	truncated bool   // 还有没返回的行（预算 / max_lines 截断，末页为 false）
+	legacy    bool   // 走的是 read_max_tokens=0 的旧 rune 预算路径
+	budget    int    // 生效的 token 预算（legacy 路径为 0）
+	err       string // 非空 = 本次没取回正文；值是短原因码，不是错误全文
+}
+
 // executeReadArtifact read_artifact 工具 handler。
+//
+// 埋点：整条路径的唯一出口是 return，所以用 defer 汇聚一条 slog.Debug ——
+// 成功/失败、artifact id、实际返回行数、是否被预算截断、耗时。走 Debug 是因为它是每次
+// 工具调用一条的常规事件，Info 会按步刷屏。失败时 error 字段只有原因码（不含正文）。
 func executeReadArtifact(ctx context.Context, params map[string]interface{}) (interface{}, error) {
+	start := time.Now()
+	trace := readArtifactTrace{}
+	defer func() {
+		attrs := []any{
+			"artifact_id", trace.id,
+			"ok", trace.err == "",
+			"lines_returned", trace.lines,
+			"total_lines", trace.total,
+			"truncated", trace.truncated,
+			"legacy_rune_budget", trace.legacy,
+			"budget_tokens", trace.budget,
+			"duration_ms", time.Since(start).Milliseconds(),
+		}
+		if trace.agent != "" {
+			attrs = append(attrs, "agent", trace.agent)
+		}
+		if trace.err != "" {
+			attrs = append(attrs, "error", trace.err)
+		}
+		slog.Debug("read_artifact", attrs...)
+	}()
+
 	// 1. 参数解析与校验。
 	id, _ := params["id"].(string)
 	id = strings.TrimSpace(id)
+	trace.id = id
 	if id == "" {
+		trace.err = "invalid_id"
 		return readArtifactErrorText("invalid artifact id: (empty)"), nil
 	}
 
@@ -102,19 +146,24 @@ func executeReadArtifact(ctx context.Context, params map[string]interface{}) (in
 	// 3. 只读元数据（front-matter），不把整份正文 Load 进内存；Agent 等字段填头部展示行。
 	meta, err := store.LoadMeta(projectID, id)
 	if err != nil {
+		trace.err = "load_meta_failed"
 		return readArtifactLoadError(id, err), nil
 	}
+	trace.agent = meta.Agent
 	total := meta.LineCount
 	if total <= 0 {
 		// front-matter 缺 line_count（残缺/手写文件）：回退统计，口径与 strings.Split 一致
 		// （空文本算 1 行、尾随换行多算一个末尾空行）。
 		if total, err = store.TotalLines(projectID, id); err != nil {
+			trace.err = "total_lines_failed"
 			return readArtifactLoadError(id, err), nil
 		}
 	}
+	trace.total = total
 
 	if startLine > total {
 		// start_line 越界：空正文 + 友好提示，不 panic。
+		trace.err = "start_line_out_of_range"
 		var b strings.Builder
 		fmt.Fprintf(&b, "artifact %s | agent: %s | %d lines | showing nothing\n", meta.ID, meta.Agent, total)
 		fmt.Fprintf(&b, "start_line=%d exceeds total lines (%d). Retry with a start_line between 1 and %d.",
@@ -125,8 +174,10 @@ func executeReadArtifact(ctx context.Context, params map[string]interface{}) (in
 	// 4. 分页预算：[artifact] read_max_tokens（默认 2000）；0 = 退回旧 rune 行为。
 	budget, legacy, err := resolveReadArtifactBudget(config.GlobalArtifact().ReadMaxTokens)
 	if err != nil {
+		trace.err = "bad_budget"
 		return readArtifactErrorText("read_artifact failed: " + err.Error()), nil
 	}
+	trace.budget, trace.legacy = budget, legacy
 
 	// 显式 max_lines 是额外的行数上限（与 token 预算取更小者），钳到 [1, 2000]；
 	// 未提供或无效值时：legacy 模式沿用「剩余行数封顶 2000」，token 模式不设行上限。
@@ -217,12 +268,15 @@ func executeReadArtifact(ctx context.Context, params map[string]interface{}) (in
 	})
 	switch {
 	case walkErr != nil:
+		trace.err = "walk_failed"
 		return readArtifactLoadError(id, walkErr), nil
 	case cancelErr != nil:
 		// 取消是调用方的事，不是 artifact 的事：handler 契约仍然不返回 Go error，但写清
 		// 原因，模型不会把取消误当成分页失败而在同一坐标上原地重试。
+		trace.err = "canceled"
 		return readArtifactErrorText(fmt.Sprintf("read_artifact canceled: %v", cancelErr)), nil
 	case colExceeded:
+		trace.err = "start_col_out_of_range"
 		var b strings.Builder
 		fmt.Fprintf(&b, "artifact %s | agent: %s | %d lines | showing nothing\n", meta.ID, meta.Agent, total)
 		fmt.Fprintf(&b, "start_col=%d exceeds line %d length (%d runes). Retry with start_col between 1 and %d.",
@@ -231,6 +285,7 @@ func executeReadArtifact(ctx context.Context, params map[string]interface{}) (in
 	case len(rendered) == 0:
 		// front-matter 的 line_count 与实际正文对不上（手改/残缺文件）：正文里根本没有这一行。
 		// 不静默返回空正文（showing 1-0），给与越界同形的可操作提示。
+		trace.err = "empty_page"
 		var b strings.Builder
 		fmt.Fprintf(&b, "artifact %s | agent: %s | %d lines | showing nothing\n", meta.ID, meta.Agent, total)
 		fmt.Fprintf(&b, "start_line=%d exceeds total lines (%d). Retry with a start_line between 1 and %d.",
@@ -260,6 +315,9 @@ func executeReadArtifact(ctx context.Context, params map[string]interface{}) (in
 	if remaining := total - actualEnd; remaining > 0 {
 		fmt.Fprintf(&b, "[more: %d lines left; continue with start_line=%d]", remaining, actualEnd+1)
 	}
+	// 埋点收尾：实际返回行数 + 是否还有剩余（预算/max_lines 截断都表现在这里）。
+	trace.lines = len(rendered)
+	trace.truncated = actualEnd < total
 	return b.String(), nil
 }
 

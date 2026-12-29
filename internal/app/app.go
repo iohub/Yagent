@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"yagent/internal/agents"
+	"yagent/internal/artifact"
 	"yagent/internal/blackboard"
 	"yagent/internal/blueprint"
 	"yagent/internal/browserctl"
@@ -145,6 +146,20 @@ func (ca *Yagent) Init(engine llm.Engine, workDir string) {
 				MaxNotesPerBoard: cfg.MaxNotesPerBoard,
 			}, nil); err != nil {
 				slog.Warn("blackboard: gc failed", "error", err)
+			}
+		}
+
+		// artifact 磁盘清理：与写侧共用同一个 kill switch（YAGENT_ARTIFACT_DISABLE=1 整包关闭，
+		// 关掉时既不写也不删）。同步跑、失败只告警：清理是"顺手做的事"，绝不能挡住启动。
+		// 根目录走 artifact.DefaultStore()（与写侧同源，YAGENT_ARTIFACT_ROOT 一致生效）；
+		// 两个阈值默认都是 0 = 一件都不删，打开删除是用户的显式选择。
+		if !artifact.Disabled() {
+			acfg := config.GlobalArtifact()
+			if _, err := artifact.GC(artifact.GCOptions{
+				TTL:                acfg.TTL,
+				MaxFilesPerProject: acfg.MaxFilesPerProject,
+			}); err != nil {
+				slog.Warn("artifact: gc failed", "error", err)
 			}
 		}
 

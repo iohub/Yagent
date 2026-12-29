@@ -160,7 +160,8 @@ func finalizeResult(agentName, task string, exec ExecutorResult) AgentResult {
 	// 对 agent_exit 收尾的 Agent 那就是一小段退出 JSON）。
 	projectID := director.ComputeProjectID(currentProjectPath())
 	store := artifact.DefaultStore()
-	ref, err := store.Save(projectID, agentName, task, "", full)
+	// kind 只打来源标签，不改变任何写入语义（落盘失败仍走下面那条"降级为全文摘要"的路）。
+	ref, err := store.SaveWithKind(projectID, agentName, task, "", full, artifact.KindDelegateResult)
 	if err != nil {
 		// Save 失败：降级为全文摘要，不阻断委派。
 		return AgentResult{

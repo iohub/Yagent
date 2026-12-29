@@ -300,6 +300,7 @@ Worth knowing before using it:
 | `[skills]` | User skills: directories, injection sites, budgets | No |
 | `[browser]` | Browser-Agent driving the external `browser-control` CLI | No |
 | `[blackboard]` | Cross-agent note board budgets | No |
+| `[artifact]` | Artifact store read/search budgets + disk cleanup | No |
 | `[resume]` | Stop / resume checkpoint and replay budgets | No |
 | `[enhanced_commander]` | Context compression | No |
 | `[git_checkpoint]` | Git checkpoint / branch lifecycle | No |
@@ -684,6 +685,31 @@ Index size ceiling = `index_max_notes × index_line_chars` (1920 runes by defaul
 **every** Director round plus every delegation prefix — a standing cost. Trim `index_max_notes` if it
 feels expensive, or set it to `0` to switch the index off.
 
+### 5.7a `[artifact]` — artifact store budgets and cleanup
+
+Oversized sub-agent results and tool outputs are offloaded to the artifact store
+(`~/.yagent/data/artifacts/{projectID}/{id}.json`, v2 front-matter + raw body) and read back with
+`read_artifact` / `search_artifact`. Both tools are `ResultBudgetExempt` (they never pass through the
+write-side result gate), so each carries its own budget from this section.
+
+| Field | Type | Default | Notes |
+|-------|------|---------|-------|
+| `read_max_tokens` | int | `2000` | Token budget for **one** `read_artifact` page (the header line and the `[more: ...]` footer do not count against it). **Explicit `0` = legacy rune budget** (24000 runes, 4000 per line) — the kill switch; negative or omitted = 2000 |
+| `search_max_tokens` | int | `2500` | Token budget for the **whole** `search_artifact` answer (block headers/footers included). **Explicit `0` = no token cap** (still capped at 200 matches); negative or omitted = 2500 |
+| `ttl` | duration | `"0"` | Delete an artifact once it is older than this, at startup. **`"0"` or `0` = never delete** (the default); negative is clamped to 0. Age is measured from the artifact's **own** creation time (ID timestamp → front-matter `created_at` → file mtime) — *not* the project dir mtime, which every new write refreshes |
+| `max_files_per_project` | int | `0` | Keep only the newest N artifacts per project dir; oldest (by ID, i.e. by time) are deleted first. **`0` = no quota** (the default); negative is clamped to 0 |
+
+Both cleanup knobs are **off by default**, and the GC has no notion of references: an artifact still
+pointed at by a blackboard note (`artifact_ids`), a replayed message, or an `AgentResult.ArtifactRef`
+is deleted just the same (a later `read_artifact` then reports not found). Garbage collection runs
+once at startup inside `internal/app`'s `initOnce.Do`, next to `blackboard.GC`; a failure is only a
+`slog.Warn` and never blocks startup. `YAGENT_ARTIFACT_DISABLE=1` is the master switch — it stops
+writes *and* cleanup; `YAGENT_ARTIFACT_ROOT` relocates the store (cleanup uses the same root).
+
+`read_max_tokens = 0` and `search_max_tokens = 0` both mean something an omitted key does not, so
+those two are resolved by TOML **key presence**; `ttl` / `max_files_per_project` need no such marker
+because their default is already `0` = off.
+
 ### 5.8 `[resume]` — stop / resume budgets
 
 Layer B of pause-resume: checkpoints recorded at a stop, and rollout replay on resume. Full design:
@@ -988,7 +1014,9 @@ the file cleanly; `config/config.toml` in a checkout is the current annotated ca
 **Not removed, but easy to misread.** These values carry meaning that an omitted key does not, and the
 distinction is made by TOML *key presence*, not by zero values: `blackboard.index_max_notes = 0` (index
 injection off) · `blackboard.index_line_chars = 0` (do not clip lines) · `blackboard.ttl = "0"` (never
-clean up) · `resume.max_replay_messages = 0` (unlimited) · `tools.deferred.budget_tokens` negative (no
+clean up) · `artifact.read_max_tokens = 0` (legacy rune pagination) · `artifact.search_max_tokens = 0`
+(no token cap on search output) · `resume.max_replay_messages = 0` (unlimited) ·
+`tools.deferred.budget_tokens` negative (no
 budget) · `enhanced_commander.enable_ultimate_compression` absent (on) versus `= false` (off).
 
 **Keys that were alive but lying.** They behave as documented now, so if you already had them written

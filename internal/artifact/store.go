@@ -56,7 +56,21 @@ type Artifact struct {
 	CharCount     int    `json:"char_count"`           // 全文 rune 数
 	LineCount     int    `json:"line_count,omitempty"` // 全文行数，0 = 未记录（读侧回退统计）
 	CreatedAt     string `json:"created_at"`           // RFC3339
+	// Kind 是写入来源标签，供将来做差异化清理（比如只清 telemetry）。
+	// 空串 = 未标注（老文件、手工写入、只走 Save 的调用方）——omitempty 因此不会污染旧数据。
+	Kind string `json:"kind,omitempty"`
 }
+
+// Kind 的合法取值：三条写入路径各一个。定义在这里而不是散在各处字符串字面量里，
+// 是因为将来「按 kind 差异化清理/统计」要看的就是这几个常量。
+const (
+	// KindDelegateResult：internal/agents/result.go 的 FinalizeResult 落盘的委派结果全文。
+	KindDelegateResult = "delegate_result"
+	// KindToolOutput：internal/agents/toolresult 预算闸门落盘的工具输出全文。
+	KindToolOutput = "tool_output"
+	// KindTelemetry：internal/telemetry/genai 的 ref 模式落盘的 LLM 请求/响应正文。
+	KindTelemetry = "telemetry"
+)
 
 // Store artifact 存储：根目录下按项目分目录、按 ID 分文件。
 // 并发安全：所有方法无共享可变状态（ID 生成用 crypto/rand）。
@@ -91,7 +105,18 @@ func DefaultStore() *Store {
 // 路径：{root}/{projectID}/{id}.json（MkdirAll 0700）；
 // 原子写：先写 {id}.json.tmp（0600）再 os.Rename，崩溃不产生半写文件。
 // 落盘格式为 v2 两段式：front-matter（元数据）+ 原文正文。
+//
+// 等价于 SaveWithKind(..., kind="")：既有调用方与测试一字不改，kind 留空（omitempty 不落盘）。
 func (s *Store) Save(projectID, agent, task, summary, fullText string) (Ref, error) {
+	return s.SaveWithKind(projectID, agent, task, summary, fullText, "")
+}
+
+// SaveWithKind 与 Save 相同，但额外把写入来源写进 front-matter 的 kind 字段
+// （取值见 KindDelegateResult / KindToolOutput / KindTelemetry）。
+//
+// 为什么用"加变体"而不是给 Save 加参数：Save 有 3 处生产调用点 + 大量测试调用点，
+// 改签名是一次全仓改动，而 kind 目前只是留给将来差异化清理的标签，不该改变任何写入语义。
+func (s *Store) SaveWithKind(projectID, agent, task, summary, fullText, kind string) (Ref, error) {
 	id, err := newArtifactID()
 	if err != nil {
 		return Ref{}, err
@@ -111,6 +136,7 @@ func (s *Store) Save(projectID, agent, task, summary, fullText string) (Ref, err
 		CharCount:     utf8.RuneCountInString(fullText),
 		LineCount:     countLines(fullText),
 		CreatedAt:     time.Now().UTC().Format(time.RFC3339),
+		Kind:          kind,
 	}
 	if err := s.write(projectID, art); err != nil {
 		return Ref{}, err

@@ -155,7 +155,7 @@ func attachRef(span *telemetry.Span, cc ChatContent) {
 		if p.body == "" {
 			continue
 		}
-		ref, err := st.Save("", contentAgentName, p.kind, p.summary, p.body)
+		ref, err := st.SaveWithKind("", contentAgentName, p.kind, p.summary, p.body, artifact.KindTelemetry)
 		if err != nil || ref.ID == "" {
 			continue // 保存失败静默跳过（不得影响业务）
 		}
