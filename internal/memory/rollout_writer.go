@@ -62,8 +62,10 @@ type RolloutWriter struct {
 	// boardID 由 SetBoardID 注入（构造签名有 10 个测试调用点）；记进 session_meta 是因为 board 作用域是 session 级，一块板对应多个 task，只靠 task_id 找不回原来的板。
 	boardID string
 	// delegationID / parentSessionID 是父子 rollout 之间的两个坐标，由 createRolloutWriter 从 ctx 取到后注入（与 boardID 同一个理由），WriteSessionMeta 兜底填充。
-	delegationID       string
-	parentSessionID    string
+	delegationID    string
+	parentSessionID string
+	// traceID 是这次 task 的遥测 trace 坐标，同一个套路（createRolloutWriter 给、WriteSessionMeta 兜底填）：rollout 落盘时不必每个写入点都记得带。
+	traceID            string
 	projectID          string
 	turnID             string
 	turnCounter        int
@@ -289,6 +291,18 @@ func (w *RolloutWriter) SetDelegation(delegationID, parentSessionID string) {
 	w.parentSessionID = parentSessionID
 }
 
+// SetTraceID 记下这次 task 的遥测 trace 坐标（调用点同样是 createRolloutWriter，那里才有 ctx），
+// 供 WriteSessionMeta 兜底填充 —— 与 boardID / delegationID 同一套约定，两个 SessionMeta 写入点
+// 不必各自记得传。空值直接返回：遥测 off / ctx 上没有 span 时保持原样，不擦掉已绑的值。
+func (w *RolloutWriter) SetTraceID(traceID string) {
+	if traceID == "" {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.traceID = traceID
+}
+
 // WriteSessionMeta 对 task_id / board_id / 两个会话坐标做兜底填充（调用点不该各自记得传，漏传就让恢复侧无法把 rollout 回连到原任务；board 是 session 级的）；git 身份也在这里补齐，因为探测要在**取消路径**上也能跑，而两个写入点分属 agents 与 agents/director，谁都不该抄一份带 WithoutCancel 的 subprocess 代码。
 func (w *RolloutWriter) WriteSessionMeta(meta SessionMeta) error {
 	if !w.enabled {
@@ -313,6 +327,10 @@ func (w *RolloutWriter) WriteSessionMeta(meta SessionMeta) error {
 	}
 	if meta.ParentSessionID == "" {
 		meta.ParentSessionID = w.parentSessionID
+	}
+	// trace_id 与上面几个坐标同一条约定：写入点不必记得传，兜底填上（遥测 off 时两边都是空串，omitempty 让它不落进 JSON）。
+	if meta.TraceID == "" {
+		meta.TraceID = w.traceID
 	}
 	return w.writeEnvelope("session_meta", meta)
 }

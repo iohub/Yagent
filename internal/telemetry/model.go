@@ -2,7 +2,8 @@
 // internal/telemetry 层）。
 //
 // 硬约束（改任何代码前先看）：
-//   - 只 import 标准库：不引 go.opentelemetry.io 任何模块，go.mod 不许变。
+//   - 只 import 标准库与 internal/supervise（叶子域，用来起那条唯一的落盘 goroutine）：
+//     不引 go.opentelemetry.io 任何模块，go.mod 不许变；不 import logging/telemetry 之外的业务包。
 //   - 绝不写 stdout/stderr：遥测只能写文件（TUI 独占 stdout，ACP 的 stdout 是 JSON-RPC 通道）。
 //   - 全部 exported API panic-safe（defer recover 兜底）：观测出 bug 不得影响业务。
 //   - nil-safe：From(ctx) 无 span 返回 nil；*Span 的每个方法在 nil receiver 上安全 no-op。

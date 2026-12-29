@@ -13,12 +13,16 @@ type RolloutEnvelope struct {
 }
 
 type SessionMeta struct {
-	ID               string  `json:"id,omitempty"`
-	SessionID        string  `json:"session_id,omitempty"`
-	TaskID           string  `json:"task_id,omitempty"`
-	BoardID          string  `json:"board_id,omitempty"`
-	DelegationID     string  `json:"delegation_id,omitempty"`
-	ParentSessionID  string  `json:"parent_session_id,omitempty"`
+	ID              string `json:"id,omitempty"`
+	SessionID       string `json:"session_id,omitempty"`
+	TaskID          string `json:"task_id,omitempty"`
+	BoardID         string `json:"board_id,omitempty"`
+	DelegationID    string `json:"delegation_id,omitempty"`
+	ParentSessionID string `json:"parent_session_id,omitempty"`
+	// TraceID 是一次 task 的遥测 trace 坐标（设计文档 §7 #9）：把 rollout 这份"唯一带结构化
+	// 恢复语义的流"与 traces 的 jsonl 对上号。只加一个 omitempty 字段 —— 旧 rollout 文件里
+	// 没有它照样反序列化成空串，回放/恢复路径不受影响；遥测 off 时它也永远是空串，等价于不存在。
+	TraceID          string  `json:"trace_id,omitempty"`
 	Cwd              string  `json:"cwd,omitempty"`
 	CliVersion       string  `json:"cli_version,omitempty"`
 	Originator       string  `json:"originator,omitempty"`

@@ -64,7 +64,7 @@ func (p *Planner) callLLMWithRetry(step *plannerStep, i int) (resp *llm.Response
 			if wait > 30*time.Second {
 				wait = 30 * time.Second
 			}
-			slog.Warn("DirectorAgent retrying LLM call", "step", i, "attempt", attempt, "wait", wait)
+			slog.WarnContext(step.ctx, "DirectorAgent retrying LLM call", "step", i, "attempt", attempt, "wait", wait)
 			select {
 			case <-step.ctx.Done():
 				step.writeAborted(step.ctx.Err().Error(), StopKindOf(step.ctx.Err(), step.ctx))
@@ -81,7 +81,7 @@ func (p *Planner) callLLMWithRetry(step *plannerStep, i int) (resp *llm.Response
 		// 别再把它抄回循环里。计量口径要穿过去、也要传回来（重写列表后必须作废）。
 		*step.messages, step.measured = p.applyContextCompression(step.ctx, *step.messages, step.measured, step.mem, step.writeCompacted)
 
-		slog.Debug("DirectorAgent calling LLM", "step", i, "messages", *step.messages)
+		slog.DebugContext(step.ctx, "DirectorAgent calling LLM", "step", i, "messages", *step.messages)
 
 		// StreamHandler **无条件**赋值（不只是 Publisher 非 nil 时）：生成途中收到 steering
 		// 靠它返回 steering.ErrInterrupt 打断本次生成，与事件发布无关（planner_steer_interrupt.go）。
@@ -206,7 +206,7 @@ func (p *Planner) callLLMWithRetry(step *plannerStep, i int) (resp *llm.Response
 // token 有两个来源：provider 给了 usage 就用它，没给才按 EstimateTokensFn 估算 ——
 // 估算路径必须连 `estimated: true` 一起写进事件，否则 TUI 与 rollout 会把估算值读成实测值。
 func (p *Planner) accountAssistantResponse(step *plannerStep, i int, resp *llm.Response, choice llm.Choice, assistantMsg llm.Message) {
-	slog.Debug("DirectorAgent LLM response", "step", i, "content", choice.Content, "tool_calls", len(choice.ToolCalls))
+	slog.DebugContext(step.ctx, "DirectorAgent LLM response", "step", i, "content", choice.Content, "tool_calls", len(choice.ToolCalls))
 
 	var promptTokens, completionTokens, totalTokens, cacheCreationTokens, cacheReadTokens int64
 	if resp.Usage != nil {

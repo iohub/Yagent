@@ -71,6 +71,14 @@ func (p *Planner) Run(ctx context.Context, in PlanInput) (plan PlanResult, retEr
 		}
 	}()
 
+	// trace 坐标（设计文档 §7 #8）：与委派坐标同一个套路 —— Publisher 是整条主循环共用的一份，
+	// 在唯一入口绑一次、publish 时统一盖章，"忘了在某个 publish 点传 trace" 就不可能发生。
+	// Publisher 是 EventBus 窄接口（两个 Publish 方法），绑定走能力断言：遥测 off（TraceID 返回
+	// 空串）或测试 mock 没这个方法时静默跳过，事件行为与从前一致。
+	if ts, ok := p.cfg.Publisher.(interface{ SetTraceID(string) }); ok {
+		ts.SetTraceID(telemetry.TraceID(ctx))
+	}
+
 	p.state.HasDelegated = false
 	p.state.NonDelegationPrompts = 0
 
@@ -219,7 +227,7 @@ func (p *Planner) Run(ctx context.Context, in PlanInput) (plan PlanResult, retEr
 		p.injectSteering(step)
 
 		if p.cfg.Recovery != nil && p.cfg.Recovery.IsCircuitBreakerOpen() {
-			slog.Error("Circuit breaker open, too many consecutive LLM failures", "step", i)
+			slog.ErrorContext(ctx, "Circuit breaker open, too many consecutive LLM failures", "step", i)
 			writeAborted("circuit breaker open", memory.StopKindCircuitBreakerOpen)
 			return PlanResult{Steps: p.state.Step, StopReason: "circuit_breaker_open"},
 				fmt.Errorf("circuit breaker open: LLM calls blocked")
@@ -239,7 +247,7 @@ func (p *Planner) Run(ctx context.Context, in PlanInput) (plan PlanResult, retEr
 		}
 
 		if llmErr != nil {
-			slog.Error("DirectorAgent LLM error after all retries",
+			slog.ErrorContext(ctx, "DirectorAgent LLM error after all retries",
 				"error", llmErr, "step", i)
 			writeAborted(llmErr.Error(), StopKindOf(llmErr, ctx))
 			return PlanResult{Steps: p.state.Step, StopReason: "llm_error"}, llmErr

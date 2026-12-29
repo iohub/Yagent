@@ -22,6 +22,7 @@ import (
 	"yagent/internal/memory"
 	"yagent/internal/pause"
 	"yagent/internal/plasma"
+	"yagent/internal/telemetry"
 	"yagent/internal/telemetry/genai"
 	"yagent/internal/thinklink"
 	"yagent/internal/tokenutil"
@@ -544,6 +545,10 @@ func (a *DirectorAgent) createRolloutWriter(ctx context.Context, agentName, task
 
 	writer.SetBoardID(a.boardID)
 	writer.SetDelegation(memory.DelegationIDFrom(ctx), memory.RolloutSessionIDFrom(ctx))
+	// trace 坐标（设计文档 §7 #9）：只有这里手上有 ctx，所以和 board/delegation 同一条约定 ——
+	// 绑一次、WriteSessionMeta 兜底填。遥测 off / 没有 span 时 TraceID 返回空串，SetTraceID 忽略它，
+	// SessionMeta 里这个 omitempty 字段就不落盘（与从前逐字节一致）。
+	writer.SetTraceID(telemetry.TraceID(ctx))
 
 	slog.Debug("Rollout: writer created for delegate agent",
 		"agent", agentName,

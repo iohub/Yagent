@@ -521,7 +521,7 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 		// 调用之前（与 Director 的 step 边界注入同形，闸门仍只在这一处）。
 		steer.inject(stepNumber)
 		activity.Heartbeat(ctx, fmt.Sprintf("step:%d", stepNumber))
-		slog.Debug("AgentExecutor calling LLM", "agent", cfg.AgentName, "step", i)
+		slog.DebugContext(ctx, "AgentExecutor calling LLM", "agent", cfg.AgentName, "step", i)
 
 		maxRetries := cfg.StepRetries
 		var resp *llm.Response
@@ -536,7 +536,7 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 				if wait > 30*time.Second {
 					wait = 30 * time.Second
 				}
-				slog.Warn("AgentExecutor retrying LLM call", "agent", cfg.AgentName, "step", i, "attempt", attempt, "wait", wait)
+				slog.WarnContext(ctx, "AgentExecutor retrying LLM call", "agent", cfg.AgentName, "step", i, "attempt", attempt, "wait", wait)
 				select {
 				case <-ctx.Done():
 					stopKind.record("", ctx.Err())
@@ -816,7 +816,7 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 		}
 
 		if err != nil {
-			slog.Error("AgentExecutor LLM error after all retries", "agent", cfg.AgentName, "error", err, "step", i)
+			slog.ErrorContext(ctx, "AgentExecutor LLM error after all retries", "agent", cfg.AgentName, "error", err, "step", i)
 			llm.LogLLMError("AgentExecutor LLM error after all retries",
 				"agent", cfg.AgentName, "error", err, "step", i,
 			)

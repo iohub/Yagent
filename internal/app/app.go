@@ -27,6 +27,7 @@ import (
 	"yagent/internal/plasma"
 	"yagent/internal/skills"
 	"yagent/internal/supervise"
+	"yagent/internal/telemetry"
 	"yagent/internal/tools"
 	"yagent/internal/toolspec"
 )
@@ -818,6 +819,13 @@ func (ca *Yagent) Close() {
 			ca.mcpMgr.Close()
 		}
 	}
+
+	// 遥测的落盘 goroutine 是一条具名受管成员（telemetry/store.go 的 start 走 supervise.Root()，
+	// 全仓硬禁裸 goroutine），所以退出前必须先给它发停止信号：Shutdown 会排空队列、flush 缓冲、
+	// 关掉 jsonl 文件。少了这一步，下面的 Drain 会为它白等满 3s 再报一条"退出时仍有 goroutine
+	// 在跑"的假泄漏 —— 遥测是观测设施，不该让进程退出变慢或看起来有泄漏。
+	// 幂等且 panic-safe；遥测 off 或从未初始化时是 no-op。
+	_ = telemetry.Shutdown(context.Background())
 
 	if leaked := supervise.Root().Drain(3 * time.Second); len(leaked) > 0 {
 		slog.Warn("退出时仍有 goroutine 在跑", "count", len(leaked), "leases", supervise.LeaseNames(leaked))

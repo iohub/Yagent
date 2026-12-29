@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"yagent/internal/supervise"
 )
 
 const (
@@ -118,11 +120,17 @@ func newStore(dir string) *store {
 }
 
 // start 启动后台 writer goroutine（每个 store 只能 start 一次）。
+//
+// 起 goroutine 走 supervise 根域（全仓硬禁裸 `go`，守卫是 scripts/check_no_bare_go.sh）：
+// 这条 runner 是进程级后台工作，必须有名字、有 recover、退出时有人能等它。
+// **生命周期语义不变**：仍然是 stopCh/Shutdown 说话 —— 根域 ctx 是 Background 且永不取消
+// （本包不制造取消，见 internal/supervise 的约定），所以 fn 拿到 ctx 只是为了归属该域，
+// 不参与退出判决；done 仍由 run 的 defer 关闭，Shutdown 仍等它。
 func (s *store) start() {
 	if s == nil || s.started.Swap(true) {
 		return
 	}
-	go s.run()
+	supervise.Root().Go("telemetry/store-flush", func(context.Context) { s.run() })
 }
 
 // enqueue 非阻塞入队：队列满 → 丢弃 + 计数，绝不阻塞调用方。

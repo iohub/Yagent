@@ -1,6 +1,7 @@
 package logging
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -8,6 +9,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"yagent/internal/telemetry"
 )
 
 // Mode represents the application's runtime mode.
@@ -42,6 +45,40 @@ func (sw *syncedWriter) Write(p []byte) (n int, err error) {
 	return sw.w.Write(p)
 }
 
+// traceHandler 是 slog.Handler 的装饰器：每条**带 ctx** 的日志自动多两个字段
+// trace_id / span_id（设计文档 §7 #10）。它是"兜底"而不是唯一来源 —— 没改成
+// slog.*Context 的老日志照样能打，只是没有 trace 字段（record 与从前逐字节一致）。
+//
+// 为什么必须装饰 handler 而不是改调用点逐个加字段：一份 trace 要有用就得每条日志都带，
+// 靠自觉迟早漏。ctx 上没有 span（遥测 off / 未初始化 / 测试里的裸 context.Background()）
+// 时 TraceID 返回空串 → 一个字段都不加，行为与未套这一层完全相同。
+type traceHandler struct{ slog.Handler }
+
+func (h traceHandler) Handle(ctx context.Context, r slog.Record) error {
+	if tid := telemetry.TraceID(ctx); tid != "" {
+		r = r.Clone()
+		r.AddAttrs(slog.String("trace_id", tid))
+		if sid := telemetry.SpanID(ctx); sid != "" {
+			r.AddAttrs(slog.String("span_id", sid))
+		}
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func (h traceHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return traceHandler{h.Handler.WithAttrs(attrs)}
+}
+
+func (h traceHandler) WithGroup(name string) slog.Handler {
+	return traceHandler{h.Handler.WithGroup(name)}
+}
+
+// newTraceTextHandler 把 traceHandler 套在 text handler 外面 —— 装配点只有 Init 的三处，
+// 一律走它，避免"某个 mode 忘了套"（那会让该模式下所有日志静默丢 trace）。
+func newTraceTextHandler(w io.Writer, opts *slog.HandlerOptions) slog.Handler {
+	return traceHandler{slog.NewTextHandler(w, opts)}
+}
+
 // Init initializes the global logging system based on the application mode.
 // Must be called from main() after mode detection, before any meaningful work.
 func Init(mode Mode) error {
@@ -74,14 +111,14 @@ func Init(mode Mode) error {
 	switch mode {
 	case ModeTUI:
 		// TUI mode: ONLY file output — never stdout/stderr
-		slog.SetDefault(slog.New(slog.NewTextHandler(appLogWriter, opts)))
+		slog.SetDefault(slog.New(newTraceTextHandler(appLogWriter, opts)))
 	case ModeHTTP:
 		// HTTP mode: stderr + file (stderr for operational visibility, file for persistence)
 		multiWriter := &syncedWriter{w: io.MultiWriter(os.Stderr, appLogFile)}
-		slog.SetDefault(slog.New(slog.NewTextHandler(multiWriter, opts)))
+		slog.SetDefault(slog.New(newTraceTextHandler(multiWriter, opts)))
 	default:
 		// Unknown mode: safe default — file only
-		slog.SetDefault(slog.New(slog.NewTextHandler(appLogWriter, opts)))
+		slog.SetDefault(slog.New(newTraceTextHandler(appLogWriter, opts)))
 	}
 
 	initialized = true
