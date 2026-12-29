@@ -67,7 +67,9 @@ func NewFallbackEngine(primary Engine, primaryName string, fallbackCfgs []config
 	for _, fp := range sorted {
 		providerCfg := allProviders[fp.Provider]
 		engine := NewEngine(&providerCfg, fallbackCfg)
-		loggingEngine := &LoggingEngine{inner: engine}
+		// 与主引擎同一套装饰链（Logging 在外、Tracing 在内）：fallback 被真正调到时
+		// 同样要出 chat span / 指标，不能是观测盲区。
+		loggingEngine := wrapEngine(&providerCfg, engine)
 		fe.fallbacks = append(fe.fallbacks, fallbackEntry{
 			name:   fp.Provider,
 			engine: loggingEngine,

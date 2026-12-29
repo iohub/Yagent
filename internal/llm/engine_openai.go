@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"yagent/internal/config"
+	"yagent/internal/telemetry/genai"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -555,6 +556,12 @@ func (e *OpenAIEngine) retryChatCompletion(ctx context.Context, params openai.Ch
 			}
 		}
 
+		// 真正要发出去的这一次是重试（attempt > 0）就计一次 yagent.llm.retry.count；
+		// 触发它的是上一次失败的类型。放在退避之后：退避途中被 ctx 打断时不该算重试。
+		if attempt > 0 {
+			genai.IncLLMRetry("openai", providerErrorType(lastErr))
+		}
+
 		completion, err := e.chatOnce(ctx, params)
 		if err == nil {
 			return completion, nil
@@ -574,6 +581,8 @@ func (e *OpenAIEngine) retryChatCompletion(ctx context.Context, params openai.Ch
 		lastErr = err
 	}
 
+	// 重试预算用尽的出口也计一次（拿到的是最后一次失败的类型）。
+	genai.IncLLMRetry("openai", providerErrorType(lastErr))
 	return nil, fmt.Errorf("max retries (%d) exceeded: %w", maxRetries, lastErr)
 }
 

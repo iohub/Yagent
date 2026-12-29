@@ -303,6 +303,25 @@ func NewEngine(provider *config.ProviderConfig, llmCfg config.LLMConfig) Engine 
 	return NewOpenAIEngine(provider, llmCfg)
 }
 
+// providerFamilyName 返回写进供应商名属性（genai.AttrProviderName）的供应商名（低基数）。
+// config.ProviderConfig 没有独立的"名字"字段（名字只是 providers map 的键，不随结构体
+// 走），所以按协议族判定：ApiFormat=anthropic → "anthropic"，其余走 OpenAI 协议 → "openai"。
+func providerFamilyName(provider *config.ProviderConfig) string {
+	if provider != nil && provider.IsAnthropic() {
+		return "anthropic"
+	}
+	return "openai"
+}
+
+// wrapEngine 组装引擎装饰链：Logging 在外、Tracing 在内、provider 引擎在最里。
+// 全部装配点（NewClient / getOrCreateEngine / SwitchProvider / NewFallbackEngine）都走
+// 这里，装配层级只有一份定义：
+//   - Logging 在外，日志口径与错误提升行为（FirstChoice 错误）保持原样；
+//   - Tracing 贴着真实调用层，每次 GenerateContent 出一个 chat span + 指标，不碰返回值。
+func wrapEngine(provider *config.ProviderConfig, e Engine) Engine {
+	return &LoggingEngine{inner: NewTracingEngine(e, providerFamilyName(provider))}
+}
+
 func NewClient(cfg *config.Config) (*Client, error) {
 	ctx := context.Background()
 
@@ -341,7 +360,7 @@ func NewClient(cfg *config.Config) (*Client, error) {
 		"api_base_url", defaultProvider.APIBaseURL)
 
 	engine := NewEngine(defaultProvider, cfg.LLM)
-	loggingEngine := &LoggingEngine{inner: engine}
+	loggingEngine := wrapEngine(defaultProvider, engine)
 
 	client := &Client{
 		Engine:                 loggingEngine,
@@ -371,7 +390,7 @@ func (c *Client) getOrCreateEngine(provider *config.ProviderConfig, providerName
 
 	slog.Info("Creating engine for provider", "provider", providerName, "model", provider.Model)
 	engine := NewEngine(provider, c.Config.LLM)
-	loggingEngine := &LoggingEngine{inner: engine}
+	loggingEngine := wrapEngine(provider, engine)
 
 	var finalEngine Engine = loggingEngine
 	if c.Config.LLM.EnableFallback && len(provider.FallbackProviders) > 0 {
@@ -696,7 +715,7 @@ func (c *Client) SwitchProvider(providerName string) error {
 		"api_base_url", provider.APIBaseURL)
 
 	engine := NewEngine(provider, c.Config.LLM)
-	loggingEngine := &LoggingEngine{inner: engine}
+	loggingEngine := wrapEngine(provider, engine)
 
 	c.mu.Lock()
 	c.Engine = loggingEngine

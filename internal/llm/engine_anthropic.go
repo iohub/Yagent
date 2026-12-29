@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"yagent/internal/config"
+	"yagent/internal/telemetry/genai"
 )
 
 type anthropicRequest struct {
@@ -421,6 +422,12 @@ func (e *AnthropicEngine) retryRequest(ctx context.Context, req *anthropicReques
 			}
 		}
 
+		// 真正要发出去的这一次是重试（attempt > 0）就计一次 yagent.llm.retry.count；
+		// 触发它的是上一次失败的类型。放在退避之后：退避途中被 ctx 打断时不该算重试。
+		if attempt > 0 {
+			genai.IncLLMRetry("anthropic", providerErrorType(lastErr))
+		}
+
 		resp, retriable, err := e.attempt(ctx, req, isStream, handler, onToolArgsDelta)
 		if err == nil {
 			return resp, nil
@@ -431,6 +438,8 @@ func (e *AnthropicEngine) retryRequest(ctx context.Context, req *anthropicReques
 		lastErr = err
 	}
 
+	// 重试预算用尽的出口也计一次（拿到的是最后一次失败的类型）。
+	genai.IncLLMRetry("anthropic", providerErrorType(lastErr))
 	return nil, fmt.Errorf("anthropic max retries (%d) exceeded: %w", maxRetries, lastErr)
 }
 
