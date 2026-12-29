@@ -12,11 +12,11 @@ package llm_test
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"yagent/internal/artifact"
 	"yagent/internal/llm"
 	"yagent/internal/llm/scripted"
 	"yagent/internal/telemetry"
@@ -289,21 +289,15 @@ func TestTracingEngine_ContentRef(t *testing.T) {
 	}
 
 	// 按 URI 里的 ID 真能把正文读回来（证明落盘不是空壳）。
+	// 落盘是 v2 两段式（front-matter + 原文 body），读侧统一走 artifact.Store 的解析，
+	// 测试里不再自己拆文件格式。
 	id := strings.TrimPrefix(refURIs[genai.AttrInputMessagesRef], "artifact://")
-	data, err := os.ReadFile(filepath.Join(artDir, "default", id+".json"))
+	art, err := artifact.NewStore(artDir).Load("default", id)
 	if err != nil {
 		t.Fatalf("读 artifact %s 失败: %v", id, err)
 	}
-	var art struct {
-		Agent    string `json:"agent"`
-		Task     string `json:"task"`
-		FullText string `json:"full_text"`
-	}
-	if err := json.Unmarshal(data, &art); err != nil {
-		t.Fatalf("artifact JSON 不可解析: %v", err)
-	}
 	if !strings.Contains(art.FullText, contentUserPrompt) {
-		t.Errorf("artifact.full_text 不含请求正文: %q", art.FullText)
+		t.Errorf("artifact.FullText 不含请求正文: %q", art.FullText)
 	}
 	if art.Agent != "telemetry" {
 		t.Errorf("artifact.agent = %q, want telemetry", art.Agent)

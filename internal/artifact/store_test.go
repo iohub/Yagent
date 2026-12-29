@@ -1,7 +1,6 @@
 package artifact
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,8 +37,8 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	if art.ID != ref.ID {
 		t.Errorf("ID = %q, want %q", art.ID, ref.ID)
 	}
-	if art.SchemaVersion != 1 {
-		t.Errorf("SchemaVersion = %d, want 1", art.SchemaVersion)
+	if art.SchemaVersion != schemaVersion {
+		t.Errorf("SchemaVersion = %d, want %d", art.SchemaVersion, schemaVersion)
 	}
 	if art.Agent != "repo_agent" {
 		t.Errorf("Agent = %q, want %q", art.Agent, "repo_agent")
@@ -58,6 +57,9 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	}
 	if want := len([]rune(fullText)); art.CharCount != want {
 		t.Errorf("CharCount = %d, want %d", art.CharCount, want)
+	}
+	if want := strings.Count(fullText, "\n") + 1; art.LineCount != want {
+		t.Errorf("LineCount = %d, want %d", art.LineCount, want)
 	}
 	if art.CreatedAt == "" {
 		t.Error("CreatedAt is empty")
@@ -244,7 +246,8 @@ func TestLoadFullText(t *testing.T) {
 	}
 }
 
-// TestLoadSchemaVersionMismatch schema_version != 1 时 Load 报错。
+// TestLoadSchemaVersionMismatch 未知 schema_version（3）时 Load 报错，
+// 不硬吞（v2 两段式的版本号在 front-matter 里）。
 func TestLoadSchemaVersionMismatch(t *testing.T) {
 	s := mustDefaultStore(t)
 	ref, err := s.Save("p", "a", "t", "", "x")
@@ -252,27 +255,33 @@ func TestLoadSchemaVersionMismatch(t *testing.T) {
 		t.Fatalf("Save failed: %v", err)
 	}
 
-	// 手工改写落盘文件的 schema_version 为 2。
+	// 手工把落盘 front-matter 的 schema_version 改成 3（未来格式）。
 	path := filepath.Join(s.root, "p", ref.ID+".json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("ReadFile failed: %v", err)
 	}
-	var raw map[string]interface{}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		t.Fatalf("Unmarshal failed: %v", err)
+	updated := strings.Replace(string(data), `"schema_version": 2`, `"schema_version": 3`, 1)
+	if updated == string(data) {
+		t.Fatalf("front-matter 里没找到 schema_version: 2:\n%s", data)
 	}
-	raw["schema_version"] = 2
-	updated, err := json.Marshal(raw)
-	if err != nil {
-		t.Fatalf("Marshal failed: %v", err)
-	}
-	if err := os.WriteFile(path, updated, 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(updated), 0o600); err != nil {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
 
 	if _, err := s.Load("p", ref.ID); err == nil {
 		t.Error("Load should fail on unsupported schema version")
+	} else if !strings.Contains(err.Error(), "unsupported schema version 3") {
+		t.Errorf("Load error = %v, want 'unsupported schema version 3'", err)
+	}
+	if _, err := s.LoadMeta("p", ref.ID); err == nil {
+		t.Error("LoadMeta should fail on unsupported schema version")
+	}
+	if _, err := s.TotalLines("p", ref.ID); err == nil {
+		t.Error("TotalLines should fail on unsupported schema version")
+	}
+	if err := s.WalkBody("p", ref.ID, func(int, string) bool { return true }); err == nil {
+		t.Error("WalkBody should fail on unsupported schema version")
 	}
 }
 

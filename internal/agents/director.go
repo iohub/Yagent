@@ -783,7 +783,8 @@ func (a *DirectorAgent) packDelegateTask(task string, params map[string]interfac
 }
 
 func (a *DirectorAgent) artifactInfo(id string) (string, int, bool) {
-	art, err := artifact.DefaultStore().Load(a.computeProjectID(), id)
+	// LoadMeta：只要 Summary/CharCount 去渲染 context_refs，不必把整份正文解进内存。
+	art, err := artifact.DefaultStore().LoadMeta(a.computeProjectID(), id)
 	if err != nil {
 		return "", 0, false
 	}

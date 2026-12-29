@@ -25,7 +25,9 @@ const plannerBudgetTokens = 200
 
 // plannerBudgetTestProjectID 是落盘与回读共用的 projectID（生产由门面层注入
 // ComputeProjectID(项目路径)；这里固定一份，单测不依赖进程级 projectPathProvider）。
-const plannerBudgetTestProjectID = "planner-budget-test"
+// 只用下划线：artifact 包对 projectID 有字符白名单（与 projectid.Compute 的输出同域，
+// 见 internal/artifact/store.go 的 projectIDPattern），连字符会被拒。
+const plannerBudgetTestProjectID = "planner_budget_test"
 
 // plannerBudgetBigOutput 造一条明显超预算的工具输出：逐行带行号，尾行的 "line 199:"
 // 用来断言整段没进 messages / rollout。

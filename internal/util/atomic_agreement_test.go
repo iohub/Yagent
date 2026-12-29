@@ -11,7 +11,6 @@ package util_test
 // 它是包内私有函数，跨包只能测到导出面。
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,22 +101,16 @@ func TestAtomicWritesAgree(t *testing.T) {
 func TestAtomicWritesAreWholeDocuments(t *testing.T) {
 	dir := t.TempDir()
 
-	// artifact 的落盘是 JSON：半份会直接解不开。
+	// artifact 的落盘是 v2 两段式（front-matter + 原文 body）：半份会直接解不开，
+	// 读侧统一走 artifact.Store 的解析。
 	store := artifact.NewStore(filepath.Join(dir, "artifacts"))
 	ref, err := store.Save("proj_2", "repo", "task", "summary", "body body body")
 	if err != nil {
 		t.Fatalf("artifact.Save: %v", err)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "artifacts", "proj_2", ref.ID+".json"))
+	art, err := store.Load("proj_2", ref.ID)
 	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	var art struct {
-		ID       string `json:"id"`
-		FullText string `json:"full_text"`
-	}
-	if err := json.Unmarshal(raw, &art); err != nil {
-		t.Fatalf("artifact 落盘不是合法 JSON（半份？）: %v", err)
+		t.Fatalf("artifact.Load（半份？）: %v", err)
 	}
 	if art.ID != ref.ID || art.FullText != "body body body" {
 		t.Errorf("artifact 内容不符: id=%q full_text=%q", art.ID, art.FullText)
