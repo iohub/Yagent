@@ -304,7 +304,6 @@ Worth knowing before using it:
 | `[resume]` | Stop / resume checkpoint and replay budgets | No |
 | `[enhanced_commander]` | Context compression | No |
 | `[git_checkpoint]` | Git checkpoint / branch lifecycle | No |
-| `[keywords]` | Keyword completion (one key) | No |
 | `[tui]` | TUI keybindings | No |
 | `task_timeout` | Global task timeout (root field, http mode only) | No |
 
@@ -791,20 +790,7 @@ There is no automatic per-step checkpoint: `auto_checkpoint`, `checkpoint_interv
 `max_checkpoints` are deleted. The first one's only remaining effect was a deprecation warning printed
 every step, and nothing read the other two to trim tags or branches.
 
-### 5.11 `[keywords]` — completion dictionary
-
-Dictionary paths are **hardcoded**: `~/.yagent/keywords.txt` (user) plus
-`<project>/.yagent/keywords.txt` (project), loaded in `internal/tui/tui_model.go`.
-
-| Field | Type | Default | Notes |
-|-------|------|---------|-------|
-| `disable_completion` | bool | `false` | `true` turns off keyword completion while typing |
-
-`default_path`, `hot_reload` and `[[keywords.dict]]` are deleted: they were parsed, written back into
-defaults by `validate()`, and read by nothing outside that loop. The two paths above are the only
-dictionaries.
-
-### 5.12 `[tui]` — keybindings
+### 5.11 `[tui]` — keybindings
 
 Anything omitted keeps the Go default; the values below *are* the current defaults. Format is
 Bubble Tea **v2** key-event strings, lowercase: modifiers `"ctrl+e"` / `"alt+s"` / `"alt+enter"`,
@@ -854,13 +840,13 @@ the other stays on its own default, and everything dropped is collapsed into a s
 | `switch_model` | `"alt+m"` | Model panel |
 | `quit` | `"ctrl+c"` | Quit |
 
-### 5.13 `task_timeout` — root field
+### 5.12 `task_timeout` — root field
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
 | `task_timeout` | duration | `"0s"` | Global task timeout — **only for http mode** (`http.NewTaskContext`, `TaskManager`). `"0s"`/omitted = off; e.g. `"30m"`. TUI and `--prompt` are not governed by it |
 
-### 5.14 Environment variables
+### 5.13 Environment variables
 
 Out-of-band switches, useful for troubleshooting without editing the file:
 
@@ -999,6 +985,7 @@ the file cleanly; `config/config.toml` in a checkout is the current annotated ca
 | `keywords.default_path` | Nothing — dictionary paths are fixed to `~/.yagent/keywords.txt` and `<project>/.yagent/keywords.txt` |
 | `keywords.hot_reload` | Nothing — the hot-reload code is removed |
 | `keywords.dict` (`[[keywords.dict]]`) | Nothing — the dictionary list is those two paths; custom entries had no reader |
+| `keywords.disable_completion` | Nothing — keyword completion was removed outright; completion while typing is now slash / skill completion only |
 | `agent.meta_max_steps` | Nothing — Meta is one LLM call with no step loop; only `meta_retry_count` means anything |
 | `enhanced_commander.enable` | Nothing beyond `enable_context_compression` — compression used to require **both** booleans |
 | `enhanced_commander.max_delegation_depth` | Nothing — delegation depth is not config-driven |
@@ -1025,7 +1012,7 @@ the effect may differ from the last run: `[llm] step_retries` reaches every sub-
 switches tier 3 off (§5.9), `[agents.llm.browser]` is honoured (§4.3), and a written `[git_checkpoint]`
 section keeps its booleans as written instead of an empty prefix replacing the whole block — which used
 to flip `enabled = false` back to `true` (§5.10). Remapped TUI keys are bound *only* to the new key
-(§5.12).
+(§5.11).
 
 ---
 

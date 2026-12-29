@@ -96,9 +96,6 @@ func (m *model) askBodyFloor() int { return m.askSpaceRows().bodyFloor }
 // tokenDashboardBlock 自带前导空行（tui_render.go:76-88），按它的高度照实扣。
 func (m *model) optionalFooterRows() int {
 	n := 0
-	if m.keywordAutoComplete && len(m.keywordSuggestions) > 0 {
-		n++
-	}
 	if m.errMsg != "" {
 		n++
 	}

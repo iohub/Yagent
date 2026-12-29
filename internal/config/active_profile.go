@@ -13,7 +13,7 @@ package config
 //   - 不写 settings.json：~/.yagent/settings.json 的唯一读写方是
 //     internal/tools/workspace_guard.go 的 saveProjectAuth，它把内容反序列化进只含
 //     AuthorizedProjects 的匿名 struct 再整份覆盖 —— 新增的键会被无声抹掉。
-//   - ~/.yagent/ 顶层已经是 settings.json / index.json / keywords.txt 的归宿。
+//   - ~/.yagent/ 顶层已经是 settings.json / index.json 的归宿。
 //
 // 语义：**文件不存在 == 没有偏好 == default**。这是向前兼容的关键 —— 老用户升级后
 // 一个文件都没有，解析链必须照旧走 default，而不是报错。"选中 default"因此不是写一行
@@ -51,8 +51,8 @@ func userHome() (string, bool) {
 	return home, true
 }
 
-// HomeDir 返回 yagent 的用户级根目录（~/.yagent）：settings.json、index.json、
-// keywords.txt 与 active_profile 都住在这里（*不是* config/ 子目录）。
+// HomeDir 返回 yagent 的用户级根目录（~/.yagent）：settings.json、index.json 与
+// active_profile 都住在这里（*不是* config/ 子目录）。
 //
 // 这是全仓唯一的实现：根包 main.go 的 configHomeDir 与 profile_resolve.go 的
 // profileConfigDir 都转调本包（config.HomeDir / config.ConfigDir），TUI 也直接用

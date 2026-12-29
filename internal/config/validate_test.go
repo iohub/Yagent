@@ -271,12 +271,6 @@ func TestLoadFromFile_AppliesDefaultsForAbsentSections(t *testing.T) {
 			off.GitCheckpoint.AgentBranchPrefix)
 	}
 
-	// 词典：只剩 disable_completion 一个键，默认开补全。
-	// （default_path / hot_reload / [[keywords.dict]] 没有读者，词典路径是硬编码的）
-	if cfg.Keywords.DisableCompletion {
-		t.Error("Keywords.DisableCompletion 缺省 = true, want false（补全默认开着）")
-	}
-
 	// TUI 键位 1..9 的 tab 快捷键按 alt+N 补齐。
 	for i, key := range []string{cfg.TUI.Keybindings.Edit.Tab1, cfg.TUI.Keybindings.Edit.Tab9} {
 		want := []string{"alt+1", "alt+9"}[i]

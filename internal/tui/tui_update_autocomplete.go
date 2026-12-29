@@ -33,9 +33,6 @@ func (m *model) clearAutocomplete() {
 	m.skillAutoComplete = false
 	m.skillSuggestions = nil
 	m.skillSuggestionIdx = 0
-	m.keywordAutoComplete = false
-	m.keywordSuggestions = nil
-	m.keywordSuggestionIdx = 0
 }
 
 // scheduleAutocomplete 启动或重置补全防抖：细粒度缓存键（单词+是否有/）提高命中率，Value()/Line()/Column() 只各调一次。
@@ -59,8 +56,6 @@ func (m *model) scheduleAutocomplete() tea.Cmd {
 		result := *cached
 		m.skillSuggestions = result.skillSuggestions
 		m.skillSuggestionIdx = result.skillSuggestionIdx
-		m.keywordSuggestions = result.keywordSuggestions
-		m.keywordSuggestionIdx = result.keywordSuggestionIdx
 		return nil
 	}
 
@@ -89,8 +84,6 @@ func (m *model) doAutocomplete(text string, cursor int) {
 	contentRunes := []rune(text)
 
 	m.doSkillAutocomplete(text, contentRunes, cursor)
-
-	m.doKeywordAutocomplete(text, contentRunes, cursor)
 }
 
 func (m *model) doSkillAutocomplete(text string, contentRunes []rune, cursor int) {
@@ -131,57 +124,6 @@ func (m *model) doSkillAutocomplete(text string, contentRunes []rune, cursor int
 	}
 }
 
-func (m *model) doKeywordAutocomplete(text string, contentRunes []rune, cursor int) {
-	if !m.keywordCompletionCfg.enabled {
-		m.keywordAutoComplete = false
-		m.keywordSuggestions = nil
-		m.keywordSuggestionIdx = 0
-		return
-	}
-
-	if m.commandMode || m.taskRunning {
-		m.keywordAutoComplete = false
-		m.keywordSuggestions = nil
-		m.keywordSuggestionIdx = 0
-		return
-	}
-
-	// 解码 scheduleAutocomplete 里编码成 line*10000 + column 的光标位置
-	line := cursor / 10000
-	column := cursor % 10000
-
-	byteOffset := 0
-	if line > 0 {
-		lines := splitLogicalLines(contentRunes, line)
-		for _, l := range lines {
-			byteOffset += len(l) + 1 // +1 for newline
-		}
-	}
-	byteOffset += column
-
-	word := extractWordAtCursorRunes(contentRunes, byteOffset)
-
-	// 带 "/" 前缀的词归技能补全管，这里跳过
-	if word == "" || strings.HasPrefix(word, "/") {
-		m.keywordAutoComplete = false
-		m.keywordSuggestions = nil
-		m.keywordSuggestionIdx = 0
-		return
-	}
-
-	suggestions := GetKeywordCompletions(m, word, 20)
-
-	if len(suggestions) > 0 {
-		m.keywordAutoComplete = true
-		m.keywordSuggestions = suggestions
-		m.keywordSuggestionIdx = 0
-	} else {
-		m.keywordAutoComplete = false
-		m.keywordSuggestions = nil
-		m.keywordSuggestionIdx = 0
-	}
-}
-
 // cleanupDebounceTimer 清理防抖定时器（在退出时调用）
 func (m *model) cleanupDebounceTimer() {
 	if m.debounceTimer != nil {
@@ -215,10 +157,8 @@ func (m *model) handleAutocompleteMsg(msg autocompleteMsg) (tea.Model, tea.Cmd) 
 	hasSlash := hasSlashAtWordBoundary(m.snapshotText)
 	cacheKey := autocompleteCacheKey{word: word, hasSlash: hasSlash}
 	m.autocompleteCache[cacheKey] = &AutocompleteResult{
-		skillSuggestions:     m.skillSuggestions,
-		skillSuggestionIdx:   m.skillSuggestionIdx,
-		keywordSuggestions:   m.keywordSuggestions,
-		keywordSuggestionIdx: m.keywordSuggestionIdx,
+		skillSuggestions:   m.skillSuggestions,
+		skillSuggestionIdx: m.skillSuggestionIdx,
 	}
 
 	if len(m.autocompleteCache) > 64 {

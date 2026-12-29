@@ -849,12 +849,6 @@ func (m *model) handleEditModeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "esc":
-		if m.keywordAutoComplete {
-			m.keywordAutoComplete = false
-			m.keywordSuggestions = nil
-			m.keywordSuggestionIdx = 0
-			return m, nil
-		}
 		if m.skillAutoComplete {
 			m.skillAutoComplete = false
 			m.skillSuggestions = nil
@@ -914,10 +908,6 @@ func (m *model) handleEditModeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "tab":
-		if m.keywordAutoComplete && len(m.keywordSuggestions) > 0 {
-			m.keywordSuggestionIdx = (m.keywordSuggestionIdx + 1) % len(m.keywordSuggestions)
-			return m, nil
-		}
 		if m.skillAutoComplete && len(m.skillSuggestions) > 0 {
 			m.skillSuggestionIdx = (m.skillSuggestionIdx + 1) % len(m.skillSuggestions)
 			return m, nil
@@ -927,50 +917,6 @@ func (m *model) handleEditModeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, inputCmd
 
 	case "enter":
-		if m.keywordAutoComplete && len(m.keywordSuggestions) > 0 && m.keywordSuggestionIdx >= 0 && m.keywordSuggestionIdx < len(m.keywordSuggestions) {
-			keyword := m.keywordSuggestions[m.keywordSuggestionIdx]
-			content := m.input.Value()
-
-			cursorLine := m.input.Line()
-			cursorCol := m.input.Column()
-
-			contentRunes := []rune(content)
-			byteOffset := 0
-			if cursorLine > 0 {
-				lines := splitLogicalLines(contentRunes, cursorLine-1)
-				for _, line := range lines {
-					byteOffset += len(line) + 1
-				}
-			}
-			if cursorCol <= len(contentRunes)-byteOffset {
-				byteOffset += cursorCol
-			}
-
-			wordStart := byteOffset
-			for wordStart > 0 {
-				prevRune := contentRunes[wordStart-1]
-				if (prevRune >= 'a' && prevRune <= 'z') || (prevRune >= 'A' && prevRune <= 'Z') ||
-					(prevRune >= '0' && prevRune <= '9') || prevRune == '_' ||
-					(prevRune >= 0x4e00 && prevRune <= 0x9fff) {
-					wordStart--
-				} else {
-					break
-				}
-			}
-
-			var newContent []rune
-			newContent = append(newContent, contentRunes[:wordStart]...)
-			newContent = append(newContent, []rune(keyword)...)
-			newContent = append(newContent, contentRunes[byteOffset:]...)
-
-			m.input.SetValue(string(newContent))
-			m.invalidateFooterCache()
-
-			m.keywordAutoComplete = false
-			m.keywordSuggestions = nil
-			m.keywordSuggestionIdx = 0
-			return m, nil
-		}
 		if item, ok := m.selectedCompletionItem(); ok {
 			// 收尾一律先清补全状态：下面每条分支都会离开补全界面。
 			m.skillAutoComplete = false

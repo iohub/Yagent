@@ -126,7 +126,6 @@ yagent/
 │   ├── mcp/               # MCP client (MCPClient, stdio JSON-RPC)
 │   ├── recovery/          # Circuit breaker (CircuitBreaker, closed/open/half-open)
 │   ├── skills/            # Skill system (SkillRegistry, loads .md skill files)
-│   ├── dict/              # Dictionary/autocomplete engine (DictEngine)
 │   ├── diff/              # Diff comparison utilities
 │   ├── embedbin/          # Embedded binaries (codeseek engine)
 │   ├── globalctx/         # Global context singleton (GlobalCtx, EnvView, RepoContextStore)
@@ -1440,7 +1439,7 @@ internal/tui/
 ├── tui_model.go              # Bubble Tea Model state machine
 ├── tui_view.go / render.go   # Rendering
 ├── tui_tasks.go              # Task management
-├── tui_completion.go         # Auto-completion (dict-backed)
+├── tui_completion.go         # Slash / skill completion (built-in commands + skills)
 ├── tui_dashboard.go          # Dashboard view
 ├── tui_dialogs.go            # Confirmation/help dialogs
 ├── tui_thinklink_fullscreen.go  # NEW: thinklink journal fullscreen view
@@ -1536,7 +1535,6 @@ The configuration system is located at `internal/config/` (`config.go`, `default
 | `[agent]` | Agent behavior (yolo mode, per-agent max steps, `delegate_idle_timeout`) |
 | `[llm]` | Inference fallback: timeout, retries, step retries, circuit breaker |
 | `[browser]` | Browser config (headless, viewport, timeouts) |
-| `[keywords]` | Keyword dictionary config |
 | `[git_checkpoint]` | Git checkpoint mechanism |
 | `[codeseek]` / `[codeseek.knowledge]` | MCP engine config + knowledge retrieval (injection_max_tokens / max_entries / min_score) |
 | `[enhanced_commander]` | Compression + parallel scheduling (see 8.5) |

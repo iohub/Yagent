@@ -31,9 +31,6 @@ func (m *model) computeFooterHeight() int {
 	height += m.askPanelHeight()
 	height += m.editorBlockHeight()
 
-	if m.keywordAutoComplete && len(m.keywordSuggestions) > 0 {
-		height++
-	}
 	if m.errMsg != "" {
 		height++
 	}

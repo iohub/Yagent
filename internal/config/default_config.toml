@@ -361,11 +361,6 @@ generate_commit_message = true       # an LLM writes the checkpoint commit messa
 # WARNING: once you write this section, every boolean below is yours to set.
 # Leaving one out means false — only the two prefixes get filled in.
 
-# ── Keyword completion ──
-# Dictionary paths are hardcoded: ~/.yagent/keywords.txt + <project>/.yagent/keywords.txt
-[keywords]
-disable_completion = false
-
 # ── Task timeout ──
 # HTTP mode only (TaskManager); TUI and --prompt are not governed by it.
 # task_timeout = "30m"

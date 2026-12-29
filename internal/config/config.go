@@ -240,7 +240,6 @@ type Config struct {
 	Agent       AgentConfig    `toml:"agent"`
 	LLM         LLMConfig      `toml:"llm" json:"llm" yaml:"llm"`
 	Routing     RoutingConfig  `toml:"routing"`
-	Keywords    KeywordsConfig `toml:"keywords"`
 	TaskTimeout time.Duration  `toml:"task_timeout" json:"task_timeout" yaml:"task_timeout"`
 
 	GitCheckpoint GitCheckpointConfig `toml:"git_checkpoint"`
@@ -294,6 +293,7 @@ var removedKeyHints = map[string]string{
 	"keywords.default_path":                      "词典路径固定为 ~/.yagent/keywords.txt 与 <project>/.yagent/keywords.txt",
 	"keywords.hot_reload":                        "热加载代码已移除",
 	"keywords.dict":                              "词典名单一路径硬编码，自定义条目没有读者",
+	"keywords.disable_completion":                "关键词补全功能已整体删除，补全只剩斜杠 / 技能补全；写了 true 也不会再关掉什么",
 	"agent.meta_max_steps":                       "Meta 是一次 LLM 调用，没有 step 循环；只有 meta_retry_count 有意义",
 	"enhanced_commander.enable":                  "压缩只需 enable_context_compression 一个键（以前要两个布尔同时为真）",
 	"enhanced_commander.max_delegation_depth":    "委派深度不由配置决定",
@@ -1116,11 +1116,6 @@ func DefaultBrowserConfig() BrowserConfig {
 			"192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "169.254.0.0/16",
 		},
 	}
-}
-
-// 只剩一个活键：词典路径是硬编码的（~/.yagent/keywords.txt + <project>/.yagent/keywords.txt，见 internal/tui/tui_model.go），曾经的 default_path / hot_reload / [[keywords.dict]] 全都没有读者。
-type KeywordsConfig struct {
-	DisableCompletion bool `toml:"disable_completion"`
 }
 
 type TUIConfig struct {

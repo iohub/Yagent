@@ -296,7 +296,7 @@ func buildHelpData(lang Language) helpData {
 					Items: []keyItem{
 						{[]string{"Alt+S", "Ctrl+S"}, "提交任务"},
 						{[]string{"Tab"}, "切换补全候选"},
-						{[]string{"/"}, "关键词 / 技能补全"},
+						{[]string{"/"}, "技能补全"},
 						{[]string{"@"}, "FZF 文件选择"},
 						{[]string{"Enter"}, "确认补全 / 换行"},
 					},
@@ -404,7 +404,7 @@ func buildHelpData(lang Language) helpData {
 				Items: []keyItem{
 					{[]string{"Alt+S", "Ctrl+S"}, "submit task"},
 					{[]string{"Tab"}, "cycle completions"},
-					{[]string{"/"}, "keyword / skill completion"},
+					{[]string{"/"}, "skill completion"},
 					{[]string{"@"}, "FZF file picker"},
 					{[]string{"Enter"}, "accept completion / newline"},
 				},

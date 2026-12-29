@@ -42,7 +42,7 @@ Go **1.25.8**，模块名 `yagent`，导入路径 `yagent/internal/...`（已无
 `charm.land/bubbletea/v2`（**v2**）、`bubbles`、`lipgloss`、`glamour` · `pkoukk/tiktoken-go`
 （cl100k_base，`internal/tokenutil`）· `BurntSushi/toml` · `aymanbagabas/go-udiff` ·
 `google/uuid`、`go-colorful`、`uniseg`。**`go-rod` 与 `fsnotify` 只在 `go.mod` 里活着，Go 代码零引用**
-（前者是 Browser-Agent 重构的候选依赖，后者意味着词典与配置都没有热加载）。
+（前者是 Browser-Agent 重构的候选依赖，后者意味着配置没有热加载）。
 
 ### 2.2 外部依赖
 
@@ -383,7 +383,7 @@ checkpoint_workspace = true      # 超大仓库可关
 # 整体退出是 YAGENT_RESUME=0；关掉是"连写都不写"，留半套开关会制造新的无人能答的问题
 
 [blueprint]   enable / inject_into / index_max_tokens / prose_budget_tokens / export_path
-[browser] [git_checkpoint] [mcp] [[mcp.servers]] [skills] [keywords] [tui.keybindings]
+[browser] [git_checkpoint] [mcp] [[mcp.servers]] [skills] [tui.keybindings]
             # 完整键表与默认值在 docs/config-guide.md
 ```
 

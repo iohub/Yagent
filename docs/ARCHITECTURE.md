@@ -125,7 +125,6 @@ yagent/
 │   ├── mcp/               # MCP 客户端（MCPClient、stdio JSON-RPC）
 │   ├── recovery/          # 熔断器（CircuitBreaker、closed/open/half-open）
 │   ├── skills/            # 技能系统（SkillRegistry，加载 .md 技能文件）
-│   ├── dict/              # 词典/自动补全引擎（DictEngine）
 │   ├── diff/              # Diff 对比工具
 │   ├── embedbin/          # 内嵌二进制（codeseek 引擎）
 │   ├── globalctx/         # 全局上下文单例（GlobalCtx、EnvView、RepoContextStore）
@@ -1517,7 +1516,7 @@ internal/tui/
 ├── tui_model.go              # Bubble Tea Model 状态机
 ├── tui_view.go / render.go   # 渲染
 ├── tui_tasks.go              # 任务管理
-├── tui_completion.go         # 自动补全（dict 支撑）
+├── tui_completion.go         # 斜杠 / 技能补全（内置命令 + 技能候选）
 ├── tui_dashboard.go          # 仪表盘视图
 ├── tui_dialogs.go            # 确认/帮助对话框
 ├── tui_thinklink_fullscreen.go  # 新增：thinklink 日志全屏视图
@@ -1613,7 +1612,6 @@ VS Code 扩展经 WebSocket 与 Yagent 通信：
 | `[agent]` | Agent 行为（YOLO 模式、按 Agent 最大步数、`delegate_idle_timeout`） |
 | `[llm]` | 推理回退：超时、重试、步骤重试、熔断器 |
 | `[browser]` | 浏览器配置（无头、视口、超时） |
-| `[keywords]` | 关键词词典配置 |
 | `[git_checkpoint]` | Git checkpoint 机制 |
 | `[codeseek]` / `[codeseek.knowledge]` | MCP 引擎配置 + 知识检索（injection_max_tokens / max_entries / min_score） |
 | `[enhanced_commander]` | 压缩 + 并行调度（见 8.5） |

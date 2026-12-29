@@ -21,6 +21,7 @@ func TestRemovedKeysAreNamed(t *testing.T) {
 		"keywords.default_path":                      "[keywords]\ndefault_path = \"x\"\n",
 		"keywords.hot_reload":                        "[keywords]\nhot_reload = true\n",
 		"keywords.dict":                              "[[keywords.dict]]\nname = \"custom\"\n",
+		"keywords.disable_completion":                "[keywords]\ndisable_completion = true\n",
 		"agent.meta_max_steps":                       "[agent]\nmeta_max_steps = 5\n",
 		"enhanced_commander.enable":                  "[enhanced_commander]\nenable = true\n",
 		"enhanced_commander.max_delegation_depth":    "[enhanced_commander]\nmax_delegation_depth = 3\n",

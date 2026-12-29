@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -15,7 +14,6 @@ import (
 	"yagent/internal/app"
 	"yagent/internal/config"
 	"yagent/internal/datamanager"
-	"yagent/internal/dict"
 	"yagent/internal/http"
 	"yagent/internal/messaging"
 	"yagent/internal/models"
@@ -72,10 +70,6 @@ func (m *model) putGlamourCached(content, rendered string) {
 		m.glamourLRU = m.glamourLRU[1:]
 		delete(m.glamourCache, oldest)
 	}
-}
-
-type keywordCompletionConfig struct {
-	enabled bool
 }
 
 var (
@@ -322,12 +316,6 @@ type model struct {
 	// skillCollisionWarned 让"技能与内置命令撞名"只 warn 一次（补全每敲一个字都重建）。
 	skillCollisionWarned map[string]bool
 
-	keywordAutoComplete  bool
-	keywordSuggestions   []string
-	keywordSuggestionIdx int
-	keywordDict          *dict.CompletionDict
-	keywordCompletionCfg keywordCompletionConfig
-
 	toolCallEntries map[string]*ToolEntry
 
 	llmCallActiveEntries map[string]int
@@ -402,12 +390,6 @@ type model struct {
 	dialogStack  *components.DialogStack
 	layoutEngine *layout.LayoutEngine
 	mouseHandler *components.ClickDetector
-
-	// 关键词补全的配色。斜杠补全面板不在这里：它的样式是包级常量（tui_completion.go），
-	// 因为测试夹具造的 model 不走 NewModel，样式挂在字段上就等于"生产有缩进、测试没有"，
-	// 而面板的行数契约必须由渲染它的那段代码独自提供几何（AGENTS.md §11 坑 33 同族）。
-	keywordSuggestionStyle lipgloss.Style
-	keywordHighlightStyle  lipgloss.Style
 
 	pendingAutocomplete bool
 	debounceTimer       *time.Timer
@@ -537,10 +519,8 @@ type autocompleteCacheKey struct {
 }
 
 type AutocompleteResult struct {
-	skillSuggestions     []completionItem
-	skillSuggestionIdx   int
-	keywordSuggestions   []string
-	keywordSuggestionIdx int
+	skillSuggestions   []completionItem
+	skillSuggestionIdx int
 }
 
 func (m *model) markEntryDirty(idx int) {
@@ -677,22 +657,6 @@ func initialModel(preloadedTaskContent string, ca *app.Yagent, tm *http.TaskMana
 	le := layout.NewLayoutEngine()
 	md := components.NewClickDetector()
 
-	var keywordDict *dict.CompletionDict
-	var completionEnabled bool
-
-	if cfg != nil && cfg.Keywords.DisableCompletion {
-		completionEnabled = false
-	} else {
-		completionEnabled = true
-		homeDir, _ := os.UserHomeDir()
-		userDictPath := filepath.Join(homeDir, ".yagent", "keywords.txt")
-		projectDictPath := filepath.Join(projectDir, ".yagent", "keywords.txt")
-
-		keywordDict = dict.NewCompletionDict("autocomplete", []string{userDictPath, projectDictPath})
-
-		keywordDict.AddWords(dict.DefaultKeywords())
-	}
-
 	initProvider := ""
 	initModel := ""
 	initAutoRouting := false
@@ -733,24 +697,14 @@ func initialModel(preloadedTaskContent string, ca *app.Yagent, tm *http.TaskMana
 		tokenUsagePerAgent:       make(map[string]*AgentTokenUsage),
 		runTokensPerAgent:        make(map[string]*AgentRunTokens),
 
-		dialogStack:          ds,
-		layoutEngine:         le,
-		mouseHandler:         md,
-		keywordDict:          keywordDict,
-		keywordCompletionCfg: keywordCompletionConfig{enabled: completionEnabled},
+		dialogStack:  ds,
+		layoutEngine: le,
+		mouseHandler: md,
 
 		currentProvider: initProvider,
 		currentModel:    initModel,
 		contextWindow:   contextWindowFromCfg(cfg, initProvider),
 		autoRouting:     initAutoRouting,
-
-		keywordSuggestionStyle: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("243")).
-			PaddingLeft(1),
-		keywordHighlightStyle: lipgloss.NewStyle().
-			Background(lipgloss.Color("57")).
-			Foreground(lipgloss.Color("15")).
-			PaddingLeft(1),
 
 		autocompleteCache: make(map[autocompleteCacheKey]*AutocompleteResult),
 

@@ -472,13 +472,6 @@ cleanup_agent_branch = true          # delete the agent branch at exit (only if 
 cleanup_checkpoint_tags = true       # delete checkpoint tags at exit
 generate_commit_message = true       # use an LLM to write checkpoint commit messages
 
-# ── Keyword completion ──
-# Dictionary paths are hardcoded: ~/.yagent/keywords.txt (user) + <project>/.yagent/keywords.txt
-# (project). default_path / hot_reload / [[keywords.dict]] were parsed but read by nobody, so
-# disable_completion is now the only key here.
-[keywords]
-disable_completion = false           # true = turn off keyword completion while typing
-
 # ═══════════════════════════════════════════════════════════════
 # TUI keybindings
 # Anything you omit uses the Go default — the values below ARE the defaults.

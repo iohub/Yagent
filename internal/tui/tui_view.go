@@ -196,9 +196,6 @@ func (m *model) View() tea.View {
 			blocks = append(blocks, s)
 		}
 	}
-	if s := m.renderKeywordSuggestions(); s != "" {
-		blocks = append(blocks, s)
-	}
 	if m.errMsg != "" {
 		blocks = append(blocks,
 			lipgloss.NewStyle().MarginLeft(2).Render(errorStyle.Render("✖ "+m.errMsg)))
@@ -276,22 +273,6 @@ func (m *model) renderSkillSuggestions() string {
 	lines = append(lines, completionHintBar(band))
 
 	return strings.Join(lines, "\n")
-}
-
-// renderKeywordSuggestions 渲染关键词补全行（单行，横向排布）。
-func (m *model) renderKeywordSuggestions() string {
-	if !m.keywordAutoComplete || len(m.keywordSuggestions) == 0 {
-		return ""
-	}
-	parts := make([]string, 0, len(m.keywordSuggestions))
-	for i, suggestion := range m.keywordSuggestions {
-		if i == m.keywordSuggestionIdx {
-			parts = append(parts, m.keywordHighlightStyle.Render(suggestion))
-		} else {
-			parts = append(parts, m.keywordSuggestionStyle.Render(suggestion))
-		}
-	}
-	return strings.Join(parts, "  ")
 }
 
 func (m *model) renderTimelinePanel(width int) string {
