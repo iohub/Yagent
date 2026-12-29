@@ -140,17 +140,25 @@ func TestQueueFullDropsWithoutBlocking(t *testing.T) {
 
 func TestRetentionCleanup(t *testing.T) {
 	dir := t.TempDir()
-	today := time.Now().Format("2006-01-02")
-	oldTrace := filepath.Join(dir, "2001-01-01.jsonl")
+	oldTime := time.Now().AddDate(0, 0, -30)
+
+	// trace 文件现在按 session_id 命名（名字里没有日期），保留期清扫只能看 mtime：
+	// 两个旧的（span 信封 + 指标 NDJSON）必须一起清；今天的（含 session 命名的）必须留；
+	// 非遥测文件（后缀不是 .jsonl）不能误删。
+	oldTrace := filepath.Join(dir, "old-session-id.jsonl")
 	oldMetrics := filepath.Join(dir, "2001-01-01.metrics.jsonl")
-	todayTrace := filepath.Join(dir, today+".jsonl")
-	for _, f := range []string{oldTrace, oldMetrics} {
+	freshSessionTrace := filepath.Join(dir, "fresh-session-id.jsonl")
+	freshDateTrace := filepath.Join(dir, time.Now().Format("2006-01-02")+".jsonl")
+	unrelated := filepath.Join(dir, "notes.txt")
+	for _, f := range []string{oldTrace, oldMetrics, freshSessionTrace, freshDateTrace, unrelated} {
 		if err := os.WriteFile(f, []byte("{}\n"), 0o644); err != nil {
-			t.Fatalf("prepare old file %s: %v", f, err)
+			t.Fatalf("prepare %s: %v", f, err)
 		}
 	}
-	if err := os.WriteFile(todayTrace, []byte(""), 0o644); err != nil {
-		t.Fatalf("prepare today file: %v", err)
+	for _, f := range []string{oldTrace, oldMetrics, unrelated} {
+		if err := os.Chtimes(f, oldTime, oldTime); err != nil {
+			t.Fatalf("chtimes %s: %v", f, err)
+		}
 	}
 
 	t.Setenv("YAGENT_TELEMETRY", "local")
@@ -165,8 +173,10 @@ func TestRetentionCleanup(t *testing.T) {
 			t.Fatalf("超出保留期的旧文件 %s 未被清扫：%v", filepath.Base(f), err)
 		}
 	}
-	if _, err := os.Stat(todayTrace); err != nil {
-		t.Fatalf("当天的 jsonl 不应被删：%v", err)
+	for _, f := range []string{freshSessionTrace, freshDateTrace, unrelated} {
+		if _, err := os.Stat(f); err != nil {
+			t.Fatalf("%s 不该被清扫：%v", filepath.Base(f), err)
+		}
 	}
 }
 

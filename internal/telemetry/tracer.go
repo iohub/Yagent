@@ -141,6 +141,10 @@ func Start(ctx context.Context, name string, kind SpanKind, opts ...SpanOption) 
 		StartTime: time.Now(),
 		Attrs:     make(map[string]any, len(o.attrs)),
 		store:     st,
+		// session_id 在 Start 时从 ctx 抓一次（Span 不持 ctx）：之后 End 入队时
+		// 靠它把这条 span 分派到 <session_id>.jsonl。没注入 session 的 ctx 得到 ""，
+		// 落盘侧回退为按日期命名（旧行为）。
+		sessionID: SessionIDFrom(out),
 	}
 	for k, v := range o.attrs {
 		if k == "" || v == nil {
@@ -205,9 +209,10 @@ func (s *Span) End() {
 	}
 	snap := s.snapshotLocked()
 	st := s.store
+	sessionID := s.sessionID
 	s.mu.Unlock()
 	if st != nil {
-		st.enqueue(record{TS: nowTS(), Service: serviceName, Type: "span", Span: snap})
+		st.enqueue(record{TS: nowTS(), Service: serviceName, Type: "span", Span: snap, Session: sessionID})
 	}
 }
 

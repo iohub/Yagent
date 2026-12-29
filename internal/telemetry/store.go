@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,6 +44,11 @@ type record struct {
 	Type    string      `json:"type"` // "span" | "metric"
 	Span    *spanJSON   `json:"span,omitempty"`
 	Metric  *metricJSON `json:"metric,omitempty"`
+	// Session 是这条 span 记录所属的 session_id（Start 时从 ctx 上抓的
+	// telemetry.WithSessionID），只用于内存里分派到 <session_id>.jsonl。
+	// json:"-" 保证落盘行形状不变：metric NDJSON 行不会多出字段，旧 NDJSON 的
+	// span 行也照旧解析。空串 = 无 session（落盘回退为按日期命名）。
+	Session string `json:"-"`
 }
 
 // spanJSON 是 Span 的序列化快照（字段名按设计文档 §5 / 契约固定）。
@@ -104,16 +111,19 @@ type store struct {
 
 	// 以下字段只在 writer goroutine 里访问（单线程，无需锁）。
 	//
-	// 落盘分两个文件（设计文档 §9）：span 走 <date>.jsonl —— 单文件 OTLP JSON 信封
-	// （agx 只认这个形状），每次 flush 原子重写；指标走 <date>.metrics.jsonl —— NDJSON
-	// 追加，行形状与改造前完全一致。metricFile 是后者的追加句柄（跨天换文件）。
+	// 落盘分两类文件（设计文档 §9）：
+	//   - span 走 <key>.jsonl —— 单文件 OTLP JSON 信封（agx 只认这个形状），每次 flush
+	//     原子重写；key 是净化后的 session_id，无 session 时回退为本地日期。
+	//   - 指标走 <date>.metrics.jsonl —— NDJSON 追加，行形状与改造前完全一致。
+	//     metricFile 是后者的追加句柄（跨天换文件）。
 	metricFile *os.File
 	metricDate string
-	// spanDate 是 spans 累积的是哪一天的信封；spans 是当天已落盘的全部 span（OTLP 形状）。
-	// 信封整份重写，所以必须自己记住此前落了什么 —— 见 loadExistingSpans 的重启合并。
-	spanDate   string
-	spans      []otlpSpan
-	firstOfDay bool
+	// spanFiles 按 key 累积已落盘的全部 span（OTLP 形状）。key = 净化后的 session_id，
+	// 无 session 时是本地日期（见 traceFileKey）。信封整份重写，所以必须自己记住此前
+	// 落了什么 —— 见 loadExistingSpans 的首次合并（同一 session 重启/恢复不丢 span）。
+	spanFiles map[string][]otlpSpan
+	// spanLoaded 记录哪些 key 已经做过首次「读回磁盘既有文件再合并」。
+	spanLoaded map[string]bool
 	// droppedReported 是已经作为 metric 写出过的丢弃计数（避免重复上报）。
 	droppedReported int64
 }
@@ -122,10 +132,12 @@ type store struct {
 // 这样测试可以构造一个「永不落盘」的 store 来确定性验证队列满语义）。
 func newStore(dir string) *store {
 	return &store{
-		dir:    dir,
-		ch:     make(chan record, queueCapacity),
-		stopCh: make(chan struct{}),
-		done:   make(chan struct{}),
+		dir:        dir,
+		ch:         make(chan record, queueCapacity),
+		stopCh:     make(chan struct{}),
+		done:       make(chan struct{}),
+		spanFiles:  make(map[string][]otlpSpan),
+		spanLoaded: make(map[string]bool),
 	}
 }
 
@@ -200,9 +212,9 @@ func (s *store) run() {
 	}
 }
 
-// flush 把一批记录分派到当天的两个文件：span 进 <date>.jsonl（OTLP 信封，整份重写），
-// metric 进 <date>.metrics.jsonl（NDJSON 追加）。落盘失败只计数（writeErr）：遥测失败
-// 不能影响业务，也绝不写 stdout/stderr。
+// flush 把一批记录分派到各自的落盘文件：span 按 key（净化后的 session_id，无 session 时
+// 回退本地日期）分别进 <key>.jsonl（OTLP 信封，整份重写），metric 进 <date>.metrics.jsonl
+// （NDJSON 追加）。落盘失败只计数（writeErr）：遥测失败不能影响业务，也绝不写 stdout/stderr。
 func (s *store) flush(batch []record) {
 	// 把这段时间累计的丢弃数作为一条 counter 附带写出，避免它被「丢弃」本身吃掉。
 	if d := s.dropped.Load(); d > s.droppedReported {
@@ -216,17 +228,38 @@ func (s *store) flush(batch []record) {
 		s.droppedReported = d
 	}
 
+	// date 是 metric 文件的日期，也是无 session 的 span 的回退 key：口径与
+	// ~/.yagent/logs/app-<date>.log 一致（time.Now().Format("2006-01-02") 的本地日期）。
 	date := time.Now().Format("2006-01-02")
-	s.ensureDay(date)
+	if s.spanFiles == nil {
+		s.spanFiles = make(map[string][]otlpSpan)
+	}
+	if s.spanLoaded == nil {
+		s.spanLoaded = make(map[string]bool)
+	}
 
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
-	newSpans := 0
+	// touched 是本批真含 span 的 key（先收集、落盘前排序：输出稳定，磁盘 diff 无意义抖动
+	// 更少）。同一个 key 同一批里的多条 span 合并进一次整份重写。
+	var touched []string
+	seen := make(map[string]bool)
 	for i := range batch {
 		rec := &batch[i]
 		if rec.Span != nil {
-			s.spans = append(s.spans, spanToOTLP(rec.Span))
-			newSpans++
+			key := traceFileKey(rec.Session, date)
+			if !s.spanLoaded[key] {
+				// 该 key 首次落盘：先把磁盘上已有的同 key 文件读回来合并 —— 信封是整份
+				// 重写的，不先读回来就会把早先（含上一个进程）落的 span 覆盖掉；升级当天的
+				// 旧 NDJSON 也在这一步被迁移成信封里的 span（见 loadExistingSpans）。
+				s.spanLoaded[key] = true
+				s.spanFiles[key] = loadExistingSpans(filepath.Join(s.dir, key+traceSuffix))
+			}
+			s.spanFiles[key] = append(s.spanFiles[key], spanToOTLP(rec.Span))
+			if !seen[key] {
+				seen[key] = true
+				touched = append(touched, key)
+			}
 			continue
 		}
 		if rec.Metric == nil {
@@ -239,34 +272,17 @@ func (s *store) flush(batch []record) {
 	if buf.Len() > 0 {
 		s.appendMetrics(date, buf.Bytes())
 	}
-	// 只有 metric 的 flush **不**重写信封：信封是全天的 span 累积，整份重写是 O(当天 span 数)
-	// 的代价，不能拿 500ms 一次的定时 flush 去重刷它。当天首次写（把信封建起来 / 迁移旧的
-	// NDJSON）与本批真含 span 时才落盘。
-	if newSpans > 0 || s.firstOfDay {
-		s.firstOfDay = false
-		s.writeEnvelope(date)
+	// 只有 metric 的 flush **不**重写任何信封：信封是该 key 的 span 累积，整份重写是
+	// O(该文件 span 数) 的代价，不能拿 500ms 一次的定时 flush 去重刷它。本批真给某个
+	// key 添了 span 才重写那个 key 的文件（每个 key 一个 <key>.jsonl）。
+	sort.Strings(touched)
+	for _, key := range touched {
+		s.writeEnvelope(key)
 	}
 }
 
-// ensureDay 在跨天（含首次 flush）时切换当天的落盘状态：关掉旧的 metric 句柄、清空 span
-// 累积、并把当天已经存在的 <date>.jsonl 读回来（重启合并，见 loadExistingSpans）。
-// 日期口径与 ~/.yagent/logs/app-<date>.log 一致：time.Now().Format("2006-01-02") 的本地日期。
-func (s *store) ensureDay(date string) {
-	if s.spanDate == date {
-		return
-	}
-	if s.metricFile != nil {
-		_ = s.metricFile.Close()
-		s.metricFile = nil
-		s.metricDate = ""
-	}
-	s.spanDate = date
-	s.spans = loadExistingSpans(filepath.Join(s.dir, date+".jsonl"))
-	s.firstOfDay = true
-}
-
-// loadExistingSpans 在当天首次写之前把已存在的 <date>.jsonl 读回来（信封是整份重写的，
-// 不先读回来就会把当天早先的 span 覆盖掉）：
+// loadExistingSpans 在某个 key 首次写之前把已存在的 <key>.jsonl 读回来（信封是整份重写
+// 的，不先读回来就会把早先落的 span 覆盖掉）：
 //
 //	有效 OTLP 信封 → 取出其中的 span 继续合并（进程重启不丢上一个进程落的 span）；
 //	旧 NDJSON     → 把 type:"span" 的行迁移成 OTLP span（升级后当天的旧数据不丢）；
@@ -308,18 +324,19 @@ func loadExistingSpans(path string) []otlpSpan {
 	return out
 }
 
-// writeEnvelope 把当天的全部 span 原子重写成单文件 OTLP JSON 信封。
+// writeEnvelope 把某个 key 的全部 span 原子重写成单文件 OTLP JSON 信封（<key>.jsonl：
+// key 是净化后的 session_id，无 session 时是本地日期）。
 //
 // 原子写走全仓唯一实现 util.AtomicWrite（写同目录临时文件再 rename：读者要么看到旧整份、
 // 要么看到新整份，不会读到半份 JSON；棘轮 scripts/check_no_inline_atomic_write.sh）。
-func (s *store) writeEnvelope(date string) {
-	data, err := encodeEnvelope(s.spans)
+func (s *store) writeEnvelope(key string) {
+	data, err := encodeEnvelope(s.spanFiles[key])
 	if err != nil {
 		s.writeErr.Add(1)
 		return
 	}
 	data = append(data, '\n')
-	if err := util.AtomicWrite(filepath.Join(s.dir, date+traceSuffix), data, util.AtomicWriteOptions{
+	if err := util.AtomicWrite(filepath.Join(s.dir, key+traceSuffix), data, util.AtomicWriteOptions{
 		DirPerm:  0o755,
 		FilePerm: 0o644,
 		Label:    "telemetry: trace envelope",
@@ -393,10 +410,14 @@ func (s *store) shutdown(ctx context.Context) error {
 	}
 }
 
-// cleanOldFiles 是启动时的保留期清扫：删掉目录里日期早于「今天 - retentionDays」的
-// <YYYY-MM-DD>.jsonl（span 信封）与 <YYYY-MM-DD>.metrics.jsonl（指标 NDJSON）——
+// cleanOldFiles 是启动时的保留期清扫：按**文件 mtime** 删掉目录里早于「今天 - retentionDays」
+// 的 .jsonl（span 信封，文件名是 session_id 或回退的日期）与 .metrics.jsonl（指标 NDJSON）——
 // 两种文件同属一天的遥测，必须一起清（设计文档 §9：轮转是必须的，不加保留期会在几个月内
 // 吃满磁盘）。任何错误都忽略 —— 清扫失败不影响遥测写入，更不影响业务。
+//
+// 为什么按 mtime 而不是文件名里的日期：trace 文件按 session_id 命名（<session_id>.jsonl），
+// 名字里没有日期可解；mtime 对两种命名都成立（session 文件只要还在写，mtime 就不断刷新，
+// 不会被误清）。
 func cleanOldFiles(dir string, retentionDays int) {
 	if retentionDays <= 0 {
 		return
@@ -412,15 +433,14 @@ func cleanOldFiles(dir string, retentionDays int) {
 			continue
 		}
 		name := e.Name()
-		dateStr, ok := traceFileDate(name)
-		if !ok {
+		if !strings.HasSuffix(name, metricsSuffix) && !strings.HasSuffix(name, traceSuffix) {
 			continue
 		}
-		d, err := time.ParseInLocation("2006-01-02", dateStr, now.Location())
+		info, err := e.Info()
 		if err != nil {
 			continue
 		}
-		if d.Before(cutoff) {
+		if info.ModTime().Before(cutoff) {
 			_ = os.Remove(filepath.Join(dir, name))
 		}
 	}

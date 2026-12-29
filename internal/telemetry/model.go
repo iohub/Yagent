@@ -99,6 +99,10 @@ type Span struct {
 	// store 是 End() 把快照交给谁入队；nil 表示丢弃（off 模式或已 Shutdown），
 	// 此时 Start 直接返回 nil span，不会走到这里。
 	store *store
+	// sessionID 是 Start 时从 ctx 上读到的 session_id（telemetry.WithSessionID）：
+	// 只用于落盘时决定 trace 文件名（<session_id>.jsonl），不进 spanJSON 快照 ——
+	// 落盘 JSON 的形状保持不变。
+	sessionID string
 }
 
 // snapshotLocked 在持有 s.mu 的前提下把 Span 拷成可 JSON 序列化的快照（store.go 的 spanJSON）。

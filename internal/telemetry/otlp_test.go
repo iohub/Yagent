@@ -3,7 +3,9 @@ package telemetry
 // otlp_test.go — 落盘格式（OTLP JSON 信封 + 独立指标文件）的 hermetic 测试。
 //
 // 钉的是**写出去的真实字节**，不是内存里的结构：agx（agx-tui）按文件内容识别格式，
-// 所以「<date>.jsonl 是单个 JSON 且顶层含 resourceSpans」本身就是对外契约。
+// 所以「trace 文件是单个 JSON 且顶层含 resourceSpans」本身就是对外契约。本文件的用例
+// 都不注入 session，span 走「无 session 回退 <date>.jsonl」这条路径（按 session 命名
+// 见 session_test.go）。
 
 import (
 	"context"
@@ -16,6 +18,8 @@ import (
 )
 
 // todayTracePath / todayMetricsPath 是当天两个落盘文件（日期口径与 store 一致：本地日期）。
+// todayTracePath 是**无 session 回退**的 trace 文件路径（注入了 session 的 span 落
+// <session_id>.jsonl）；todayMetricsPath 是当天的指标文件（指标始终按日期命名）。
 func todayTracePath(dir string) string {
 	return filepath.Join(dir, time.Now().Format("2006-01-02")+".jsonl")
 }
@@ -24,8 +28,8 @@ func todayMetricsPath(dir string) string {
 	return filepath.Join(dir, time.Now().Format("2006-01-02")+".metrics.jsonl")
 }
 
-// TestStoreWritesSingleOTLPEnvelope：span 落在 <date>.jsonl 且是**单个 JSON 信封**，
-// 指标另存 <date>.metrics.jsonl（NDJSON，行形状不变）。
+// TestStoreWritesSingleOTLPEnvelope：无 session 的 span 回退落在 <date>.jsonl 且是**单个
+// JSON 信封**，指标另存 <date>.metrics.jsonl（NDJSON，行形状不变）。
 func TestStoreWritesSingleOTLPEnvelope(t *testing.T) {
 	dir := initTestLocal(t)
 

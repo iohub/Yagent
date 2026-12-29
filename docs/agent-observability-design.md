@@ -186,7 +186,7 @@ JSON-RPC 通道（`docs/acp-adapter-research.md:80` 那组约束里"agent MUST N
   │    model.go   Span{Name,Kind,TraceID,SpanID,ParentID,Attrs,Events,Links}│
   │    tracer.go  Start(ctx,name,kind,opts) → (ctx, *Span)；From(ctx) 取当前 │
   │    meter.go   Counter/Histogram/Gauge + 低基数标签检查                    │
-  │    store.go   有界队列 → 批量 → 落到 ~/.yagent/data/traces/<date>.jsonl  │
+  │    store.go   有界队列 → 批量 → <session_id>.jsonl（无 session 回退日期）│
   └──────────────────────────────────────────────────────────────────────┘
                                       │  唯一的翻译层
                                       ▼
@@ -199,7 +199,7 @@ JSON-RPC 通道（`docs/acp-adapter-research.md:80` 那组约束里"agent MUST N
                     ┌─────────────────┴──────────────────┐
                     ▼                                    ▼
         本地 OTLP JSON 信封（P0 默认）      OTLP exporter（P2，可选、可裁剪）
-        ~/.yagent/data/traces/<date>.jsonl     不引 OTel Go SDK：自带 OTLP JSON 信封编码
+        ~/.yagent/data/traces/<session_id>.jsonl  不引 OTel Go SDK：自带 OTLP JSON 信封编码
 ```
 
 **为什么不把 OTel Go SDK 拉进主链**：主链现在只有 `gin` / `melody` / 两个 provider SDK 这种
@@ -317,24 +317,30 @@ invoke_agent director                    INTERNAL  planner_run.go:43      [root=
 
 ## 9. 导出、采样、成本与隐私
 
-**存储与轮转**：默认落 `~/.yagent/data/traces/`（按天分文件，与
-`~/.yagent/logs/app-<date>.log` 的日期口径一致），一天两个文件：
+**存储与轮转**：默认落 `~/.yagent/data/traces/`。**trace 文件按 session 分文件**（TUI 的
+tab 级 uuid 会话 id），指标仍按天分文件：
 
-- `<date>.jsonl` —— **span 的单个 OTLP JSON 信封**（顶层 `resourceSpans`；`resource.attributes`
+- `<session_id>.jsonl` —— **span 的单个 OTLP JSON 信封**（顶层 `resourceSpans`；`resource.attributes`
   至少含 `service.name=yagent`，scope 固定名；span 字段为 traceId / spanId / parentSpanId /
   name / kind / startTimeUnixNano / endTimeUnixNano / attributes / events / links / status）。
-  每次 flush **原子重写**当天的整份信封（写同目录临时文件再 rename，reader 不会读到半份
-  JSON）；当天首次写之前先把已有文件读回来合并（重启不丢上一个进程的 span；升级当天的旧
-  NDJSON 逐行迁移其中的 `type:"span"` 行）。span 按 start 排序、属性按键名排序 → 同样的
-  输入必得同样的字节。解码走 `telemetry.ReadTraceLines` / `telemetry.DecodeSpans`（导出给
-  六处测试读取器与离线工具）。
+  `session_id` 来自任务 ctx 上的 `telemetry.WithSessionID`（`internal/app` 从
+  `TaskRequest.sessionID` 注入：TUI 传 tab 级 uuid，ACP 传会话 id），净化掉文件名非法字符
+  （只留 `[A-Za-z0-9_-]`，其余折叠成 `_`，超长截断加短哈希）后作文件名；**没有 session 的
+  路径（如 HTTP）回退为 `<date>.jsonl`**（本地日期，与 `~/.yagent/logs/app-<date>.log` 的
+  日期口径一致）。每次 flush **原子重写**该文件的整份信封（写同目录临时文件再 rename，
+  reader 不会读到半份 JSON）；该 key 首次写之前先把已有文件读回来合并（同一 session 重启/
+  恢复不丢上一个进程的 span；升级当天的旧 NDJSON 逐行迁移其中的 `type:"span"` 行）。span 按
+  start 排序、属性按键名排序 → 同样的输入必得同样的字节。解码走 `telemetry.ReadTraceLines` /
+  `telemetry.DecodeSpans`（导出给六处测试读取器与离线工具；按 mtime 升序读文件，保持跨文件
+  时间顺序）。
 - `<date>.metrics.jsonl` —— 指标 NDJSON（一行一条 `{ts,service,type:"metric",metric:{…}}`，
-  行形状与改造前完全一致）。span 与 metric 分家：信封是整份重写的 O(当天 span 数) 操作，
-  不能拿 500ms 一次的定时 flush 去重刷它（只有 metric 的 flush 不重写信封）。
+  行形状与改造前完全一致），**始终按日期命名**。span 与 metric 分家：信封是整份重写的
+  O(该文件 span 数) 操作，不能拿 500ms 一次的定时 flush 去重刷它（只有 metric 的 flush
+  不重写信封）。
 
 为什么用 OTLP JSON 信封：**agx（agx-tui 0.4.2）按内容识别 OTLP JSON**（整文件是单个 JSON 且
 含 `resourceSpans` 即判为 OTelJson，扩展名无关），用户直接
-`agx ~/.yagent/data/traces/<date>.jsonl` 就能看到 user/assistant/tool 时间线与 token 用量
+`agx ~/.yagent/data/traces/<session_id>.jsonl`（无 session 的路径是 `<date>.jsonl`）就能看到 user/assistant/tool 时间线与 token 用量
 （逐行 NDJSON 一定解析失败）。为此 chat span 还要带 `gen_ai.prompt.{N}.role/.content` 与
 `gen_ai.completion.{N}.role/.content`（见附录 B），`execute_tool` span 带
 `gen_ai.tool.call.id/.arguments/.result`，且内容默认 **full** —— 否则 agx 打开只能看到空步。
@@ -343,8 +349,9 @@ agx 在存在普通 LLM span 时会丢弃 `invoke_agent` 这类聚合 span（agx
 
 **轮转是必须的**：全局 slog 现在"无轮转"（`logging/logger.go:47` 只开当天的文件、不清理旧
 文件），trace 的体量比日志大一个量级（每条 task 数十个 span），不加保留期策略会在几个月内
-吃满磁盘。建议保留 N 天（默认 7）由启动时的一次清扫负责 —— 清扫同时覆盖 `<date>.jsonl` 与
-`<date>.metrics.jsonl`。
+吃满磁盘。保留 N 天（默认 7）由启动时的一次清扫负责 —— 清扫**按文件 mtime** 同时覆盖
+`<session_id>.jsonl` / `<date>.jsonl` 与 `<date>.metrics.jsonl`（trace 文件名里没有日期，
+只能看 mtime；还在写的 session 文件 mtime 不断刷新，不会被误清）。
 
 **有界队列 + 丢遥测不阻塞**。注意这里要与 rollout 的语义**反过来**：
 `rollout_writer.go:39` 的注释明确写了"满了就阻塞生产者（背压），绝不丢记录"—— rollout 是
@@ -361,7 +368,7 @@ trace，在它 `End()` 时已经知道结果，不需要额外的缓冲追溯机
 
 | 环境变量 | 取值 | 语义 |
 |---|---|---|
-| `YAGENT_TELEMETRY` | `off` \| `local`（默认）\| `otlp` | `off` = 所有 tracer/meter 变 no-op（零分配、零 goroutine）；`local` = 只写本地文件（`<date>.jsonl` span 信封 + `<date>.metrics.jsonl` 指标）；`otlp` = 本地 + 导出 |
+| `YAGENT_TELEMETRY` | `off` \| `local`（默认）\| `otlp` | `off` = 所有 tracer/meter 变 no-op（零分配、零 goroutine）；`local` = 只写本地文件（`<session_id>.jsonl` span 信封，无 session 回退 `<date>.jsonl`；`<date>.metrics.jsonl` 指标）；`otlp` = 本地 + 导出 |
 | `YAGENT_TELEMETRY_CONTENT` | `full`（默认）\| `ref` \| `off` | 控制 Opt-In 属性（`gen_ai.input.messages` 等 + `gen_ai.prompt.{N}.*` / `gen_ai.completion.{N}.*` / `gen_ai.tool.call.*` / `gen_ai.usage.cache_*_tokens`）；`full` 内联正文（默认：agx 直读 trace 需要正文字段，否则只看到空步）；`ref` 时把正文写进 artifact store（`internal/artifact/store.go:22` 的 ID 白名单 `idPattern`、`:28-33` `Ref`），span 上只留 `gen_ai.input.messages_ref` 这类 URI；`off` 一个内容属性都不采 |
 
 **审计提醒（必须写进文档，因为它是个既有的独立问题）**：`LogLLMContent`
@@ -420,8 +427,8 @@ artifact 引用）。两条叠加意味着 trace 与日志一样含原文，敏�
 
 把已经贯通全链的 `ctx` 当 trace 载体，新增一个零依赖的 `internal/telemetry` 包 + 一层集中
 的 `gen_ai.*` 映射（pin 在 v0.1.0），用 13 个埋点点亮"Director → LLM → 工具 → 子 Agent"
-的因果链，默认落本地 OTLP JSON 信封（`<date>.jsonl`，可被 agx 直接打开）+ 指标 NDJSON
-（`<date>.metrics.jsonl`）、内容默认 full（可显式 `off` / `ref` 降级），OTLP 导出留作可选
+的因果链，默认落本地 OTLP JSON 信封（`<session_id>.jsonl`，无 session 回退 `<date>.jsonl`，
+可被 agx 直接打开）+ 指标 NDJSON（`<date>.metrics.jsonl`）、内容默认 full（可显式 `off` / `ref` 降级），OTLP 导出留作可选
 P2 —— 不引 OTel Go SDK，不加 `/metrics`，也一个字不改现有日志与 rollout 的写入路径。
 
 ---

@@ -160,18 +160,23 @@ func anyValueFromOTLP(v otlpAnyValue) (any, bool) {
 	}
 }
 
-// metricsSuffix 是指标文件名后缀：span 走 <date>.jsonl（信封），指标走
-// <date>.metrics.jsonl（NDJSON，行形状与改造前完全一致）。
+// metricsSuffix 是指标文件名后缀：指标始终走 <date>.metrics.jsonl（NDJSON，行形状与
+// 改造前完全一致），按本地日期命名、与 session 无关。
 const metricsSuffix = ".metrics.jsonl"
 
-// traceSuffix 是 span 信封文件名后缀（保持 <date>.jsonl 不改名 —— 用户与 agx 都按这个名字找）。
+// traceSuffix 是 span 信封文件名后缀：span 走 <session_id>.jsonl —— session_id 来自
+// ctx 上的 telemetry.WithSessionID（净化后作文件名）；没有 session 的路径（如 HTTP）
+// 回退为 <date>.jsonl。文件内容是单文件 OTLP JSON 信封（agx 按内容识别，扩展名无关）。
 const traceSuffix = ".jsonl"
 
 // ReadTraceLines 把 dir 下的落盘读成**原来的行形状**（{ts, service, type, span|metric}）：
 //
-//	<date>.jsonl          OTLP 信封 → 每个 span 还原成一行 {type:"span", span:{…}}（ts 取 span 的 start）
-//	<date>.metrics.jsonl  NDJSON     → 原样逐行解析（行形状未变，仍是 {type:"metric", metric:{…}}）
+//	<session_id>.jsonl / <date>.jsonl   OTLP 信封 → 每个 span 还原成一行 {type:"span", span:{…}}
+//	                                     （ts 取 span 的 start；旧 NDJSON 也照读）
+//	<date>.metrics.jsonl                NDJSON     → 原样逐行解析（行形状未变）
 //
+// 文件顺序按 **mtime 升序**（同一时刻按文件名兜底）：trace 文件按 session_id 命名后，
+// 文件名字典序不再等于写入顺序，靠 mtime 保持跨文件的时间先后语义。
 // 目录里没有任何文件返回空切片（不报错）：调用方自己决定要不要把它当失败。
 func ReadTraceLines(dir string) ([]map[string]any, error) {
 	entries, err := os.ReadDir(dir)
@@ -181,35 +186,49 @@ func ReadTraceLines(dir string) ([]map[string]any, error) {
 		}
 		return nil, fmt.Errorf("telemetry: read traces dir %s: %w", dir, err)
 	}
-	names := make([]string, 0, len(entries))
+	type traceFile struct {
+		name string
+		mod  time.Time
+	}
+	files := make([]traceFile, 0, len(entries))
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
 		}
 		name := e.Name()
-		if strings.HasSuffix(name, metricsSuffix) || strings.HasSuffix(name, traceSuffix) {
-			names = append(names, name)
+		if !strings.HasSuffix(name, metricsSuffix) && !strings.HasSuffix(name, traceSuffix) {
+			continue
 		}
+		var mod time.Time
+		if info, err := e.Info(); err == nil {
+			mod = info.ModTime()
+		}
+		files = append(files, traceFile{name: name, mod: mod})
 	}
-	sort.Strings(names)
+	sort.Slice(files, func(i, j int) bool {
+		if !files[i].mod.Equal(files[j].mod) {
+			return files[i].mod.Before(files[j].mod)
+		}
+		return files[i].name < files[j].name
+	})
 	var out []map[string]any
-	for _, name := range names {
-		path := filepath.Join(dir, name)
+	for _, f := range files {
+		path := filepath.Join(dir, f.name)
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("telemetry: read %s: %w", path, err)
 		}
-		if strings.HasSuffix(name, metricsSuffix) {
+		if strings.HasSuffix(f.name, metricsSuffix) {
 			lines, err := decodeNDJSONLines(data)
 			if err != nil {
-				return nil, fmt.Errorf("telemetry: %s: %w", name, err)
+				return nil, fmt.Errorf("telemetry: %s: %w", f.name, err)
 			}
 			out = append(out, lines...)
 			continue
 		}
 		lines, err := decodeTraceFile(data)
 		if err != nil {
-			return nil, fmt.Errorf("telemetry: %s: %w", name, err)
+			return nil, fmt.Errorf("telemetry: %s: %w", f.name, err)
 		}
 		out = append(out, lines...)
 	}
@@ -251,16 +270,4 @@ func decodeNDJSONLines(data []byte) ([]map[string]any, error) {
 		out = append(out, m)
 	}
 	return out, nil
-}
-
-// traceFileDate 从落盘文件名里取日期串：<YYYY-MM-DD>.jsonl（span 信封）与
-// <YYYY-MM-DD>.metrics.jsonl（指标 NDJSON）。其余名字（含原子写的 .tmp 中间态）返回 false。
-func traceFileDate(name string) (string, bool) {
-	if strings.HasSuffix(name, metricsSuffix) {
-		return strings.TrimSuffix(name, metricsSuffix), true
-	}
-	if strings.HasSuffix(name, traceSuffix) {
-		return strings.TrimSuffix(name, traceSuffix), true
-	}
-	return "", false
 }

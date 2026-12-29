@@ -674,7 +674,11 @@ func (ca *Yagent) ProcessCodingTaskWithCallback(req *TaskRequest) (string, error
 	ca.director.SetBoardScope(req.sessionID, req.taskID)
 	ca.director.SetResumedTask(req.resumed)
 	ca.applyResumption(req)
-	res, err := ca.director.Run(memory.WithConversationMemory(req.ctx, req.memory), req.taskDesc)
+	// 把 session_id 放进任务 ctx：trace 落盘按 <session_id>.jsonl 分文件（TUI 传 tab 级
+	// uuid，ACP 传会话 id）。sessionID 为空（HTTP 等无会话路径）时 WithSessionID 是 no-op，
+	// trace 回退为按日期命名。
+	ctx := telemetry.WithSessionID(req.ctx, req.sessionID)
+	res, err := ca.director.Run(memory.WithConversationMemory(ctx, req.memory), req.taskDesc)
 	return res.Text, err
 }
 
@@ -683,7 +687,8 @@ func (ca *Yagent) ProcessConversation(req *TaskRequest) (string, error) {
 	ca.director.SetBoardScope(req.sessionID, req.taskID)
 	ca.director.SetResumedTask(req.resumed)
 	ca.applyResumption(req)
-	res, err := ca.director.Run(memory.WithConversationMemory(req.ctx, req.memory), req.userMessage)
+	ctx := telemetry.WithSessionID(req.ctx, req.sessionID)
+	res, err := ca.director.Run(memory.WithConversationMemory(ctx, req.memory), req.userMessage)
 	return res.Text, err
 }
 
