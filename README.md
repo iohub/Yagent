@@ -261,6 +261,18 @@ Every run emits **OpenTelemetry GenAI-semantic-convention** spans and metrics �
 
 ---
 
+## 🔌 ACP — Yagent Inside Zed
+
+`yagent acp` speaks the **Agent Client Protocol** (v1) over stdio, so Zed — or any other ACP client — can launch it as an External Agent: the Director's streamed answer, tool cards and permission prompts all render natively inside the editor's Agent Panel. ([Zed setup guide](docs/zed-acp.md))
+
+<p align="center">
+  <img src="docs/zed-acp-screeshot.png" alt="Yagent as an ACP external agent in Zed's Agent Panel" width="860">
+  <br>
+  <sub><b>ACP in Zed</b> — the <code>yagent</code> external agent answering a thread in Zed's Agent Panel: the Director's Goal / Step / Reason reply streamed straight into the editor</sub>
+</p>
+
+---
+
 ## 🚀 Quick Start
 
 ### Download Pre-built Binary (Recommended)

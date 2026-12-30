@@ -261,6 +261,18 @@ Provider 选择是**三级覆盖：工具 → Agent → 全局**，所以可以�
 
 ---
 
+## 🔌 ACP —— 在 Zed 中使用 Yagent
+
+`yagent acp` 通过 stdio 讲 **Agent Client Protocol**（协议 v1），Zed 或其它任何 ACP 客户端都能把它作为 External Agent 拉起：Director 的流式回答、工具卡片与权限弹窗，全部原生呈现在编辑器的 Agent Panel 里。（[Zed 配置指南](docs/zed-acp.md)）
+
+<p align="center">
+  <img src="docs/zed-acp-screeshot.png" alt="在 Zed 的 Agent Panel 中把 yagent 当作 ACP External Agent 使用" width="860">
+  <br>
+  <sub><b>Zed 中的 ACP</b> —— <code>yagent</code> external agent 在 Zed 的 Agent Panel 中回应线程：Director 的 Goal / Step / Reason 答案直接流进编辑器</sub>
+</p>
+
+---
+
 ## 🚀 快速开始
 
 ### 下载预编译包（推荐）
