@@ -30,9 +30,10 @@ PENDING=(
 	# （当前约 17.7k，瘦身前约 53k）。要收就在小节内部删，**不要重排 §5.x/§6.x/§11 的编号**：
 	# 17 份嵌套文档有 25 处指针指回它们。
 	"AGENTS.md:608"
-	# tui / agents 两份是 2026-10-24 从根文件下沉包内判据的结果（根不再复述同一件事）。
-	"internal/tui/AGENTS.md:226"
-	"internal/agents/AGENTS.md:212"
+	# 曾经还在名单里的 internal/tui/AGENTS.md:226 与 internal/agents/AGENTS.md:212 是 2026-10-24
+	# 从根文件下沉到包内的结果；两份文档已在 d650ec1（docs(repo): remove per-module AGENTS.md files）
+	# 随 20 份 per-module 文档一并删除，故条目已移出名单。若将来再在包内新建 AGENTS.md，
+	# 它从 0 开始受 NEW_FILE_MAX_LINES 硬上限管辖，长过上限再决定收缩还是显式立项。
 )
 
 pending_ceiling() {
