@@ -1,1924 +1,1300 @@
 # Yagent 系统架构文档
 
-> 版本：v2.0.0 | 最后更新：2025
+> 版本：v3.0.0 | 最后更新：2026-12-31
 >
-> **本文已大面积落后于代码**（模块图、工具数、浏览器栈、注册表都变过），以仓库根 `AGENTS.md` 与源码为准。
-> 另：**知识整理机制已于 2026-10-22 整体删除** —— 本文提到的 `consolidation_worker.go`、
-> `repo_memory.go`、`knowledge_hook.go`、`internal/knowledge/`、`SharedMemory`/`LocalMemory`、
-> `consolidate_knowledge`/`prune_history` 都不再存在（§6.3、§6.5、§13 第 4/7 步、§15 相关行是死文档）。
-> 仓库级持久知识只有一条通道：`internal/blueprint`（`blueprint.md` + `read_blueprint`）。
+> 本文描述系统架构；开发规范与坑索引见根 [AGENTS.md](../AGENTS.md)；深度设计见
+> [docs/plasma-architecture.md](plasma-architecture.md)、[docs/ptc-design.md](ptc-design.md)、
+> [docs/steering-design.md](steering-design.md)。
 
 ## 目录
 
 - [1. 概述](#1-概述)
 - [2. 整体架构分层](#2-整体架构分层)
 - [3. Agent 系统](#3-agent-系统)
-  - [3.1 Agent 接口与端口](#31-agent-接口与端口)
-  - [3.2 DirectorAgent 编排器](#32-directoragent-编排器)
-  - [3.3 子 Agent 详解](#33-子-agent-详解)
+  - [3.1 六个内建画像](#31-六个内建画像)
+  - [3.2 Director 与 Planner 主循环](#32-director-与-planner-主循环)
+  - [3.3 子 Agent 执行循环](#33-子-agent-执行循环)
   - [3.4 委派模型](#34-委派模型)
-  - [3.5 Planner 状态机](#35-planner-状态机)
-  - [3.6 只读工具并行执行](#36-只读工具并行执行)
+  - [3.5 Custom Agent 与 plasma 生成](#35-custom-agent-与-plasma-生成)
+  - [3.6 只读工具并行](#36-只读工具并行)
+  - [3.7 停止与继续三层](#37-停止与继续三层)
+  - [3.8 运行中转向](#38-运行中转向)
+  - [3.9 子包一览](#39-子包一览)
 - [4. 工具系统](#4-工具系统)
-  - [4.1 Adapter 模式](#41-adapter-模式)
-  - [4.2 工具清单与装配](#42-工具清单与装配)
-  - [4.3 WorkspaceGuard](#43-workspaceguard)
-  - [4.4 委派工具](#44-委派工具)
-  - [4.5 核心工具列表](#45-核心工具列表)
+  - [4.1 toolspec 能力标签](#41-toolspec-能力标签)
+  - [4.2 schemas.json 的 57 条工具](#42-schemasjson-的-57-条工具)
+  - [4.3 工具面与基线快照](#43-工具面与基线快照)
+  - [4.4 MCP 外部工具](#44-mcp-外部工具)
+  - [4.5 工具调用链](#45-工具调用链)
+  - [4.6 委派工具](#46-委派工具)
+  - [4.7 浏览器工具](#47-浏览器工具)
+  - [4.8 PTC](#48-ptc)
+  - [4.9 上下文与证据取回工具](#49-上下文与证据取回工具)
+  - [4.10 deferred tools 与 load_tool](#410-deferred-tools-与-load_tool)
 - [5. LLM 引擎](#5-llm-引擎)
-  - [5.1 Engine 接口](#51-engine-接口)
-  - [5.2 消息与工具定义格式](#52-消息与工具定义格式)
-  - [5.3 多模型支持与回退](#53-多模型支持与回退)
 - [6. 内存系统](#6-内存系统)
-  - [6.1 ConversationMemory](#61-conversationmemory)
-  - [6.2 LocalMemory](#62-localmemory)
-  - [6.3 SharedMemory](#63-sharedmemory)
-  - [6.4 Rollout 录制](#64-rollout-录制)
-  - [6.5 知识管理](#65-知识管理)
-- [7. 事件/消息系统](#7-事件消息系统)
-  - [7.1 发布-订阅架构](#71-发布-订阅架构)
-  - [7.2 事件类型](#72-事件类型)
-  - [7.3 子包结构](#73-子包结构)
+- [7. 事件与消息系统](#7-事件与消息系统)
 - [8. 上下文压缩引擎](#8-上下文压缩引擎)
-  - [8.1 包布局](#81-包布局)
-  - [8.2 三级之一：工具结果截断](#82-三级之一工具结果截断)
-  - [8.3 三级之二：紧急压缩](#83-三级之二紧急压缩)
-  - [8.4 三级之三：终极压缩](#84-三级之三终极压缩)
-  - [8.5 关键参数与热重载](#85-关键参数与热重载)
 - [9. Thinklink 日志](#9-thinklink-日志)
 - [10. Artifact 存储](#10-artifact-存储)
-- [11. 外部服务集成](#11-外部服务集成)
-  - [11.1 Codeseek 代码分析引擎](#111-codeseek-代码分析引擎)
-  - [11.2 浏览器自动化](#112-浏览器自动化)
-- [12. 表示层](#12-表示层)
-  - [12.1 TUI（终端 UI）](#121-tui终端-ui)
-  - [12.2 HTTP/WebSocket 服务](#122-httpwebsocket-服务)
-  - [12.3 Web UI](#123-web-ui)
-  - [12.4 VS Code 扩展](#124-vs-code-扩展)
-- [13. 应用启动](#13-应用启动)
-- [14. 配置系统](#14-配置系统)
-- [15. 关键设计模式](#15-关键设计模式)
-- [16. 数据流图](#16-数据流图)
-  - [16.1 任务处理完整数据流](#161-任务处理完整数据流)
-  - [16.2 子 Agent 结果分层数据流](#162-子-agent-结果分层数据流)
-- [17. 术语表](#17-术语表)
+- [11. Blackboard 便签](#11-blackboard-便签)
+- [12. Blueprint 仓库知识](#12-blueprint-仓库知识)
+- [13. Plasma](#13-plasma)
+- [14. 外部服务集成](#14-外部服务集成)
+- [15. 表示层](#15-表示层)
+- [16. 应用启动](#16-应用启动)
+- [17. 配置系统](#17-配置系统)
+- [18. 关键设计模式与分层校验](#18-关键设计模式与分层校验)
+- [19. 数据流图](#19-数据流图)
+- [20. 术语表](#20-术语表)
 - [附录 A. 关键文件索引](#附录-a-关键文件索引)
 - [附录 B. 配置示例](#附录-b-配置示例)
+- [附录 C. 与旧版的差异](#附录-c-与旧版的差异)
 
 ---
 
 ## 1. 概述
 
-Yagent 是一个 **AI 驱动的自主编码系统**，使用 Go 构建。它采用多 Agent 协作架构，由 LLM（大语言模型）驱动，能够自主完成代码分析、编写、调试与运维等复杂任务。
+Yagent 是用 Go 编写的 **Hub-and-Spoke（中心与分支）** 多 Agent 编程助手：`Director` 是唯一
+与用户交互的 Agent，只做分析、规划、委派与评审，**不直接改代码**；一切读写由专职子 Agent
+完成。代码语义引擎是 Rust 子模块 `codeseek`，经 MCP（stdio JSON-RPC）调用，
+二进制随主程序内嵌分发。核心原则：单一交互点、职责分离、强制委派、验证优先、可追溯可恢复。
 
 ### 核心特性
 
-- **多 Agent 协作**：6 个专职子 Agent + 1 个编排器，各司其职
-- **基于 Planner 的编排**：Director 的主循环是 `director/` 子包中的 `Planner` 状态机（`RunState`）——具体、经过测试的实现，不再是设计规划
-- **丰富的工具集**：`tools.json` 中 26 个工具定义（634 行，含 `delegate_browser`），外加 Director 内联构建的 5 个委派工具，以及 `internal/tools/browser/` 中的 10 个浏览器工具（`browser_*` 前缀）
-- **只读工具并行**：同一步骤内连续的只读工具调用被归并为运行组（Run Group）并发执行（`toolbatch` 包），由每工具的只读元数据驱动
-- **三级上下文压缩**：工具结果截断 → 紧急压缩（对 Thought & Plan 块做 LLM 摘要）→ 终极压缩（基于 thinklink 日志重建上下文），实现于独立的 `internal/compression/` 包
-- **Thinklink 日志**：实时滚动记录用户输入与 Director Thought & Plan 块的日志，可在上下文重置后幸存，并支撑终极压缩重建（`internal/thinklink/`）
-- **Artifact 卸载**：过大的子 Agent 输出被分层为摘要文本 + 磁盘 artifact 引用（`internal/artifact/`），可经 `read_artifact` 工具按需分页取回
-- **内存管理**：对话内存 + 本地便签 + 共享 KV 内存，自动 tool_call 配对修复，rollout JSONL 会话录制
-- **安全守卫**：工作区权限检查 + 分级用户确认机制
-- **知识管理**：对话前知识检索（经 MCP）、异步记忆整理、仓库记忆缓存
-- **多种表示层**：TUI、Web UI、VS Code 扩展、统一协议
+| 特性 | 说明 |
+|---|---|
+| 单交互点编排 | Director + Planner 主循环（`internal/agents/director`），子 Agent 只能被委派调用 |
+| 能力标签驱动的工具系统 | `internal/toolspec` 用一支 `Spec` 声明效果位/频率/变更/授权/截断，并发、授权、分档、展示全部**派生** |
+| 6 个内建画像 + 生成式 Agent | 6 个内建 `*.prompt.md`；`delegate_meta` 是 plasma trampoline 驱动器，产出的 Custom Agent 以 `delegate_<name>` 注册 |
+| 三档上下文压缩 | 规则截断 → 紧急压缩 → 终极压缩（基于 thinklink 重建），判定唯一实现 `compression.OverThreshold` |
+| 停止与继续三层 | A 暂停闸门（不取消 ctx）／B checkpoint 重放（零 token）／C 降级交接（**降级不是 error**） |
+| 运行中转向 | `internal/steering` 邮箱，单条上限 8000 rune，触发流式丢弃 |
+| 证据分层 | 便签正文＝交付物；索引**派生且瞬态**；超预算全文落 artifact；blueprint 是唯一落盘的仓库级知识 |
+| 自动模型路由 | `RoutingEngine` 三档 fast／balanced／high，按任务难度分级调用 |
+| PTC | 模型写 Python 脚本回调白名单只读工具，L0–L5 静态诊断，脚本落 `/tmp/ptc` |
+| 四套入口 | TUI（默认）／HTTP + WebSocket／ACP（stdio）／`--prompt` 单轮 |
+| 结构化并发 | goroutine 一律经 `supervise.From(ctx).Go`；停止链由 `shutdown` 装配 |
 
-### 项目结构
+### 顶层目录
 
-```
-yagent/
-├── internal/
-│   ├── agents/            # Agent 系统核心
-│   │   ├── activity/      # 委派活动感知的空闲/总时长超时监视器
-│   │   ├── director/      # Planner 主循环、RunState、恢复、指标、
-│   │   │                  # Custom Agent 注册表、项目上下文加载器
-│   │   ├── toolbatch/     # 只读工具运行组规划 + 并行执行
-│   │   ├── director.go         # DirectorAgent 编排器（委派适配器、压缩接线）
-│   │   ├── director_adapter.go # DirectorAdapter（指标 + 恢复集成门面）
-│   │   ├── executor.go         # RunAgentLoop 工具执行引擎（ExecutorConfig）
-│   │   ├── repo.go / coding.go / chat.go / meta.go / devops.go / browser_agent.go
-│   │   ├── consolidation_worker.go # 异步记忆整理（单 goroutine + channel）
-│   │   ├── repo_memory.go      # 仓库记忆缓存（SharedMemory 支撑）
-│   │   ├── result.go           # AgentResult 收尾（摘要 + artifact 接线）
-│   │   ├── read_artifact_tool.go # read_artifact 工具（按 token 预算分页取回被卸载的结果）
-│   │   ├── search_artifact_tool.go # search_artifact 工具（在 artifact 正文里字面量搜索）
-│   │   ├── ports.go            # 窄的按消费者接口（端口与适配器）
-│   │   ├── knowledge_hook.go   # 知识提取钩子
-│   │   ├── git_checkpoint.go   # Git checkpoint 机制
-│   │   └── tools.json          # 工具定义清单（26 个工具）
-│   ├── compression/       # 三级上下文压缩（Phase 3-0 新增）
-│   ├── artifact/          # 子 Agent 输出卸载存储：v2 两段式格式、流式读、GC（见 §10）
-│   ├── thinklink/         # 终极压缩日志（新增）
-│   ├── tools/             # 工具系统（adapter、registry、workspace_guard、delegate 辅助）
-│   │   └── browser/       # 10 个浏览器工具（browser_* 前缀）
-│   ├── browser/           # 浏览器自动化（BrowserManager、配置、安全）
-│   ├── llm/               # LLM 引擎抽象（engine_openai、engine_anthropic、fallback、netretry）
-│   ├── memory/            # 内存系统（ConversationMemory、LocalMemory、SharedMemory、Rollout）
-│   ├── messaging/         # 消息系统（publisher、dispatcher）
-│   │   └── consumers/     # TUIConsumer、WebSocketConsumer
-│   ├── protocol/          # 协议定义（agent_events.go）
-│   ├── config/            # 配置系统（defaults 等）
-│   ├── datamanager/       # 任务数据持久化（DataManager、JSONL 读写/索引）
-│   ├── knowledge/         # 知识注入器（KnowledgeInjector、对话前检索）
-│   ├── mcp/               # MCP 客户端（MCPClient、stdio JSON-RPC）
-│   ├── recovery/          # 熔断器（CircuitBreaker、closed/open/half-open）
-│   ├── skills/            # 技能系统（SkillRegistry，加载 .md 技能文件）
-│   ├── diff/              # Diff 对比工具
-│   ├── embedbin/          # 内嵌二进制（codeseek 引擎）
-│   ├── globalctx/         # 全局上下文单例（GlobalCtx、EnvView、RepoContextStore）
-│   ├── logging/           # 任务级日志目录管理
-│   ├── tokenutil/         # Token 计数工具
-│   ├── util/              # 通用工具（crash、error_utils、numeric）
-│   ├── app/               # 应用启动（Yagent.Init）
-│   ├── tui/               # 终端 UI（common/、components/、layout/、anim/）
-│   └── http/              # HTTP/WebSocket 服务
-├── codeseek/              # Rust 代码分析引擎（源码）
-├── vscode/                # VS Code 扩展
-├── webui/                 # Web 前端
-├── protocol/              # 协议 Schema
-└── config/                # 配置文件
-```
+| 路径 | 职责 |
+|---|---|
+| `main.go`、`cmd_*.go`（顶层共 25 个 `.go`） | cobra 子命令：`tui`（默认）／`http`／`setup`／`acp`／`plasma`／`profile`，以及 `-p` 单轮模式 |
+| `embed.go` + `dist/` | `//go:embed dist/bin/*` 内嵌 codeseek、browser-control、fzf、ptc_runner.py、plasma.pyz；启动时解到 `~/.yagent/bin` |
+| `internal/` | 全部 Go 业务代码：38 个一级包、840 个 `.go` 文件（含测试） |
+| `plasma/` | 生成式 Agent 的 Python **策略层**（纯标准库 zipapp）：generate／author-fixtures／judge／explain／evolve／propose |
+| `ptc/` | PTC 的 Python 侧（`__init__.py` + `tests/test_runner.py`） |
+| `protocol/` | `agent-events.yaml`（名义 SSOT）+ 生成的 Go/TS/JSON Schema 产物 |
+| `config/` | 配置模板 `config/config.toml`（供参考，程序内嵌的是 `internal/config/default_config.toml`） |
+| `scripts/` | 19 个 `.sh`（含 `check_all.sh` 串起 14 道守卫）+ `protoc-gen-yagent/` |
+| `docs/` | 17 份文档 |
+| `codeseek/` | Rust 子模块（索引／语义检索／调用图），独立的 Cargo + TS 工程 |
+| `AGENTS.md` | 仓库唯一成体系的开发规范与坑索引 |
 
-> **注意（v2.0.0）**：上下文压缩不再是 `agents` 包的一部分。原 `context_compressor.go` / `emergency_compressor.go` 文件已被抽取为独立的 `internal/compression/` 包（Phase 3-0），连同新增的 `internal/thinklink/` 与 `internal/artifact/` 包。
+### 快速事实
+
+| 指标 | 值 | 出处 |
+|---|---|---|
+| 工具定义 | **57**（51 静态 + 6 个 `ptc_*`） | `internal/toolspec/schemas.json` |
+| 内建画像 | **6**（工具面 26／38／27／18／21／28） | `internal/agents/testdata/tool_surfaces.golden` |
+| 委派工具 | 6 个 `delegate_*` | `internal/agents/specs.go` |
+| 事件类型 | **22** | `internal/protocol/agent_events.go` |
+| 分层校验 | **14** 道守卫 | `scripts/check_all.sh` |
+| internal 一级包 | **38** | `internal/` |
+| 压缩阈值 | 窗口 ×0.75／×0.90，兜底 120000／180000 | `internal/compression/threshold.go` |
+| artifact 摘要预算 | 500 token | `internal/artifact/summary.go` |
+| blueprint 版本保留 | 5 份 | `internal/blueprint/revisions.go` |
+| steering 单条上限 | 8000 rune | `internal/steering/steering.go` |
+| PTC 脚本目录 | `/tmp/ptc` | `internal/ptc/paths.go` |
+| HTTP 端点 | 12 条 | `internal/http/server.go` |
 
 ---
 
 ## 2. 整体架构分层
 
-Yagent 采用经典的四层架构设计，自上而下：
-
 ```mermaid
 graph TB
-    subgraph "Presentation Layer"
-        TUI[TUI - Bubble Tea]
-        WEB[Web UI - React]
-        VSIX[VS Code Extension]
+    subgraph P["表示层"]
+        TUI["TUI - Bubble Tea v2"]
+        HTTPS["HTTP + WebSocket"]
+        ACP["ACP stdio 适配层"]
+        PROMPT["--prompt 单轮"]
     end
 
-    subgraph "Communication Layer"
-        HTTP[HTTP/WebSocket Service]
-        MB[Message Dispatcher - Publish/Subscribe]
-        WS[WebSocket Push]
+    subgraph C["通信层"]
+        DISP["messaging Dispatcher / Publisher"]
+        PROTO["protocol 事件类型 22 个"]
     end
 
-    subgraph "Core Engine Layer"
-        CA[Yagent Application]
-        subgraph "Agent Orchestration"
-            COND[DirectorAgent + Planner]
-            subgraph "Sub-Agents"
-                REPO[RepoAgent]
-                CODE[CodingAgent]
-                CHAT[ChatAgent]
-                META[plasma 生成的 Agent]
-                DEVOPS[DevOpsAgent]
-                BR[BrowserAgent]
-            end
+    subgraph E["核心引擎层 app.Yagent"]
+        DIR["Director + Planner 主循环"]
+        subgraph SA["子 Agent"]
+            R["repo"]
+            CO["coding"]
+            CH["chat"]
+            DV["devops"]
+            BR["browser"]
+            ME["delegate_meta plasma 驱动"]
         end
-        subgraph "Supporting Systems"
-            TOOLS[Tool System]
-            LLM[LLM Engine]
-            MEM[Memory System]
-            COMPACT[compression - Three-Tier Compressor]
-            TLINK[thinklink - Journal]
-            ART[artifact - Offload Store]
-            GUARD[WorkspaceGuard]
+        subgraph SUP["支撑系统"]
+            TS["toolspec + tools"]
+            LLM["llm + models"]
+            MEM["memory + rollout"]
+            COMP["compression + thinklink"]
+            EVID["blackboard + artifact + blueprint"]
+            PL["plasma + ptc"]
+            CTL["steering + pause + supervise + shutdown"]
         end
     end
 
-    subgraph "External Services Layer"
-        CR[codeseek - Rust Engine via MCP]
-        LLM_API[LLM Provider API]
-        CHROME[Headless Chrome]
+    subgraph X["外部服务"]
+        CS["codeseek MCP stdio"]
+        API["LLM Provider API"]
+        CHR["browser-control to Chrome"]
+        PY["python3 ptc_runner.py / plasma.pyz"]
     end
 
-    TUI --> HTTP
-    WEB --> HTTP
-    VSIX --> HTTP
-    HTTP --> WS
-    HTTP --> CA
-    CA --> MB
-    COND --> REPO
-    COND --> CODE
-    COND --> CHAT
-    COND --> META
-    COND --> DEVOPS
-    COND --> BR
-    REPO --> CR
-    CODE --> TOOLS
-    COND --> LLM
-    COND --> MEM
-    COND --> COMPACT
-    COMPACT --> TLINK
-    COND --> ART
-    TOOLS --> GUARD
-    COND --> LLM_API
-    BR --> CHROME
+    TUI --> DISP
+    HTTPS --> DISP
+    ACP --> DISP
+    PROMPT --> DIR
+    DISP --> DIR
+    DIR --> SA
+    DIR --> SUP
+    SA --> TS
+    TS --> CS
+    TS --> CHR
+    TS --> PY
+    LLM --> API
+    DIR --> PROTO
+    PROTO --> DISP
 ```
 
-### 分层说明
+### 各层说明
 
-| 层级 | 职责 | 关键组件 |
-|-------|----------------|----------------|
-| **表示层** | 用户交互界面 | TUI、Web UI、VS Code 扩展 |
-| **通信层** | 进程间通信、事件分发 | HTTP Server、WebSocket、消息调度器 |
-| **核心引擎层** | 业务逻辑、AI 推理 | DirectorAgent/Planner、子 Agent、工具、LLM、内存、压缩、Thinklink、Artifact |
-| **外部服务层** | 外部能力集成 | codeseek（MCP）、LLM API、Headless Chrome |
+| 层 | 组成 | 关键约束 |
+|---|---|---|
+| 表示层 | `internal/tui`、`internal/http`、`internal/acp`、`main.go` 的 `--prompt` | 表示层只做输入输出与状态投影；业务一律回到 `app.Yagent` |
+| 通信层 | `internal/messaging`（publisher + dispatcher + 2 个 consumer）、`internal/protocol` | 每个 consumer 一条队列；`user_help_*` 等 critical 事件旁路；事件类型 22 个 |
+| 核心引擎层 | `app.Yagent`（一次性装配门面）→ `Director` + `Planner` → 6 个子 Agent；支撑系统 8 组 | `Init` 由 `sync.Once` 保护；子 Agent 只能经 `delegate_*` 触达 |
+| 外部服务层 | codeseek（MCP）、LLM Provider、`browser-control` 驱动的真 Chrome、`python3`（ptc_runner / plasma.pyz） | 全部走子进程或 HTTP；密钥只在 Go 侧 |
+
+> 依赖方向由守卫脚本强制：`internal/agents/director` 不得 import `internal/agents`；
+> `toolspec`／`blueprint`／`plasma`／`supervise`／`shutdown` 均为叶子包（见 §18）。
 
 ---
 
 ## 3. Agent 系统
 
-### 3.1 Agent 接口与端口
+`internal/agents`（138 项）是 Agent 域主体：Agent 接口、6 个内建画像、执行循环、
+Director 门面、便签/artifact/blueprint 工具接线、plasma 驱动器与断点恢复都在这里；
+Director 的主循环拆到子包 `internal/agents/director`（非测试 `.go` 受 ≤300 行约束）。
 
-系统中所有 Agent 都实现统一的 `Agent` 接口：
+### 3.1 六个内建画像
 
-```go
-// internal/agents/types.go
-type Agent interface {
-    Name() string
-    Run(ctx context.Context, input string) (AgentResult, error)
-}
+System prompt 与实现同目录，各自 `//go:embed`；统一导出器是 `internal/agents/prompt_export.go`
+的 `LookupPrompt`（不重复 embed）。画像（工具面）唯一定义处是 `internal/toolspec/profiles.go`
+的 `BuiltinProfiles()`；`Meta` **不是内建 Agent**，生成职责在 plasma/Python（ADR-15）。
+每个画像都 `RequiresExit: true`。
 
-type AgentResult struct {
-    Text        string               // 完整文本输出（供程序化消费：输出解析、
-                                     // 整理、错误信息）。不会注入 Director 的
-                                     // LLM 上下文。
-    Summary     string               // 分层摘要（<500 token，供 Director 上下文；
-                                     // 未截断/未卸载时等于全文）
-    ArtifactRef *artifact.Ref        // 完整结果的磁盘引用（经 read_artifact
-                                     // 分页取回）；nil = 未截断/未卸载
-    Memory      []memory.ChatMessage // 子 Agent 的完整内部对话历史
-                                     // （IsSubAgent=true；GroupID/ParentID 由 Director 填写）
-}
+| Agent | prompt 文件 | 核心职责 | 工具面 | grant / deny |
+|---|---|---|---|---|
+| **director** | `director.prompt.md` | 唯一用户交互点与技术负责人：分析、分步规划、委派、严格评审；绝不改代码 | **26** | grant `fs_read,search_regex,context,tool_load,cog_deep,flow,delegate,external_read,skill,ptc`；deny `fs_write,shell` |
+| **coding** | `coding.prompt.md` | 自主软件工程师：完整读写 + shell + 测试验证；可自行委派 browser | **38** | grant 含 `fs_write,shell,cog_reflect,cog_subllm,cog_deep,cog_design,code_semantic,code_graph,checkpoint,external_write`（**唯一拿到 external_write 的画像**）；deny 空 |
+| **repo** | `repo.prompt.md` | 只读代码分析师：语义检索 + 调用图 + 审计；可委派 devops | **27** | grant `fs_read,search_regex,code_semantic,code_graph,context,tool_load,cog_deep,flow,delegate,external_read,skill,ptc`；deny `cog_reflect,cog_subllm,cog_design` |
+| **chat** | `chat.prompt.md` | 通用问答、解释、常识、创作；无任何文件系统能力 | **18** | grant `context,tool_load,cog_reflect,cog_subllm,cog_deep,flow,skill,ptc` |
+| **devops** | `devops.prompt.md` | 运维：`run_bash` 为主 + 只读文件检查；无专用写文件工具 | **21** | grant `fs_read,search_regex,context,tool_load,cog_reflect,cog_subllm,shell,flow,external_read,ptc`（不给 `skill`、不给 `external_write`） |
+| **browser** | `browser.prompt.md` | 真 Chrome（CDP）：读页、点击、填表、截图；无 shell、无写文件 | **28** | grant `context,tool_load,browser_observe,browser_act,browser_eval,browser_artifact,flow,ptc` |
 
-type BaseAgent struct {
-    LLM       llm.Engine
-    Publisher EventBus
-}
-```
+委派工具命名规则：内建为 `delegate_<agent>` —— `delegate_repo`／`delegate_coding`／
+`delegate_chat`／`delegate_devops`／`delegate_browser`／`delegate_meta`，全部 `tier=hot`；
+`delegate_meta` 额外 `serial`，`delegate_repo`／`delegate_chat` 为只读可并发。
 
-**结果收尾**（`internal/agents/result.go`）：
+### 3.2 Director 与 Planner 主循环
 
-- `FinalizeResult(agentName, task, exec ExecutorResult)`：基于 `ExecutorResult` 构建 `AgentResult`，生成分层的 `Summary`，并在文本超出预算时经 artifact 存储的 `summary.Reduce` 生成 `ArtifactRef`（见 10）。`FinalizeResultFull` 是为需要更丰富记录的调用方提供的变体。
-- `FormatForDirector(toolName, r AgentResult)`：将结果格式化后注入 Director 的工具结果槽——摘要文本外加 artifact 指针，绝不包含被卸载的全文。
-- `SetProjectPathProvider(fn)`：用于 artifact 项目 ID 计算的接线钩子。
+`internal/agents/director`（43 项）按职责分组：
 
-**设计要点**：
+| 分组 | 文件 | 职责 |
+|---|---|---|
+| 主循环 | `planner.go`、`planner_run.go`、`planner_llm.go` | `Planner` + `RunState` + `PlannerConfig`；单步 LLM 调用；检查点与恢复接线 |
+| 压缩 | `planner_compress.go` | 两处 `compression.OverThreshold` 调用（硬阈值 → 紧急压缩／终极压缩） |
+| 委派 | `planner_delegate.go`、`planner_delegation_budget.go`、`meta_handler.go` | 委派调度、未委派提醒、Custom Agent 注册表（`List`／`Names` 按字典序） |
+| 转向 | `planner_steer.go`、`planner_steer_interrupt.go` | 从 `steering.Mailbox` 取用户新指令，必要时打断流式输出 |
+| 容错 | `recovery.go`、`stop_kind.go`、`planner_provider_error.go` | 熔断与重试统计；停止原因词表；provider 错误归类 |
+| 状态 | `planner_memory.go`、`planner_rollout.go`、`planner_diag.go`、`metrics.go` | 记忆注入、rollout 写入、诊断与指标 |
+| 上下文 | `board_index.go`、`project_context.go`、`toolargs_progress.go`、`exit_payload.go`、`types.go` | 便签索引注入、项目上下文、工具参数流式进度、`agent_exit` 载荷、类型 |
 
-- `Name()` 返回 Agent 的唯一标识（snake_case 格式）
-- `Run()` 接收任务描述字符串，返回分层结果与完整的内部对话历史
-- `AgentResult.Memory` 包含 `IsSubAgent=true` 的完整对话记录，由 Director 注入主上下文
+Director 独有机制：
 
-#### 3.1.1 窄接口
+- **未委派提醒**：检测到连续只答不做时提醒委派，配额 3；耗尽后以 `plain_text` 收尾而非报错。
+- **熔断器**：`internal/recovery`（closed／open／half-open），阈值由 `[llm] circuit_breaker_threshold`
+  控制，**0 = 关闭**（默认关闭）。
+- **活动看门狗**：每次委派包在 `activity.WithIdleTimeout` 中（见 §3.9）。
+- **每轮预算**：`[agent] max_delegations_per_turn`（0 = 无上限）、`max_parallel_delegations`。
 
-`internal/agents/ports.go` 定义了按消费者划分的窄接口（端口与适配器模式）。每个 Agent 构造函数只声明它实际需要的接口；每个端口都由具体类型自然实现（无需任何适配器代码）：
+### 3.3 子 Agent 执行循环
 
-| 端口 | 实现者 | 用途 |
-|------|-------------|---------|
-| `EventBus` | `*messaging.MessagePublisher` | 事件发布（Publish + PublishWithMetadata） |
-| `PromptFormatter` | `*globalctx.GlobalCtx` | 向系统提示词追加环境/语言/自定义指令 |
-| `Env` | `*globalctx.EnvView` | 动态运行时环境视图（ProjectPath、FullYoloMode） |
-| `RepoContextStore` | `*globalctx.RepoContextStore` | 仓库摘要缓存——由 delegate_repo 写入，由 coding/browser 提示词构建方读取 |
-| `KnowledgeProvider` | `*knowledge.KnowledgeInjector` | 对话前知识检索/注入 |
-| `FileToolSet` | `*tools.FileOperationsTool` | read_file、list_dir、print_dir_tree、create_file、delete_file、rename_file |
-| `SearchToolSet` | `*tools.SearchOperationsTool` | grep 搜索 |
-| `SysToolSet` | `*tools.SystemOperationsTool` | run_bash |
-| `EditToolSet` | `*tools.ReplaceBlockTool` | 块替换编辑 |
-| `RepoToolSet` | `*tools.RepoOperationsTool` | semantic_search、代码骨架/片段、调用图 |
-| `FlowToolSet` | `*tools.FlowControlTool` | `agent_exit`、`ask_user_for_help` |
-| `Thinker` | `*tools.ThinkingTool` | 轻量推理工具 |
-| `DeepThinker` | `*tools.DeepThinkingTool` | 深度分析工具 |
-| `MicroAgentRunner` | `*tools.MicroAgentTool` | 隔离上下文的 micro-agent 子任务运行器 |
+`internal/agents/executor.go` 的 `RunAgentLoop(ctx, ExecutorConfig)` 是唯一执行循环：
 
-> 这些端口将 Agent 与 `globalctx.GlobalCtx` 巨型上下文解耦。注意 `FlowToolSet` 只提供流程控制工具（`agent_exit` / `ask_user_for_help`）；`delegate_*` 工具由 DirectorAgent 自行单独构建（见 4.4）。
+1. 步级重试（`[llm] step_retries`）＋指数退避；
+2. 步级压缩检查（`executor.go` 内两处 `OverThreshold`，位于重试循环内部）；
+3. 带 `llmTimeout` 的 LLM 调用，流式回调经 `ai_chunk` 事件推出；
+4. 抽 `<thought>` 块写入 thinklink；
+5. 纯文本回复 → 视配置注入提醒或结束；
+6. 工具调用交 `internal/agents/toolbatch` 分批并行；
+7. `agent_exit` 立即返回。
 
-### 3.2 DirectorAgent 编排器
+`Surface`（`internal/tools/surface.go`）是子 Agent 的**唯一**工具来源（旧的 `Adapters`
+列表已删除）。`agent_exit` 的终止判定只有一处：`exitpolicy.Terminate`
+（`internal/agents/exitpolicy/exitpolicy.go`）。`agent_exit` 的原始参数受
+`[agent] max_exit_payload_bytes`（默认 32768）硬上限约束，超限被拒绝并回提示让模型重写；
+`exit_payload.go` 做解析，`toolresult` 做收尾卸载。
 
-**DirectorAgent** 是整个系统的"大脑"，位于 `internal/agents/director.go`，负责：
-
-1. **任务评估**：分析用户意图，选择合适的子 Agent
-2. **委派调度**：通过工具调用将任务分发给子 Agent
-3. **结果聚合**：收集子 Agent 输出，整合为最终响应
-4. **流程控制**：状态管理、重试、熔断、上下文压缩协调
-
-Director 的主循环不再内联在 `Run()` 中：循环体位于 **`Planner`**（`internal/agents/director/planner.go` + `planner_run.go`），按步骤的工具执行由 `RunAgentLoop`（`executor.go`）经 `directorToolRunner` 适配器提供，`Run()` 现在是薄门面（`run()` → `Planner.Run()`）。
-
-#### 3.2.1 Director 结构（分组）
-
-```go
-type DirectorAgent struct {
-    BaseAgent
-
-    // ── 子 Agent 引用 ──
-    RepoAgent    *RepoAgent
-    CodingAgent  *CodingAgent
-    ChatAgent    *ChatAgent
-    // MetaAgent 已删除（ADR-15）：生成职责在 Python（plasma.pyz），Go 侧只有驱动器
-    plasmaGen    plasmaGenerator
-    DevOpsAgent  *DevOpsAgent
-    BrowserAgent *BrowserAgent
-
-    // ── 窄接口 / 工具集（ports.go，构造时注入）──
-    promptFmt   PromptFormatter
-    env         Env
-    files       FileToolSet
-    search      SearchToolSet
-    sys         SysToolSet
-    edit        EditToolSet
-    flow        FlowToolSet
-    thinker     Thinker
-    microAgent  MicroAgentRunner
-    deepThinker DeepThinker
-
-    // ── 安全与上下文 ──
-    guard     *tools.WorkspaceGuard
-    repoCtx   RepoContextStore
-    knowledge KnowledgeProvider
-    mcpClient *mcp.MCPClient
-
-    // ── 工具注册 ──
-    Adapters   []*tools.Adapter                // 暴露给 LLM 的 delegate_* + 认知工具
-    toolDefMap map[string]tools.ToolDefinition // 工具名 → tools.json 中的定义
-
-    // ── 动态 Agent 注册与集成切面 ──
-    metaHandler      *director.MetaAgentHandler     // plasma 生成的自定义 Agent（加载期 + 在线生成）
-    adapter          *DirectorAdapter               // 指标 + 恢复集成门面
-    llmClient        *llm.Client                    // 运行时引擎重解析
-    projectCtxLoader *director.ProjectContextLoader // 项目上下文加载（Phase 2a，带缓存）
-
-    // ── 内存与压缩 ──
-    currentMemory          *memory.ConversationMemory   // Run 期间的活动内存
-    pendingSubAgentMemory  *AgentResult                 // 待注入的最新委派结果
-    pendingSubAgentMu      sync.Mutex                   // 保护 pendingSubAgentMemory（并发委派）
-    injectSubAgentMemoryMu sync.Mutex                   // 保护并行委派对 currentMemory 的追加
-    compressor             *compression.ContextCompressor // 上下文压缩编排器（Phase 3-0）
-
-    // ── 超时与并发 ──
-    llmTimeout               time.Duration // 单次 LLM 调用超时（config [llm].timeout；默认 5 分钟）
-    delegateIdleTimeout      time.Duration // 委派活动感知空闲超时
-    delegateTotalTimeout     time.Duration // 委派总时长上限（0 = 不限）
-    maxParallelReadOnlyTools int           // 只读工具运行组的最大并行度
-
-    // ── 其他 ──
-    EnhancedCommanderCfg config.EnhancedCommanderConfig
-    thinkLink            *thinklink.Store       // 终极压缩日志（与 Director 同生命周期）
-    taskID               string
-    // 以及：maxSteps、metaRetryCount、customAgents（动态注册）
-}
-```
-
-> **注意**：`director.go` 内一条过时注释称 LLM 超时"默认 3 分钟"；实际生效的代码路径（`defaults.go`：`[llm].timeout = 5 * time.Minute`，以及 `cfg.LLM.Timeout > 0 → 否则 5 分钟` 的回退）使 **5 分钟**成为真实默认值。本文档以实际生效的代码为准。
-
-#### 3.2.2 委派工具链
-
-Director 通过 Adapters 向 LLM 暴露工具，其中核心是 6 个委派工具外加 artifact 取回工具：
-
-| 工具名 | 目标 Agent | 用途 |
-|-----------|-------------|---------|
-| `delegate_repo` | RepoAgent | 代码分析、语义搜索（标记为只读——在并行运行组内安全） |
-| `delegate_coding` | CodingAgent | 文件读写、代码编辑 |
-| `delegate_chat` | ChatAgent | 通用对话、讲解 |
-| `delegate_meta` | plasma 生成器 | 生成 → 编译 → 注册 → 首次执行（被禁止进入并行组） |
-| `delegate_devops` | DevOpsAgent | 系统操作、Shell 命令 |
-| `delegate_browser` | BrowserAgent | 浏览器自动化 |
-| `read_artifact` | — | 按 artifact ID 分页取回先前被卸载的 AgentResult |
-| `search_artifact` | — | 在 artifact 正文里做字面量搜索（行号与 `read_artifact` 的 `start_line` 同源） |
-
-#### 3.2.3 Director Run 流程
-
-```mermaid
-sequenceDiagram
-    participant User as User
-    participant CA as Yagent
-    participant COND as DirectorAgent
-    participant PL as Planner (RunState)
-    participant LLM as LLM API
-    participant TOOL as Tool/Sub-Agent
-    participant MEM as Memory System
-
-    User->>CA: Input task
-    CA->>COND: Run(ctx, task)
-    COND->>MEM: Load conversation history
-    COND->>PL: Planner.Run(ctx, PlanInput)
-    PL->>PL: Initialize RunState (Step=0)
-
-    loop Up to MaxSteps
-        PL->>LLM: Send messages + tool definitions
-        LLM-->>PL: Response (tool_calls/text)
-        alt tool_calls
-            PL->>TOOL: Execute tool batch (parallel read-only run groups)
-            TOOL-->>PL: Results (committed in original order)
-            PL->>MEM: Record tool_call/result
-            alt delegate_* completed
-                PL->>PL: Set PendingSubAgentMemory
-                PL->>MEM: Inject sub-Agent memory (IsSubAgent=true)
-            end
-        else text only
-            PL->>MEM: Record assistant response
-            PL->>PL: Determine stop reason
-            alt Needs more steps
-                PL->>PL: Continue loop (nudge if never delegated)
-            end
-        end
-        alt Consecutive LLM failures
-            PL->>PL: RecoveryHandler circuit breaker + backoff
-        end
-        alt Token budget exceeded after Tier 1
-            PL->>COND: Tier 2 emergency / Tier 3 ultimate compression
-        end
-    end
-
-    PL-->>COND: PlanResult (Text, Steps, StopReason)
-    COND-->>CA: AgentResult
-    CA-->>User: Final response
-```
-
-#### 3.2.4 容错机制
-
-LLM 故障处理状态已从 DirectorAgent 上提至 `director.RecoveryHandler`（`internal/agents/director/recovery.go`），经由 `DirectorAdapter` 门面访问：
-
-```go
-// internal/agents/director/recovery.go
-type RecoveryConfig struct {
-    MaxRetries                 int           // 步骤重试次数
-    LLMRetries                 int           // LLM 步骤级重试（来自配置 [llm].step_retries）
-    CircuitBreakerThreshold    int           // 0 = 禁用
-    CircuitBreakerResetTimeout time.Duration // 熔断器重置窗口
-}
-
-type RecoveryHandler struct {
-    config       RecoveryConfig
-    breaker      *recovery.CircuitBreaker // closed/open/half-open（internal/recovery）
-    stepFailures map[string]int           // stepID → 失败次数
-    consecutiveLLMFailures int            // 成功时不重置（保留旧语义）
-    lastLLMFailureTime     time.Time
-}
-```
-
-- **熔断器**：当连续 LLM 调用失败达到 `CircuitBreakerThreshold` 时，`IsCircuitBreakerOpen()` 为主循环设置闸门；恢复遵循半开（half-open）模式（`internal/recovery/circuit_breaker.go`）
-- **步骤重试**：无效的 LLM 响应经 `RetryWithBackoff` / `ComputeBackoff`（指数退避）重试当前步骤；重试次数来自 `config.LLM.StepRetries`
-- **瞬时故障检测**：`IsLLMFailureTransient(err)` 对可重试的网络/限流错误进行分类
-- **tool_call 配对修复**：`validateAndRepairToolCallPairs`（Director 侧）与 `repairToolCallPairsAfterTruncation`（内存侧）在截断或压缩后自动修复失配的 tool_call / tool_response 配对
-
-#### 3.2.5 DirectorAdapter（集成门面）
-
-`internal/agents/director_adapter.go` 是将 Director 与抽取出的 `director/` 子包组件（Phase 2/3 重构）粘合的门面：
-
-```go
-type DirectorAdapter struct {
-    metrics  *director.MetricsCollector  // LLM 耗时、工具调用计数、错误统计
-    recovery *director.RecoveryHandler   // 重试 + 熔断状态
-}
-```
-
-方法：`RecordLLMDuration`、`RecordLLMSuccess` / `RecordLLMFailure` / `RecordLLMFailureStats`、`IsCircuitBreakerOpen`、`LLMRetries`、`ConsecutiveLLMFailures`。DirectorAgent 以 `adapter *DirectorAdapter` 持有它，并同时持有 `llmClient *llm.Client`，用于运行时按 Agent/按工具的引擎重解析。`director/` 子包中的配套组件：
-
-- `metrics.go` — `MetricsCollector`：任务/工具调用计数、按来源错误统计、LLM 耗时、`Snapshot()`
-- `recovery.go` — `RecoveryHandler`（如上）
-- `project_context.go` — `ProjectContextLoader`：每会话加载一次项目上下文文件（内部缓存），外加 `ComputeProjectID`
-
-### 3.3 子 Agent 详解
-
-| Agent | 文件 | 核心工具集 | 说明 |
-|-------|------|---------------|-------|
-| **RepoAgent** | `repo.go` | semantic_search、query_code_skeleton、query_code_snippet、find_function_callee/caller、query_call_graph、read_file、search_by_regex | 经 MCP 调用 codeseek；将系统提示词放入 Human 角色消息（`SystemAsHuman`）以受益于提示词缓存；写入 `repoCtx` 摘要 |
-| **CodingAgent** | `coding.go` | create_file、search_replace_in_file、delete_file、rename_file、run_bash、thinking、micro_agent、deepthinking | 在系统提示词中接收 `repoCtx`；持有 Git checkpoint 配置 |
-| **ChatAgent** | `chat.go` | thinking、micro_agent、deepthinking | 无文件操作权限；纯对话 Agent |
-| **plasma 驱动器** | `plasma_meta.go` | —（无自己的 LLM 循环） | `Generate` → `Compile`/`Link` → 5a 结构夹具 → `Ratchet` → `Store.Put` → 注册 → 立即执行；生成策略在 Python 侧 |
-| **DevOpsAgent** | `devops.go` | run_bash、read_file、search_by_regex、文件操作 | 系统管理、日志分析、临时 Shell |
-| **BrowserAgent** | `browser_agent.go` | browser_* 工具（10 个） | 驱动 BrowserManager（go-rod、Headless Chrome） |
-
-#### plasma 生成契约（取代 MetaAgent 的 JSON 直出）
-
-Python 侧（`plasma/prompts/generate_seed.md`，P10 已落地）产出 5 字段最小 spec
-（`thinking` / `agent_name` / `agent_design` / `tools_used` / `task_for_agent`），Go 侧
-`plasma.Elaborate` 把它扩充成完整 IR，再由 `Compiler` 跑阶段 1–4（`internal/plasma`）。
-`ParseMetaAgentOutput` / `ExtractJSONObject` 已随 MetaAgent 一起删除 —— 解析器不再是
-"能不能装"的判据，判据是编译报告：`Link` 对活注册表复核工具名与能力位，5a 结构夹具验
-`agent_exit` 契约，`Ratchet` 给出档位（在线最高 `provisional`）。失败时把
-`report.Text()` 前几行写进 `diagnostics.json`，驱动 Python 带 `--fix` 重生成
-（`metaRetryCount` = 重生成轮数）。注册成功的 Agent 经 `registerCustomAgent` 成为
-`delegate_<name>` 工具，并立即执行一次以完成当前任务。
+其它执行期文件：`executor_steer.go`（步边界消费转向）、`spawn.go`/`spawner.go`
+（子 Agent 实例化与 `ExitSampling` 处理）、`tool_timeout.go`、`tool_budget.go`、
+`tool_logger.go`、`toolargs_progress.go`、`module_docs.go`（嵌套文档注入，最多 3 份 / 12 KB）、
+`diagnostics.go`、`deps.go`、`ports.go`（窄接口）、`types.go`。
 
 ### 3.4 委派模型
 
-> **注意（v2.0.0）**：早期版本描述了静态 `DelegationGraph` DAG（带 DFS 环检测与 Kahn 拓扑排序）。该设计已不在代码库中存在。委派如今**完全由 Director 暴露的 delegate 工具集合**定义，并由 Planner 状态机的 **RunState 计数器**守护（3.5）。不再保留任何 `DelegationGraph` 类型、DFS 校验或拓扑排序。
-
-```mermaid
-graph LR
-    COND[Director] --> REPO[Repo]
-    COND --> CODE[Coding]
-    COND --> CHAT[Chat]
-    COND --> META[Meta]
-    COND --> DEVOPS[DevOps]
-    COND --> BR[Browser]
-    META -. register .-> CUSTOM[delegate_x - MetaAgentHandler]
-    note over META: 生成策略在 Python；Go 侧是驱动器
+```
+Planner 的 toolbatch 调用 → directorToolRunner.Call（internal/agents/director_surface.go）
+  → 取并发槽（[agent] max_parallel_delegations，池子建在「这一轮 Run 的 toolRunner」上）
+  → activity 看门狗
+  → delegateTo（internal/agents/director_surface.go）
+       packDelegateTask（internal/agents/director.go）：蓝图散文 + 局部文档 + 便签索引 + context_refs
+    → SpawnForDelegation 新建子 Agent 实例 → 子 Agent 跑 RunAgentLoop
+  → 便签 / artifact / blueprint 落盘
+  → FormatForDirector 摘要经 outcome 载体回注 currentMemory
 ```
 
-**委派来源**：
+- **同步阻塞**：`delegateTo` 用 `withDelegationOutcome` 往 ctx 注入结果槽，子 Agent 同步跑完，
+  `recordDelegationOutcome` 回写，再 `injectSubAgentMemory` 注入记忆。
+- **并发槽**：`max_parallel_delegations` 默认 2，≤0 归一 2、>8 归一 8；嵌套委派
+  （Repo → devops）拥有自己的池子，父 Agent 不会等自己持有的槽。`YAGENT_CONCURRENCY=0`
+  是两层并发的统一关闭开关。
+- **超时**：`delegate_idle_timeout` 省略时推导为 `max(10m, [llm] timeout + 5m)`；
+  `delegate_total_timeout`（省略/0 → 20m，负值 = 显式不设上限）；排队等待上限 `delegate_queue_timeout`（默认 10m）
+  **只让排队的那一次调用失败**，已运行的委派继续且结果仍可用。
+- **生命周期**：`internal/agents/delegate_lifecycle.go`、`internal/llm/delegate_lifecycle.go`、
+  `internal/llm/delegate_queue_progress.go` 负责进度与事件。
 
-1. **内建 delegate 工具**——除定义于 `tools.json` 清单的 `delegate_browser` 外，其余 5 个在 `NewDirectorAgent()` 中以 `tools.NewAdapter("delegate_repo", ...)` 等方式内联创建（见 4.4）。每个闭包经 `executeCustomAgent` / `applyEnhancedCommander` 运行目标子 Agent，并通过 `takePendingSubAgentMemory` 将结果路由至内存注入。
-2. **动态 delegate 工具**——由 plasma 生成器（Python）设计，经 `plasma.LoadAll`（加载期，`metaHandler` + `Surface.Add`）或 `runMetaDesign`（在线生成）注册；它们在进程的剩余生命周期内成为永久的 `delegate_<name>` 工具。加载期按字典序装载，以便 prompt 前缀缓存跨进程稳定。
+### 3.5 Custom Agent 与 plasma 生成
 
-**委派生命周期与超时**（`internal/agents/activity/`）：每次委派调用都在一个活动感知的空闲超时监视器下运行：
+- `delegate_meta` 不再是「Meta-Agent 角色」，而是 **plasma trampoline 驱动器**：调用它即驱动
+  `plasma.pyz` 跑编译／校验流水线，Go 侧裁决、Python 侧提议（见 §13）。
+- 产出 Agent 名字必须 `snake_case`（`internal/plasma/compile.go` 的 `snakeCasePattern`；注释明写
+  「它要拼成 `delegate_<name>` 工具名，字符集受 provider 约束」）。
+- 注册后成为永久的 `delegate_<name>` 工具并进 system prompt 的 Custom Agents 段
+  （`director_surface.go` 的 `registerCustomAgent`、`customAgentSpec`、`runCustomAgent`）。
+- 相关文件：`plasma_meta.go`、`plasma_cli.go`、`plasma_load.go`、`plasma_gate.go`、
+  `plasma_behavioral.go`、`plasma_fixture.go`、`plasma_defaults.go`、`trampoline.go`。
 
-- `WithIdleTimeout(ctx, Options)` 创建受监视的上下文；工具启动、LLM 完成、显式 `Heartbeat(ctx, detail)` 调用都会刷新最近活动时间戳（轮询间隔默认 1 秒）
-- 空闲上限：显式设置 `config.Agent.DelegateIdleTimeout` 时生效，否则推导为 `max(10 min, llmTimeout + 5 min)`；总时长上限经 `DelegateTotalTimeout` 设置（0 = 不限）
-- 取消以 `IdleTimeoutError` / `TotalTimeoutError` 呈现，二者都携带实际的空闲/已用时长、最近活动类别（如 `tool:start:run_bash`）及其停滞时长，便于诊断
+### 3.6 只读工具并行
 
-**防空转守卫**：如果 LLM 从未委派就结束了步骤，Planner 会注入强制的"立即委派"提醒，至多 `maxNonDelegationPrompts = 3` 次（`RunState.NonDelegationPrompts`）；`DelegationAttempts` 跟踪每一次委派尝试（无论成败）。
+`internal/agents/toolbatch`（`plan.go` 规划 + `run.go` 执行）把同一步内**连续**的只读工具调用
+归并为运行组并发执行。判据只有一处：`tools.Adapter.IsReadOnly()`，由
+`!Spec.Mutates && !Spec.Serial` 派生。`[agent] max_parallel_readonly_tools` 默认 4
+（≤0 → 4，>8 → 8，1 = 严格串行）。同步工具（委派、`ask_user_for_help`、`agent_exit`）
+是**串行闸门**：阻塞到工具返回，其间不产生 rollout 更新。
 
-### 3.5 Planner 状态机
+### 3.7 停止与继续三层
 
-Director 的主循环状态现在是一个具体实现（此前文档将其标注为"设计规划"）：
+| 层 | 机制 | 实现 | 关键性质 |
+|---|---|---|---|
+| **A 暂停闸门** | 步边界等待，不取消 ctx | `internal/pause`（`From(ctx).Wait(ctx)`） | 恢复是原地继续，不丢上下文；HTTP `pause_task`／`continue_task`、TUI 暂停键 |
+| **B checkpoint 重放** | 终止路径只写一条 `agent_checkpoint`（只存派生不出的坐标） | `internal/agents/checkpoint.go`、`git_checkpoint.go`、`resume.go`、`resume_state.go`、`resume_delegation.go` | 恢复**不经过模型**，以同一 `call_id` 的第二条 tool output last-wins 交回，**零 token** |
+| **C 降级交接** | `assessReplay` 命中不可重放 → 程序生成交接报告 + `status=degraded` 便签 | `resume_delegation.go` | **降级不是 error**；`status` 词表刻意没有 `paused` |
 
-```go
-// internal/agents/director/planner.go
-type RunState struct {
-    Step                  int   // 当前主循环步骤
-    MaxSteps              int   // 步骤预算（原 a.maxSteps）
-    HasDelegated          bool  // 本次任务期间是否有 delegate 工具运行过
-    NonDelegationPrompts  int   // 迄今注入的强制提醒次数（上限 3）
-    DelegationAttempts    int   // 委派尝试次数（无论成败）
-    PendingSubAgentMemory *memory.SubAgentMemory
-    mu sync.Mutex // 在并发 ToolRunner.Call 路径上保护计数器
-}
+`internal/agents/resume.go` 的 `ScanResumeCandidates(dir)` 扫描 rollout 目录挑出带中断记录的
+会话候选（扫描在 agents，**不在 memory**）；`resume_delegation.go` 复用
+`compression.ResolveThreshold(model, 0)` 算重放预算。
 
-func (s *RunState) RecordDelegation(ok bool)
-func (s *RunState) SetPendingSubAgentMemory(m *memory.SubAgentMemory)
-```
+### 3.8 运行中转向
 
-主循环是 `director/planner_run.go` 中的 `Planner.Run(ctx, PlanInput) (PlanResult, error)`，经 `PlannerConfig` 接线：
+`internal/steering/steering.go`：`steering.Mailbox` 邮箱，单条上限 `MaxTextLen = 8000` rune，
+满则报 `ErrInterrupt` 触发流式丢弃（TUI 侧 `tui_stream_discard.go`）。投递路径：TUI
+`tui_steer.go`／HTTP `POST /api/steer_task`／ACP 无独立入口；消费点在
+`planner_steer.go`＋`planner_steer_interrupt.go` 与 `executor_steer.go`（子 Agent 同样可被转向）。
+设计细节见 `docs/steering-design.md`。
 
-- **注入的客户端**：`LLM LLMClient`、`Publisher EventPublisher`、`Journal ThinklinkStore`、`Rollout *memory.RolloutWriter`、`Tools ToolRunner`、`Prompts PromptBuilder`（均容忍 nil）
-- **压缩**：`Compressor *compression.ContextCompressor`，外加 `CompressEnable`、`CompressThreshold`、`CompressKeepTokens`、`UltimateCompressEnable`、`UltimateCompressKeepPlans`
-- **恢复 / 指标**：`Recovery *RecoveryHandler`、`Metrics *MetricsCollector`（同包类型）
-- **闭包注入**：`NormalizeMessages`（tool_call 配对修复）、`EstimateTokensFn`、`ConvertToolCallsFn`——`director` 子包不允许导入 `agents` 包，因此旧有辅助函数以函数字段注入
-- **调度**：`MaxParallelReadOnlyTools`（在上游经 `agents.NormalizeMaxParallelReadOnlyTools` 归一化）与 `IsParallelizableTool` 谓词；`ToolTimeout`（默认 120 秒——`delegate_*` 由门面应用专用的 10 分钟超时）
-- `LLMTimeout`：单次 LLM 调用超时（原 `a.llmTimeout`，默认 5 分钟）
+### 3.9 子包一览
 
-**停止原因**（`PlanResult.StopReason`）：`agent_exit`（显式退出工具）、`plain_text`（LLM 以文本答案结束）、`max_steps`（步骤预算耗尽）。
-
-```mermaid
-stateDiagram-v2
-    [*] --> running: Planner.Run(ctx input)
-    running --> tool_batch: LLM returns tool_calls
-    tool_batch --> running: results committed in original order
-    running --> running: text without exit - nudge up to 3x if never delegated
-    running --> plain_text: LLM final answer (no tool calls)
-    running --> max_steps: step budget exhausted
-    running --> agent_exit: agent_exit tool invoked
-    plain_text --> [*]: PlanResult
-    max_steps --> [*]: PlanResult
-    agent_exit --> [*]: PlanResult
-```
-
-### 3.6 只读工具并行执行
-
-在单个 Planner/Executor 步骤内，**只读且无副作用**的连续工具调用会被归并为一个"运行组"并发执行——这是自本架构文档上一版以来引入的调度机制。
-
-**规划**（`internal/agents/toolbatch/plan.go`）：
-
-```go
-type Segment struct {
-    Parallel bool   // 该段是否可并发执行
-    Indices  []int  // 该运行组内元素的下标
-}
-
-// 将 [0, total) 切分为最大运行组：一段连续的可并行下标构成一个
-// Parallel 段；不可并行的元素保持为单元素串行段。
-func Plan(total int, isParallelizable func(i int) bool) []Segment
-```
-
-**执行**（`internal/agents/toolbatch/run.go`）：
-
-```go
-// 运行一个段。并行段在至多 `parallel` 个 goroutine 间扇出（每个都经
-// guardedExec 包裹 panic 恢复）；串行段一次执行一个。onCommit 对每个元素
-// 恰好触发一次，且严格按原始下标顺序——无论完成顺序如何，内存追加、事件与
-// rollout 记账都保持确定性。提交门是"每个元素自己的一格就绪信号"而非整组
-// join：前序元素一算完就立刻提交，慢兄弟只挡它自己。
-func Run[T any](ctx context.Context, seg Segment, parallel int,
-    exec func(ctx context.Context, i int) T,
-    onCommit func(i int, res T))
-
-// RunWithHooks 是带两个回调的完整形态：OnCommit 有序（同上）；OnItemDone 在
-// 元素算完的当下、于该元素自己的 goroutine 上触发（不保证顺序、不等兄弟），
-// 供上层立刻发"某元素已完成"的事件。Run 等价于只填 OnCommit 的简写。
-func RunWithHooks[T any](ctx context.Context, seg Segment, parallel int,
-    exec func(ctx context.Context, i int) T,
-    hooks Hooks[T])
-```
-
-**可并行性谓词**：工具只有在满足以下条件时才参与并行运行组：其 `Adapter.IsReadOnly()` 为 true（见 4.1）、非交互式、且未被列入禁止清单。禁止清单目前包含 `agent_exit`（停止语义）与 `delegate_meta`（注册表副作用）——它们始终原位串行执行。内建委派工具中只有 `delegate_repo` 被标记为只读（`WithReadOnly(true)`）；`delegate_coding/devops/browser/meta` 则不然，因为 coding 写文件、devops 运行进程、browser/meta 具有会话级副作用。并行度由 `MaxParallelReadOnlyTools` 封顶：0/负数 → 默认 4，1 → 严格串行的急停开关（与旧版逐位一致），上限钳制到 8。
-
-**并发安全说明**（源自源码注释）：并行 delegate 闭包会在 `pendingSubAgentMemory` 与 `currentMemory` 追加上竞争；两者均有锁保护（`pendingSubAgentMu`、`injectSubAgentMemoryMu`），"最新写入胜出" / 按完成顺序记账的语义与串行时代一致。
+| 子包 / 文件 | 职责 |
+|---|---|
+| `internal/agents/activity` | 委派活动看门狗：`WithIdleTimeout` 派生空闲/总时长超时；暂停时需显式冻结 |
+| `internal/agents/exitpolicy` | Director 与子 Agent 共用的唯一 `agent_exit` 终止判定 |
+| `internal/agents/toolresult` | 工具结果收尾 Gate：超 `tool_result_max_tokens` 落 artifact 并回摘要行 |
+| `internal/agents/toolbatch` | 只读运行组规划 + 并行执行（无业务依赖的叶子包） |
+| `internal/agents/resume.go` 等 | 断点候选扫描与重放/降级判定（见 §3.7） |
 
 ---
 
 ## 4. 工具系统
 
-工具系统位于 `internal/tools/`，提供统一、安全的工具调用接口。
+### 4.1 toolspec 能力标签
 
-### 4.1 Adapter 模式
+`Spec`（`internal/toolspec/spec.go`）是工具元数据的**唯一声明处**，`Validate()` 强制
+其与 `schemas.json` 双向 1:1。
 
-**Adapter** 是工具系统的核心抽象，将函数包装为 LLM 可消费的工具定义：
+| 字段 | 说明 |
+|---|---|
+| `Effect` | 位掩码，23 个命名位：`fs_read, search_regex, code_semantic, code_graph, context, tool_load, cog_reflect, cog_subllm, cog_deep, cog_design, fs_write, shell, browser_observe, browser_act, browser_eval, browser_artifact, checkpoint, flow, delegate, external_read, external_write, skill, ptc`；零值在 `Validate()` 是致命错 |
+| `Frequency` | `Hot` / `Warm` / `Cold` —— 决定声明是否进 deferred 目录 |
+| `Mutates` / `Serial` | `IsReadOnly() = !Mutates && !Serial`，只读并发与串行闸门的唯一判据 |
+| `NeedsAuth` / `PathParams` | 授权路径走 `WorkspaceGuard`；不变量：`NeedsAuth == (Effect ∈ authEffects)` |
+| `Trunc` | `TruncNormal` / `TruncFirst` / `TruncProtected` → `ToPriority()` 0 / 1 / -1 |
+| `Display` | `DisplayFull` / `DisplayCompact` |
+| `Brief` | ≤40 rune（`maxBriefRunes`），deferred 目录里的一句话描述 |
+| `Build` | `func(*Deps) (ToolFunc, error)`，nil 即报错 |
+| `BlocksOnUser` | 要求 `Serial` + `Hot`（如 `ask_user_for_help`） |
+| `Callers` | `CallerDirect` / `CallerProgrammatic` / `CallerAll` —— PTC 回调准入 |
+| `ModelSlot`、`ResultPaths`、`ResultBudgetExempt`、`Audience`、`Available` / `Describe` / `Inline` | 模型档位、结果路径元数据、结果是否豁免预算、受众门控、动态可用性与展示 |
 
-```go
-// internal/tools/adapter.go
-type ToolFunc func(ctx context.Context, params map[string]interface{}) (interface{}, error)
+派生常量（`internal/toolspec/effect.go`）：
 
-type Adapter struct {
-    name        string
-    description string
-    fn          ToolFunc
-    schema      map[string]interface{}
-    guard       *WorkspaceGuard
-    readOnly    bool // 只读 / 无副作用元数据：该工具不修改任何共享状态
-                     // （文件、进程）；可安全进入并行运行组
-}
+- `writeEffects = FSWrite | Shell | BrowserEval | ExternalWrite`：命中即必须 `Mutates=true`；
+- `authEffects` 同集合：命中即必须 `NeedsAuth=true`；
+- `flowEffects = EffectFlow | EffectToolLoad`：**永远 Hot**，否则模型无法收尾；
+- `programmaticForbiddenEffects = Shell | Delegate | BrowserEval`：只能直接调用，PTC 脚本禁调。
+
+由此派生：并发（`IsReadOnly`）、授权（`authEffects`）、分档（`Frequency` + 每步声明预算）、
+截断（`Trunc`）、展示（`Display`/`Brief`）。**禁止按工具名手写 switch/白名单**，
+由 `scripts/check_no_manual_lookup.sh` 守卫。
+
+### 4.2 schemas.json 的 57 条工具
+
+`internal/toolspec/schemas.json` 顶层为 list，共 **57** 条 = 51 静态 + 6 个 `ptc_*`：
+
+| 族 | 工具名 | 数 |
+|---|---|---|
+| 文件读写改 + 目录/正则 | `read_file`, `create_file`, `search_replace_in_file`, `delete_file`, `rename_file`, `list_dir`, `print_dir_tree`, `search_by_regex` | 8 |
+| codeseek 语义 + 调用图（`RepoAll` = `code_semantic｜code_graph`） | `semantic_search`, `query_code_skeleton`, `query_code_snippet`, `find_function_callee`, `find_function_caller`, `query_call_graph` | 6 |
+| 认知族（`CogAll`） | `thinking`, `micro_agent`, `deepthinking`, `design` | 4 |
+| Shell | `run_bash` | 1 |
+| 流程控制（`flow`） | `agent_exit`, `ask_user_for_help` | 2 |
+| 委派（`delegate`） | `delegate_repo`, `delegate_coding`, `delegate_chat`, `delegate_devops`, `delegate_browser`, `delegate_meta` | 6 |
+| Git 快照（`checkpoint`） | `git_checkpoint_create`, `git_checkpoint_list`, `git_checkpoint_rollback` | 3 |
+| 浏览器（`browser_observe｜act｜eval｜artifact`） | `browser_status`, `browser_open`, `browser_inspect`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_type`, `browser_press`, `browser_scroll`, `browser_select`, `browser_tabs`, `browser_wait`, `browser_screenshot`, `browser_eval` | 14 |
+| 上下文/证据取回（`context`） | `read_note`, `list_notes`, `read_artifact`, `search_artifact`, `read_blueprint` | 5 |
+| 元工具 / 技能 | `load_tool`, `use_skill` | 2 |
+| PTC（`ptc`） | `ptc_help`, `ptc_write`, `ptc_edit`, `ptc_read`, `ptc_check`, `ptc_run` | 6 |
+
+实现分组（`internal/tools`）：`specs_file.go`、`specs_code.go`、`specs_cog.go`、
+`specs_flow.go`、`specs_browser.go`、`specs_ptc.go`、`specs_skill.go`，对应实现文件
+`file_operations.go`、`file_edit.go`、`search_operations.go`、`repo_operations.go`、
+`system_operations.go`、`flow_control.go`、`cognitive.go`、`deepthinking.go`、`design.go`、
+`micro_agent.go`、`cog_budget.go`、`browser_operations.go`、`ptc_operations.go`、
+`skill_operations.go`、`mcp_specs.go`。
+委派 / git 快照 / context 四工具的 Spec 在 `internal/agents/specs.go`（`registerDelegateSpecs`、
+`registerContextSpecs` 与 init 里的 checkpoint 三件套），`read_blueprint` 的 Spec 在
+`internal/agents/blueprint_tool.go`，`load_tool` 的 Spec 在 `internal/tools/surface.go`。
+
+### 4.3 工具面与基线快照
+
+- `tools.Surface`（`internal/tools/surface.go`）：按画像解析出该 Agent 的 `Adapter` 列表，
+  执行循环只问 `Surface.Lookup`。
+- `internal/toolspec/profiles.go`：`ProfileDirector` / `Coding` / `Repo` / `Chat` / `DevOps` / `Browser`
+  + `BuiltinProfiles()`，声明 grant/deny、`Promote`/`Demote` 重分档（**按工具的 hot/cold 列表
+  配置已删除**，重分档只在代码里）。
+- `internal/agents/testdata/tool_surfaces.golden`：6 个内建画像的**工具面快照**（每个 Agent 一行
+  `N tools grant=[…] deny=[…]`，随后逐工具一行 `tier=hot|warm|cold` 与 `ro`/`auth`/`serial`/`blocks`）。
+  改画像是必然让 golden 一起变，**那个 diff 就是评审物**；用 `-update` 重写。相关测试
+  `internal/agents/registry_gate_test.go`。`internal/toolspec/probe.go` 与
+  `internal/agents/director_surface.go` 的 `rebuildSurface` 是唯一重建入口。
+
+### 4.4 MCP 外部工具
+
+运行期发现的第三方 MCP 工具**不进** `schemas.json`、不进 golden、不进注册表：
+
+| 项 | 规则 |
+|---|---|
+| 命名 | `mcp__<server>__<tool>`（`internal/tools/mcp_specs.go` 的 `ExternalToolName`）；校验正则 `^mcp__[A-Za-z0-9_-]{1,59}$`，总长 ≤64 |
+| 默认标签 | `Frequency=Cold`（走 deferred 目录 + `load_tool`）、`Trunc=TruncFirst`（大体积可重取）、`Brief` = 描述首句截断 40 rune（`maxExternalBriefRunes`） |
+| 能力位 | 无 annotations 的第三方工具**一律落 `EffectExternalWrite`**（fail-safe），于是 `Mutates`/`NeedsAuth` 为真；有只读标注才落 `EffectExternalRead` |
+| 通道 | 只经 `Deps.ExternalSpecs` 到达 `Surface.rebuild()`，因此 1:1 对账、golden 探针、plasma 工具池不受污染 |
+| 账目 | `ExternalAccount{Total,Registered,Excluded,ByReason}` 记录发现/注册/拒收原因 |
+
+### 4.5 工具调用链
+
+`tools.Adapter.Call`（`internal/tools/adapter.go`）是唯一执行入口：
+
+```
+JSON 解析 → WorkspaceGuard.Check / RequestAuth（internal/tools/workspace_guard.go）
+  → 危险操作 user_confirm（internal/tools/user_confirm.go，走 user_help_needed/response 事件）
+  → 执行 fn
+  → Marshal → toolresult.Gate（internal/agents/toolresult/budget.go）
 ```
 
-**关键方法**：
+- `WorkspaceGuard.Check` 按 `EffectOf` 分派，只有三类分支：Shell / FSWrite / BrowserEval；
+  `EffectExternalWrite` 进入 `authEffects` 但尚无专属分派分支（已知缺口：声明与分派尚未对齐）。
+- **超预算卸载**：单条工具结果超 `[agent] tool_result_max_tokens`（默认 4000）时，全文落
+  artifact 并回一段 `TruncationNote`，模型可 `read_artifact` 取回。
+- `Adapter.IsReadOnly()` 由 `!Mutates && !Serial` 派生，被 `toolbatch` 并发判定与
+  委派槽判定共用。
+- `Adapter.ToToolDef()` 生成 LLM 声明，**必须按名字排序**，否则 provider 的前缀缓存逐条失效。
 
-- `NewAdapter(name, description, fn)`：创建适配器
-- `WithSchema(schema)`：设置 JSON Schema（链式选项）
-- `WithReadOnly(enabled)`：显式设置只读元数据（零值为 false；将有副作用的工具标记为只读是一个 bug）
-- `WithReadOnlyIfKnown()`：按工具名白名单自动标记——在 `tools.json` 批量注册点调用
-- `IsReadOnly()`：查询元数据（toolbatch 调度器使用）
-- `Call(ctx, input)`：执行工具调用，自动触发守卫检查
-- `ToToolDef()`：转换为 LLM 的 `ToolDef` 格式
+### 4.6 委派工具
 
-**工作流**：
+6 个 `delegate_*`（`internal/agents/specs.go` 的 `registerDelegateSpecs` 声明，
+`internal/agents/director_surface.go` 执行）：
+名称与内建画像 1:1；`delegate_meta` 另走 plasma 驱动器；`delegate_repo`/`delegate_chat` 为
+只读可并发；每个 `delegate_*` 都是**同步闸门**。Custom Agent 注册后追加 `delegate_<name>`。
 
-```mermaid
-sequenceDiagram
-    participant LLM as LLM
-    participant ADP as Adapter
-    participant GUARD as WorkspaceGuard
-    participant FN as Business Function
+### 4.7 浏览器工具
 
-    LLM->>ADP: Call(ctx, JSON input)
-    ADP->>ADP: Parse JSON to params
-    alt Dangerous operation
-        ADP->>GUARD: Check(toolName, params)
-        GUARD-->>ADP: needsAuth + reason
-        alt Authorization needed
-            GUARD->>GUARD: RequestAuth(ctx)
-            alt User rejects
-                GUARD-->>ADP: error
-                ADP-->>LLM: Error
-            end
-        end
-    end
-    ADP->>FN: fn(ctx, params)
-    FN-->>ADP: result
-    ADP->>ADP: Serialize to JSON
-    ADP-->>LLM: Result string
-```
+14 个 `browser_*`（`internal/tools/specs_browser.go` + `browser_operations.go`）经
+`internal/browserctl`（14 项）驱动仓库外的 `browser-control` 子进程，再由它控制真 Chrome（CDP）：
+`binary.go`（二进制解析）、`spawn.go`（进程启动）、`session.go`、`manager.go`、`policy.go`（安全策略）、
+`render.go`、`config.go`、`context.go`、`interfaces.go`。安全约束：`browser_eval` 属
+`authEffects`，需用户授权；`[browser]` 段配置启动参数。
 
-### 4.2 工具清单与装配
+### 4.8 PTC
 
-工具层**没有运行时注册表**：`internal/agents/tools.json` 只是清单，把清单变成工具集的是各 Agent 构造函数里的编译期 Go 代码。
+- 6 个工具 `ptc_help` / `ptc_write` / `ptc_edit` / `ptc_read` / `ptc_check` / `ptc_run`
+  （Spec 在 `internal/tools/specs_ptc.go`，实现在 `ptc_operations.go`）；
+  宿主内核在 `internal/ptc`（18 项），**本包不实现工具、不做 Gate**。
+- 开关：`[tools.ptc] enabled`（默认 false = 任何工具面都没有 `ptc_*`）；
+  `require_auth`（`ptc_run` 执行前要用户确认）、`timeout`（默认 60s）。
+- 路径：`internal/ptc/paths.go` 的 `rootDir = "/tmp/ptc"`（包内 var，**不是配置键**）→
+  `/tmp/ptc/u<euid>/<projectID>/<name>.py`，`namePattern ^[a-z0-9_]{1,40}$`（保留名 `ptc`）；
+  同目录另有 `<Dir>/.lock` 与自动生成的 `<Dir>/ptc.pyi`（`stub.go` 的 `RenderStub`，
+  从 manifest 生成 TypedDict 返回类型，头部注明勿手工编辑）。
+- **L0–L5 静态诊断**：L0 编译 · L1 护栏 · L2 结构 · L3 调用点 · L4 结果字段 · L5 预算预检；
+  `CheckSource` 只跑 L0–L5（`spawn runner --check`，**不执行**），`run.go` 的 `precheckSize`
+  是写入前 L5 预检。
+- 预算值（`internal/ptc/check.go` 的 `DefaultLimits()`，与 `internal/config/ptc.go`
+  的默认值逐项对齐）：`MaxScriptBytes=8192`、`MaxLines=300`、`MaxToolCalls=32`、
+  `MaxEmitBytes=16384`、`MaxResultBytes=262144`、`MaxDiagnostics=20`、`MaxDiagBytes=4096`、
+  `MaxCheckFailures=5`。
+- 子进程协议：`proc.go`（JSON-lines RPC 帧 + `frameLimit`）、`run.go`、`cache.go`（校验缓存）、
+  `edit.go`（原子编辑）、`manifest.go`、`diag.go`（`BudgetIssues`）。执行
+  子进程命令 `python3 -I -S -B` 加 `ptc_runner.py`。
 
-```go
-// internal/tools/adapter.go
-type ToolDefinition struct {
-    Name        string                 // 工具名（LLM 看到的名字）
-    Description string                 // 供 LLM 判断何时使用
-    Parameters  map[string]interface{} // JSON Schema
-}
-```
+### 4.9 上下文与证据取回工具
 
-装配链路：`tools.json` → `json.Unmarshal` 成 `[]tools.ToolDefinition` → 各 Agent 的 `lookupToolFunc` switch 按名字取 `internal/tools` 的执行函数 → `tools.NewAdapter(name, desc, fn).WithSchema(def.Parameters).WithReadOnlyIfKnown()` → `ExecutorConfig.Adapters` → `ToToolDef()` + `SortToolDefs()` 生成稳定的 `[]llm.ToolDef`。
+5 个（`internal/agents` 内实现，effect=`context`）：
 
-**要点**：
+| 工具 | 实现文件 | 作用 |
+|---|---|---|
+| `read_note` | `read_note_tool.go` | 读黑板书便签全文（分页） |
+| `list_notes` | `list_notes_tool.go` | 枚举便签（一行摘要） |
+| `read_artifact` | `read_artifact_tool.go` | 按 token 预算分页取回被卸载的全文 |
+| `search_artifact` | `search_artifact_tool.go` | 在 artifact 正文里按字面量搜索 |
+| `read_blueprint` | `blueprint_tool.go` | 读仓库蓝图的模块/散文段（另有 `blueprint_view.go`） |
 
-- **switch 未列举的名字会被静默跳过**：tools.json 里声明了、但该 Agent 没有对应 `case` 的工具，不会进入它的工具集（历史上 `thinking`、`query_call_graph` 在 Coding-Agent 上缺失即源于此）。
-- 只读元数据由 `WithReadOnly` / `WithReadOnlyIfKnown`（`knownReadOnlyTools` 白名单）声明，决定工具能否进并行批次（见 3.6）。
-- 顺序与哈希由 `SortToolDefs` 与 `ComputeToolDefsHash` 提供，保证系统提示词中的工具块稳定（利于 provider 端 prompt 缓存），无需逐名比对即可察觉"工具集已变化"。
-- 少量工具不走清单：Director 的 `delegate_*` 与 `read_note`/`read_artifact`、Coding 的 `git_checkpoint_*` 与知识工具都是就地 `tools.NewAdapter(...)` 构造。
+### 4.10 deferred tools 与 load_tool
 
-### 4.3 WorkspaceGuard
-
-**WorkspaceGuard**（工作区安全守卫）在执行前检查危险操作，确保操作留在工作区内：
-
-```go
-// internal/tools/workspace_guard.go
-type WorkspaceGuard struct {
-    workspacePath     string
-    confirmMgr        *UserConfirmManager
-    sessionAllowed    map[string]bool // 已获全会话授权的工具
-    sessionAllAllowed bool            // 本会话内所有工具均已授权
-    projectAuthorized bool            // 项目永久授权（来自 settings.json）
-    yoloMode          bool            // 跳过所有授权检查
-}
-```
-
-**危险工具列表**（v2.0.0 中保持不变）：
-
-| 工具名 | 检查类型 |
-|-----------|------------|
-| `create_file` | 路径在工作区内 |
-| `search_replace_in_file` | 路径在工作区内 |
-| `delete_file` | 路径在工作区内 |
-| `rename_file` | 路径在工作区内 |
-| `run_bash` | 命令检查 |
-
-**授权级别**（每次危险调用都自上而下求值）：
-
-| 优先级 | 级别 | 效果 |
-|----------|-------|--------|
-| 1 | **YOLO 模式** | 跳过所有授权检查 |
-| 2 | **项目永久授权**（`allow_all_project`） | 持久化到 settings.json；全部跳过 |
-| 3 | **会话全量授权**（`allow_all_session`） | 本会话内所有工具均获授权 |
-| 4 | **会话单工具授权**（`allow_session`） | 本会话内该工具获授权 |
-| 5 | **首次调用** | `RequestAuth(ctx)` 阻塞直至用户批准或拒绝 |
-
-### 4.4 委派工具
-
-六个内建 `delegate_<agent>` 工具均在 `NewDirectorAgent()` 中装配：其中 5 个以普通 `tools.NewAdapter` 实例的形式**内联构建**，闭包负责运行目标子 Agent（经 `executeCustomAgent` / `applyEnhancedCommander`，各自拥有独立的工具注册表、步骤预算、LLM 引擎与委派超时）；`delegate_browser` 则是 `tools.json` 清单中定义的唯一委派工具（见 4.5）。内联构建使 `delegate_repo.WithReadOnly(true)` 这类按工具定制成为可能：
-
-```go
-// internal/agents/director.go (abridged)
-delegateRepo := tools.NewAdapter("delegate_repo", "Delegate analysis task to Repo-Agent",
-    func(ctx, params) {...}).WithReadOnly(true)
-delegateCoding := tools.NewAdapter("delegate_coding", "Delegate coding task to Coding-Agent",
-    func(ctx, params) {...})
-// ... delegate_chat, delegate_devops, delegate_browser, delegate_meta
-```
-
-由 plasma 生成的自定义 Agent 经 `DirectorAgent.registerCustomAgent(ca *CustomAgent)` 注册，会额外创建一个 `delegate_<name>` 适配器并加入活动的工具面（`Surface.Add` 是唯一通道）；每次 `rebuildSurface` 会从 `metaHandler` 按字典序重新挂回，否则它们活不过一个 Run。
-
-### 4.5 核心工具列表
-
-**26 个工具定义**位于 `internal/agents/tools.json`（634 行），包含 `delegate_browser`（清单中定义的唯一委派工具）。另有 5 个委派工具在代码中注册（Director 内联），`read_artifact` 工具在 `read_artifact_tool.go`，以及 10 个浏览器工具在 `internal/tools/browser/`。
-
-| 类别 | 工具 | 说明 |
-|----------|------|-------------|
-| **文件操作** | `read_file` | 读取文件内容 |
-| | `create_file` | 创建新文件 |
-| | `search_replace_in_file` | 搜索并替换文本块 |
-| | `delete_file` | 删除文件 |
-| | `rename_file` | 重命名文件 |
-| **目录浏览** | `list_dir` | 查看目录内容 |
-| | `print_dir_tree` | 打印目录树 |
-| **搜索 / 分析** | `search_by_regex` | 正则表达式搜索 |
-| | `semantic_search` | 语义代码搜索（调用 codeseek） |
-| | `query_code_skeleton` | 获取代码骨架 |
-| | `query_code_snippet` | 获取代码片段 |
-| | `find_function_callee` | 查找某函数所调用的函数 |
-| | `find_function_caller` | 查找调用某函数的函数 |
-| | `query_call_graph` | 查询调用图 |
-| **系统** | `run_bash` | 执行 Shell 命令 |
-| **认知** | `thinking` | 轻量思考工具 |
-| | `micro_agent` | 隔离上下文的 micro-agent 子任务 |
-| | `deepthinking` | 深度分析（一级截断豁免） |
-| **交互** | `ask_user_for_help` | 请求用户帮助（confirm/select/input） |
-| | `agent_exit` | 退出 Agent 循环 |
-| **Git** | `git_checkpoint_list` | 列出检查点 |
-| | `git_checkpoint_create` | 创建检查点 |
-| | `git_checkpoint_rollback` | 回滚到检查点 |
-| **知识** | `consolidate_knowledge` | 整理知识 |
-| | `prune_history` | 清理历史知识 |
-| **Artifact** | `read_artifact`（代码中注册） | 按 ID 分页取回被卸载的子 Agent 输出 |
-| | `search_artifact`（代码中注册） | 在 artifact 正文里做字面量搜索 |
-| **委派**（代码中注册） | `delegate_repo` | 委派代码分析 |
-| | `delegate_coding` | 委派编码任务 |
-| | `delegate_chat` | 委派对话 |
-| | `delegate_meta` | 委派 Agent 设计 |
-| | `delegate_devops` | 委派运维任务 |
-| | `delegate_browser` | 委派浏览器操作（tools.json 中定义的唯一委派工具） |
-| **浏览器**（`internal/tools/browser/`，10 个工具） | `browser_navigate`、`browser_click`、`browser_scroll`、`browser_input`、`browser_cookies`、`browser_evaluate`、`browser_extract`、`browser_history`、`browser_pdf`、`browser_wait_element` | 无头浏览器自动化（全部 `browser_` 前缀；`registry.go` 为注册入口） |
+`[tools.deferred]` 段：`disable`（true = 每步都给全量声明，无目录、无 `load_tool`）、
+`budget_tokens`（每步声明预算，默认 2500；负值 = 不设预算仅按 `Frequency` 分档）。
+超预算的 `Warm` 工具按声明体积从大到小降级为 `Cold`。`Cold` 工具的声明只在 `load_tool`
+里按需加载；`flowEffects` 永远 `Hot`。目录条目由 `internal/config/deferred_tools.go` 与
+`internal/toolspec/queries.go` 提供，`load_tool` 的 `Spec` 与实现都在 `internal/tools/surface.go`
+（必须 `Hot` 且 `TruncProtected`，否则模型连「怎么取回 schema」都得先取回）。
 
 ---
 
 ## 5. LLM 引擎
 
-### 5.1 Engine 接口
+`internal/llm`（39 项，含 `scripted/`）是唯一的模型调用层。
 
-LLM 引擎抽象层，支持多种 LLM 提供商：
+### 5.1 Engine 接口与装饰器
 
-```go
-// internal/llm/engine.go
-type Engine interface {
-    GenerateContent(ctx context.Context, messages []Message, tools []ToolDef, opts *CallOptions) (*Response, error)
-    Model() string
-}
-```
+| 文件 | 作用 |
+|---|---|
+| `engine.go` | `Engine.GenerateContent(ctx, messages, tools, opts)` 单一签名 |
+| `engine_openai.go` | `api_format = "openai"` 兼容实现（OpenAI / DashScope / DeepSeek / vLLM / Ollama 等任何 OpenAI 兼容端点） |
+| `engine_anthropic.go` | `api_format = "anthropic"`：自研 Anthropic Messages 引擎（Extended Thinking） |
+| `tracing.go` | chat span 与 prompt/completion 正文，唯一观测起点 |
+| `messages.go` | `NormalizeMessages`、`MergeConsecutiveAssistants`、`repairToolCallPairs`（**少一条 tool 结果就是 provider 400**）、`dropEmptyMessages`、`ensureValidStart` |
+| `tool_arguments.go`、`toolargs_progress.go` | 工具参数流式解析与进度 |
+| `llm.go` | `Client`：`SetAgentProvider` / `GetAgentProvider` / `SetToolProvider` / `GetToolProvider` / `SwitchProvider`（受锁保护的运行期覆盖表） |
 
-**实现**：
+`Logging`、`Routing`、`Fallback` 都是**同签名装饰器**，可以层层包裹；`app` 的
+`assembly_test.go` 强制 RoutingEngine 包装不能丢。
 
-| 文件 | 实现 | 说明 |
-|------|----------------|-------|
-| `engine_openai.go` | `EngineOpenAI` | OpenAI 兼容接口（经兼容端点同样适用于 Claude/Gemini）；通过共享参数传递 `ReasoningEffort` |
-| `engine_anthropic.go` | `EngineAnthropic` | Anthropic 原生接口；支持思考块、缓存控制、`ReasoningEffort` 覆盖 |
-| `fallback.go` | `FallbackEngine` | 按权重排序的提供商故障转移（见 5.3） |
-| `llm.go` | `Client` | 客户端门面：引擎构建、按 Agent/按工具的引擎解析 |
-| `netretry.go` | — | 面向重试的瞬时网络错误分类 |
-| `messages.go` | — | 消息清理辅助：`NormalizeMessages`、`MergeConsecutiveAssistants`、`repairToolCallPairs`、`dropEmptyMessages`、`ensureValidStart` |
+### 5.2 双 api_format 与 provider
 
-### 5.2 消息与工具定义格式
+- provider = `api_base_url` + `api_key`（或 `api_key_env`，加载期展开一次），没有厂商专属客户端。
+- `reasoning_effort`：openai 侧原样透传并置 `thinking={type:enabled}`；anthropic 侧映射
+  `thinking.budget_tokens`（low／medium／high／max = 1024／8192／24576／32000，并把
+  `max_tokens` 抬到 budget+4096、`temperature` 强制 1.0）。
+- `temperature = 0` 恒等于「未设置」（字段被省略，交给服务端默认值）。
+- `max_tokens`：调用级覆盖 > provider 级 > 省略（anthropic 侧必填，兜底 8192）。
+- `context_window` **只影响 TUI 上下文进度条**；压缩阈值来自模型目录。
 
-#### 消息格式
+### 5.3 自动路由 RoutingEngine
 
-```go
-// internal/llm/engine.go
-type Message struct {
-    Role       Role       // system/user/assistant/tool
-    Content    string     // 文本内容
-    ToolCalls  []ToolCall // 工具调用（assistant 角色）
-    ToolCallID string     // 工具调用 ID（tool 角色的响应）
-    ToolName   string     // 工具名
-    Reasoning  string     // 思考/推理内容（DeepSeek 及类似模型）
+`internal/llm/router.go`：`TierFast` / `TierBalanced` / `TierHigh`、`ParseTier`、`WithTier` /
+`TierFrom`（ctx 传档）。`defaultBaselines`：devops = fast；repo／chat／coding／browser = balanced；
+meta／director = high（可被 `[routing.baselines]` 覆盖）。
 
-    IsAnchored       bool              // 锚定标志：true = 该消息永不被压缩
-    TruncationMarker *TruncationMarker // 记录某个工具结果曾被截断
-}
+`[routing] mode = "auto"`（空值也是 auto）启动时按内嵌 benchmark 目录给所有已配置模型打分，
+取 top = high-IQ、median = balanced、最低 = fast；每次委派先分类任务难度再选档，
+`deepthinking` 恒用高智档。打分口径是候选模型 benchmark 条目的严格交集、
+`ai_score = Σ(score × weight)`（DeepSWE / SWE-Bench Pro / GPQA Diamond 权重 1.5）。
+可打分候选 < 3 或交集为空时退化为 fixed 行为。`mode = "fixed"` 关闭路由；
+TUI 可在运行期切换并把该行写回配置。`app` 侧入口：`SetRoutingMode`、`GetRouteSnapshot`。
 
-type TruncationMarker struct {
-    ToolName       string // 如 "run_bash"、"read_file"
-    OriginalLen    int    // 原始内容长度（字节）
-    OmittedLen     int    // 被省略的字节数
-    TruncationPass int    // 0 = 首次截断，1+ = 再次截断
-}
+### 5.4 韧性与故障转移
 
-type CallOptions struct {
-    MaxTokens       int
-    Temperature     float64
-    StreamHandler   StreamHandler
-    ReasoningEffort string // 按调用覆盖；非空（"high"/"max"）时启用
-                           // DeepSeek 思考模式
-}
-```
+| 文件 | 机制 |
+|---|---|
+| `fallback.go` | provider／模型回退链：`fallback_providers` 支持简写（按声明顺序）与带 `weight` 的完整形式；需 `[llm] enable_fallback = true` |
+| `netretry.go` | 瞬时网络错误分类 + 指数退避（引擎级 `max_retries`，总请求数 = 值 + 1；SDK 内建重试被禁用） |
+| `call_timeout.go` | 单次调用超时（`[llm] timeout`，默认 10m；运行期优先级 TUI Alt+M 面板 > 配置 > 10m） |
+| `slow_call.go` | 慢调用观测 |
+| `stream_watchdog.go` | 流式看门狗（分层覆盖不同种类的静默，见 `[llm]` 的流式存活说明） |
+| `provider_error.go` | provider 错误归类，供压缩判据（`CompactionReasonProviderError`）与 Director 的 `planner_provider_error.go` 使用 |
+| `inflight.go` | 全进程在飞请求上限 `max_in_flight_requests`（默认 8；重试与流式都占槽） |
 
-#### 工具定义
+### 5.5 模型目录 models.json
 
-```go
-type ToolDef struct {
-    Type     string      // "function"
-    Function FunctionDef
-}
+`internal/models`（`catalog.go` 的 `Load` / `LoadFile` / `ContextWindow` / `Benchmarks`、
+`autoupdate.go`、`score.go`）：加载顺序 `~/.yagent/models.json` → 失败回退内嵌
+`dist/data/models.json`（`embed.go` 的 `//go:embed dist/data/models.json`）；
+`StartAutoUpdate` 在本地缺失或 mtime 超过一周时后台重下并热重载。
+按 完整 id → 裸名 → 模糊（Levenshtein）三级查找。唯一消费者是**上下文窗口**
+（压缩阈值与 TUI 进度条）与路由打分。
 
-type FunctionDef struct {
-    Name        string         // 工具名
-    Description string         // 工具描述
-    Parameters  map[string]any // JSON Schema
-}
-```
+### 5.6 provider 三级覆盖
 
-`TokenUsage` 额外跟踪特定提供商的缓存 token 记账（`CacheCreationInputTokens`、`CacheReadInputTokens`、`TotalInputTokens`），用于跨 OpenAI（缓存计入 `prompt_tokens`）与 Anthropic（缓存不计入 `input_tokens`）的缓存命中率指标。
+`config.Config.ResolveProvider(agentName, toolName)`（`internal/config/config.go`）：
+① `resolveToolProvider`（`[tools.llm.<tool>]`）→ ② `resolveAgentProvider`
+（`[agents.llm.<agent>]`，识别 director／coding／repo／chat／devops／browser／meta 七个名字）
+→ ③ `GetProvider`（`[global.llm]` 的 `use_provider`）。
+`[routing]` 的自动路由在这些静态设置之上；TUI 里手选的模型又在其上。
 
-### 5.3 多模型支持与回退
+### 5.7 scripted 引擎
 
-Yagent 支持为不同的 Agent 和工具配置不同的 LLM 模型：
-
-```
-配置层级：
-  1. 按 Agent 引擎（最高优先级）
-  2. 按工具引擎
-  3. 默认引擎
-```
-
-```go
-// 引擎解析（自动路由启用时按档位分派，未启用时透明回落到按 Agent 的提供商引擎）
-directorEngine   = llm.NewRoutingEngine(client, "director")
-codingEngine     = llm.NewRoutingEngine(client, "coding")
-microAgentEngine = client.GetToolEngine("micro_agent")
-```
-
-引擎可在运行时重新解析：Director 持有 `llmClient *llm.Client`，每轮开始处重建各 Agent 的 `RoutingEngine`（`refreshSubAgentEngines()`），使提供商覆盖与 auto/fixed 切换立即生效。这里必须保留 `RoutingEngine` 包装而不是裸提供商引擎——`RunAgentLoop` 靠 `llm.ResolveTierEngine` 的类型识别把 ctx 里的档位换成具体引擎，包装一丢自动路由静默失效（`model_routed` 事件照发、实际模型不变）。优先级：**TUI 设置的运行时覆盖 > 路由档位 > 配置里的 `[agents.llm.*].use_provider`**。手动选过一次模型是显式意图，压过档位（`routeCtx` 因此跳过分类，也不发 `model_routed`）；配置的静态 use_provider 仍让位给档位。换模型不要求任务空闲：`RunAgentLoop` 在入口就把 `RoutingEngine` 解成具体引擎，所以子 Agent 在**下一次委派**换新模型，Director 每个 step 现场解析、下一步即生效，正在飞的那次调用不变。
-
-**回退链**（`internal/llm/fallback.go`）：主引擎失败时，回退提供商按 `FallbackProvider.Weight` **降序**尝试（对 weight 做 `sort.SliceStable`）。每一次回退尝试都受相同的超时/重试设置约束。
-
-**优点**：
-
-- 简单任务使用低成本模型
-- 复杂推理使用高质量模型
-- Micro-Agent 可使用独立模型
+`internal/llm/scripted` 是确定性 `Engine`（生产与测试共用）：identity-keyed step replay、
+`CallsFor` / `Calls` 记录、`SetExhaust`。plasma 的阶段 5a 夹具、并发与压缩测试都跑它，
+import 约束由 `scripts/check_llm_scripted.sh` 守卫。
 
 ---
 
 ## 6. 内存系统
 
-### 6.1 ConversationMemory
+`internal/memory`（24 项）；**`LocalMemory` 与 `SharedMemory` 已删除**（见附录 C）。
 
-管理完整的对话上下文，支持多角色与子 Agent 分组：
+| 项 | 位置 | 说明 |
+|---|---|---|
+| `ConversationMemory` | `memory.go`、`context.go` | 多轮复用同一份内存；`IsSubAgent` 段落区分 Director 与子 Agent |
+| rollout 写侧 | `rollout_writer.go`、`rollout_types.go`、`rollout_stop.go` | Codex 兼容 JSONL，写 `~/.yagent/data/rollout/<projectID>/`；队列满则阻塞不丢；`rollout_types.go` 持有压缩判据与 stop_reason 常量（含 `CompactionReasonProviderError`） |
+| rollout 读侧与回放 | `rollout_reader.go`、`rollout_replay.go`、`rollout_convert.go`、`rollout_checkpoint.go` | `ReadRolloutForReplay(path, ReplayOptions) (*Replay, error)` |
+| 会话与上下文 | `rollout_sessions.go`、`rollout_ctx.go` | `generateSessionID`、`WithRolloutSessionID`、`DelegationIDFrom` |
+| 断点候选扫描 | **不在 memory**：`internal/agents/resume.go` 的 `ScanResumeCandidates(dir)`，配套 `resume_state.go`、`resume_delegation.go` | 见 §3.7 |
 
-```go
-// internal/memory/memory.go
-type ChatMessage struct {
-    Type       MessageType     // system/human/assistant/tool
-    Content    string
-    ToolCalls  []ToolCallData
-    ToolCallID *string
-    Timestamp  time.Time
-    Metadata   map[string]interface{}
-    IsAnchored bool            // 锚定标志：永不被截断丢弃
-
-    // 子 Agent 分组元数据
-    GroupID    string  // 同一次子 Agent 调用共享
-    ParentID   string  // 指向 Director 的 tool_call_id
-    IsSubAgent bool    // 快速过滤标志
-}
-
-type ConversationMemory struct {
-    Messages []ChatMessage
-    MaxSize  int // 默认 300 条消息
-}
-```
-
-**核心特性**：
-
-1. **自动截断**：超过 MaxSize 时移除最旧的非 system 消息
-2. **tool_call 配对修复**：`repairToolCallPairsAfterTruncation` 在截断后自动修复失配的 tool_calls
-3. **子 Agent 隔离**：`ToMessages()` 自动跳过 `IsSubAgent` 消息
-4. **子 Agent 注入**：子 Agent 完成后，Director 将其完整内存注入主上下文
-
-### 6.2 LocalMemory
-
-Agent 私有的消息内存，不跨 Agent 共享：
-
-```go
-// internal/memory/local.go
-type LocalMemory struct {
-    agentID  string              // 所属 Agent 的标识
-    messages []ChatMessage       // 私有消息历史
-    maxSize  int                 // 最大消息数（默认 200）
-    mu       sync.RWMutex
-    metadata map[string]interface{}
-}
-```
-
-**API**：`AddMessage`、`GetMessages`、`GetContext`、`Clear`、`Size`、`FilterByType`、`Trim(keepLast)`、`ToLLMMessages`，元数据 `Set/Get`。
-
-**用法**：
-
-- Agent 内部状态跟踪
-- 任务上下文缓存
-- 避免冗余的 LLM 调用
-
-### 6.3 SharedMemory
-
-跨 Agent 共享内存，带 KV 持久化与订阅（`internal/memory/shared.go`）：
-
-```go
-type SharedMemory struct {
-    messages    []ChatMessage
-    maxSize     int      // 默认 500（应用启动时以 100 构造）
-    subscribers []func(ChatMessage)
-    // 用于简单键值持久化的 KV 存储
-    kv  map[string]string
-    // 可选的周期性持久化
-    persistPath string
-    ...
-}
-```
-
-**API**：`AddMessage` / `Publish`、`GetMessages`、`GetContext`、`Subscribe(fn) -> 取消订阅`、`FilterByAgent`，KV 操作（`SetKey/GetKey/DeleteKey/HasKey`），以及 `EnablePersistence(interval, filePath)`（启动周期性保存 ticker），另有 `MarkDirty`、`Close`。
-
-**用法**：`RepoMemoryStore`（6.5）将其缓存持久化到 SharedMemory 的 KV 存储中。
-
-### 6.4 Rollout 录制
-
-每个任务都可录制成 Codex 兼容的 Rollout JSONL 文件（`internal/memory/rollout_writer.go`、`rollout_types.go`、`rollout_convert.go`）：
-
-- `RolloutWriter` 将 JSONL 事件流式写入任务日志目录；每个任务创建一个写入器（`DirectorAgent.createRolloutWriter`）
-- 经 `PlannerConfig.Rollout` 注入 Planner，并经 `memory.WithRolloutWriter(ctx, w)` / `GetRolloutWriter(ctx)` 注入工具执行
-- `rollout_convert.go` 将 LLM 消息/事件映射为 rollout 记录类型；`rollout_types.go` 定义线上格式
-
-### 6.5 知识管理
-
-#### KnowledgeInjector
-
-**职责**：在 Agent 对话执行前，从代码库检索相关知识并注入上下文。
-
-**位置**：`internal/knowledge/injector.go`（约 315 行）
-
-```go
-type InjectionContext struct {
-    UserMessage string   // 当前用户输入 / 任务描述
-    TargetFiles []string // 可选的目标文件路径
-    AgentName   string   // 触发 Agent（用于日志关联）
-    Domains     []string // 要搜索的知识域（repo / coding）；空 = 全部
-}
-
-type KnowledgeInjector struct {
-    mcpClient *mcp.MCPClient
-    cfg       config.KnowledgeConfig
-    publisher EventPublisher // 失败安全的发布事件（注入摘要）
-}
-```
-
-**工作流**：
-
-1. `BuildQuery(injCtx)` 构建检索查询
-2. 经 `mcpClient.KnowledgeSearch()`（codeseek MCP）检索相关代码片段与知识条目
-3. 按 `InjectionMinScore`（默认 **0.3**）过滤
-4. `FormatKnowledgeBlock` 格式化注入块，受 `InjectionMaxTokens` 约束
-5. 发布注入摘要事件（`context_loaded`）
-
-> **状态说明**：`Inject()` 目前会短路返回（`disabled := true`）——知识加载/注入被临时硬禁用，等待重新启用（源码中留有 TODO）。注入器 API 与配置保持原位。
-
-#### ConsolidationWorker
-
-**职责**：异步整理 Agent 执行期间产生的对话内存，提取可复用知识。
-
-**位置**：`internal/agents/consolidation_worker.go`（仍在 `agents` 包中；Phase 4-0 TODO 计划将其抽取到 `internal/memory/`）
-
-**设计**：单个后台 goroutine 从带缓冲的 channel（`channelBufferSize = 16`）消费整理请求，严格串行处理——不会有不受限的 goroutine 扇出。
-
-**工作流**：
-
-1. 监听 Agent 执行完成信号（整理任务）
-2. 从对话历史中摘要并提取知识（经 LLM）
-3. 将提取的知识写入仓库记忆存储，供日后检索
-4. 支持热重载配置
-
-#### RepoMemoryStore
-
-**职责**：缓存仓库级结构化记忆，避免重复分析相同的代码区域。
-
-**位置**：`internal/agents/repo_memory.go`
-
-```go
-type RepoMemoryStore struct {
-    repoID string              // 派生的项目 ID
-    shared *memory.SharedMemory // 底层 KV + 持久化
-    mu     sync.RWMutex
-    cache  string               // 缓存的仓库摘要
-    loaded bool
-}
-```
-
-**工作流**：
-
-1. 将代码分析结果（结构、依赖、关键函数）缓存为 SharedMemory 中的 KV 条目
-2. Agent 执行期间快速取回已有记忆
-3. 与 KnowledgeHook（`knowledge_hook.go`）协作，在对话过程中提取新知识点
+任务数据（与 rollout 分开）由 `internal/datamanager`（5 项，`data_manager.go` + `index.go`）负责：
+任务记忆 JSONL 读写 + 索引，5s 防抖刷盘（`NewDataManager` / `Start` / `FlushAll` / `Stop`）。
 
 ---
 
-## 7. 事件/消息系统
+## 7. 事件与消息系统
 
-### 7.1 发布-订阅架构
+### 7.1 发布订阅机制
 
-```mermaid
-graph LR
-    PUB[Publisher] --> DIS[Dispatcher]
-    DIS --> C1[Consumer 1 - TUI]
-    DIS --> C2[Consumer 2 - Web UI]
-    DIS --> C3[Consumer 3 - Logger]
+`internal/messaging`（10 项）：`message_publisher.go`（唯一发布口，统一盖 `DelegationID` 与 `Seq`）、
+`message_dispatcher.go`（每个 consumer 一条队列，`user_help_*` 等 critical 事件旁路不丢）、
+`message_consumer.go`、`message_event.go`（`Event` + `Clone`）、`consumers/`。
+客户端集成点是 `app.Yagent.IntegrateMessaging(dispatcher)`；HTTP 每个任务建一个 Dispatcher +
+WebSocketConsumer，`defer dispatcher.Shutdown()`。
 
-    style PUB fill:#e1f5fe
-    style DIS fill:#fff3e0
-    style C1 fill:#e8f5e9
-    style C2 fill:#e8f5e9
-    style C3 fill:#e8f5e9
-```
+### 7.2 22 个事件类型
 
-**核心组件**：
+`internal/protocol/agent_events.go` 的 `EventType` 常量（另有 `EventTypeRegistry`、
+`EventRenderHints`）：
 
-```go
-// MessagePublisher - 轻量发布者包装（internal/messaging/message_publisher.go）
-type MessagePublisher struct {
-    dispatcher *MessageDispatcher
-}
-func (p *MessagePublisher) Publish(eventType string, content interface{}, from string) error
-func (p *MessagePublisher) PublishWithMetadata(eventType string, content interface{}, from string, metadata map[string]interface{}) error
+| 分组 | 事件 |
+|---|---|
+| 模型与会话 | `model_info`、`status_update`、`thinking` |
+| LLM 调用与流式 | `llm_call_start`、`llm_call_end`、`ai_response`、`ai_stream_start`、`ai_chunk`、`ai_stream_end` |
+| 工具 | `tool_call_start`、`tool_call_result`、`tool_call_error` |
+| 上下文与外部服务 | `context_loaded`、`commit_context_loaded`、`mcp_server_status` |
+| 用户交互 | `user_help_needed`、`user_help_response` |
+| 任务生命周期 | `task_complete`、`task_paused`、`task_resumed`、`conversation_result`、`conversation_error` |
 
-// MessageDispatcher - 按消费者分发（internal/messaging/message_dispatcher.go）
-type MessageDispatcher struct {
-    mu      sync.RWMutex
-    entries []*dispatcherEntry // 每个消费者一个分发单元
-    stopped atomic.Bool
-    perConsumerBuf    int // 单消费者队列容量（默认 1000）
-    defaultMaxRetries int // 默认 3
-}
+### 7.3 消费者
 
-// 单个消费者的分发单元：过滤集 + 专用事件队列 + 关键事件旁路
-type dispatcherEntry struct {
-    id     string
-    types  map[EventType]struct{} // nil/空 = 订阅全部
-    ch     chan *Event            // 普通事件（非阻塞发送，满则丢弃）
-    critMu sync.Mutex
-    crit   []*Event               // 关键事件旁路（FIFO，绝不丢弃；上限 4096）
-    wake   chan struct{}          // 容量 1，旁路唤醒信号
-    dropped atomic.Int64          // 丢弃事件计数器
-    lastWarn atomic.Int64         // 丢弃告警限速器
-}
-```
+`internal/messaging/consumers/` 只剩 2 个：`tui.go`（`TUIConsumer`，读 stdin 写 stdout）与
+`websock.go`（`WebSocketConsumer`）。**ACP 不注册 TUIConsumer**——`internal/acp/runner.go`
+自己 `RegisterConsumer(s)` 并加 `newPermissionConsumer`，因为注册 TUIConsumer 会把
+JSON-RPC 通道吃掉。
 
-**数据流**：
+### 7.4 protocol 与 agent-events.yaml
 
-1. Agent 经 Publisher 发布事件（`Publish` / `PublishWithMetadata`）
-2. Dispatcher 将事件类型与各消费者的过滤集匹配，推入该消费者的**专用队列**
-3. **普通事件**为非阻塞发送；消费者队列满时事件被丢弃并计数（丢弃告警限速为每消费者 ≤1 次/秒）
-4. **关键事件**——用户交互循环（`user_help_needed` / `user_help_response`）——完全绕过队列（互斥锁 + 切片 FIFO，防御性上限 4096 且满时丢最旧），**绝不丢弃**
-5. 顺序性：单个消费者内各分类（普通/关键）保持 FIFO；跨分类或跨消费者无顺序保证
-6. 生命周期：事件 channel 永不关闭（并发发送会 panic）；停机改为经 `stopped` 标志排空
-
-### 7.2 事件类型
-
-协议定义在 `internal/protocol/agent_events.go`（383 行，由 `protoc-gen-yagent` 生成）：
-
-| 事件类型 | 说明 | 用途 |
-|------------|-------------|----------|
-| `model_info` | 模型信息 | 启动时广播当前模型 |
-| `llm_call_start` | LLM 调用开始 | 监控/计时 |
-| `llm_call_end` | LLM 调用结束 | 监控/统计 |
-| `ai_response` | AI 响应 | 展示给用户 |
-| `tool_call_start` | 工具调用开始 | 进度展示 |
-| `tool_call_result` | 工具调用结果 | 进度展示 |
-| `tool_call_error` | 工具调用错误 | 错误处理 |
-| `context_loaded` | 上下文已加载 | 进度展示 |
-| `commit_context_loaded` | 提交学习器上下文已加载 | 新增：提交知识加载进度 |
-| `ai_stream_start` | 流式响应开始 | 流式 UI |
-| `ai_chunk` | 流式数据块 | 流式 UI |
-| `ai_stream_end` | 流式响应结束 | 流式 UI |
-| `user_help_needed` | 需要用户帮助 | 权限请求（关键旁路） |
-| `user_help_response` | 用户答复 | 权限决策（关键旁路） |
-| `conversation_error` | 对话错误 | 错误处理 |
-| `conversation_result` | 对话完成 | 任务完成 |
-| `status_update` | 状态更新 | 新增：粗粒度状态流转 |
-| `thinking` | 思考内容 | 思考展示 |
-| `task_complete` | 任务完成 | 新增：任务终止信号 |
-
-每种事件类型都附带类型化的 payload 结构（如 `ToolCallStartData`、`CommitContextLoadedData`），以及 `ask_user_for_help` 使用的 `InteractionType` 枚举（`confirm` / `select` / `input`）。
-
-### 7.3 子包结构
-
-消息系统现在包含一个子包：
-
-| 子包 | 内容 | 说明 |
-|------------|----------|-------------|
-| `internal/messaging/consumers/` | `tui.go`、`websock.go` | TUI 消费者、WebSocket 消费者 |
-
-核心文件：`message_publisher.go`、`message_dispatcher.go`、`message_consumer.go`、`message_event.go`。
-
-> **注意（v2.0.0）**：原 `bus/` 与 `peer/` 子包已不存在；基于 channel 的分发与点对点消息已被移除并合并进 `MessageDispatcher` + `MessagePublisher`。
+`protocol/` 目录只有 `README.md`、`agent-events.yaml`、`agent-events.schema.json`、
+`go/agent-events.go`、`ts/agent-events.ts`、`ts/render-mapping.ts`（**没有 `schema/` 目录**）。
+名义 SSOT 是 `agent-events.yaml`，生成器 `scripts/protoc-gen-yagent`；但当前
+`agent-events.yaml` 已落后于代码（缺 `model_routed`、`context_*_compressed`、`thinklink_entry`），
+且 `internal/protocol/agent_events.go` 虽标 `DO NOT EDIT` 却含手写类型，
+**不能整体重跑生成器**。运行期事实源是 `internal/protocol/agent_events.go`。
 
 ---
 
 ## 8. 上下文压缩引擎
 
-### 8.1 包布局
+`internal/compression`（13 项）：`compressor.go`（第一档编排）、`emergency.go`（第二档）、
+`truncate.go`（`OverThreshold` 与 token 预算辅助）、`truncate_results.go`（阈值常量）、
+`threshold.go`（阈值解析）、`options.go`（`DefaultOptions`）。
 
-上下文压缩实现于独立的 `internal/compression/` 包（Phase 3-0 从原 `agents/context_compressor.go` 与 `agents/emergency_compressor.go` 抽取而来）：
+### 8.1 阈值
 
-| 文件 | 内容 |
-|------|----------|
-| `compressor.go` | `ContextCompressor` 编排器：`ShouldCompress`、`ApplyEmergency`、`ApplyUltimate`；`UltimateCompressionStats` |
-| `emergency.go` | `EmergencyCompressMessages`、`ExtractThoughtAndPlanBlocks`、`summarizeBlocksWithLLM`、`EmergencyCompressionStats`、二级常量 |
-| `priority.go` | `toolTruncationPriority(toolName) int` — 每种工具的截断优先级 |
-| `truncate.go` | `TruncateToTokenBudget(content, keepTokens)`、`EstimateMessagesTokens(messages)` |
-| `truncate_results.go` | `TruncateToolResultsToBudget(messages, maxTokens, keepTokens)`、`ContextCompressionStats`、`TruncatedToolInfo`、一级常量 |
-| `compressor_test.go`、`context_compressor_test.go`、`emergency_compressor_test.go` | 单元 + 回归测试 |
+| 项 | 事实 |
+|---|---|
+| 软阈值 | `min(模型目录 limit.context × 0.75, context_compression_threshold)`；都无值才 120000。解析优先级：`YAGENT_COMPRESS_THRESHOLD`（调试覆盖）→ 配置 → 目录 → `DefaultContextCompressionThreshold`（120000） |
+| 硬阈值 | `min(180000, limit.context × 0.90)`（`DefaultContextCompressionHardThreshold`）；低于软阈值时被抬到软阈值 |
+| API | `ResolveThreshold(model, configured)`、`ResolveThresholdInfo(model, configured) *ThresholdInfo{Soft,Hard,SoftSource,HardSource,Window}`、`ResolveThresholds`；`Source ∈ {env, configured, catalog, default, soft}` |
+| 触发判定 | **唯一实现 `truncate.go` 的 `OverThreshold(messages, prefix, threshold)`（严格大于）**；调用点 4 处：`internal/agents/executor.go` 两处、`internal/agents/director/planner_compress.go` 两处 |
+| 计量口径 | 上一步 `Usage.TotalInputTokens` + 本地估算 |
 
-**编排器**：
+适用范围：Director 与 Repo／Coding／DevOps／Browser；**Chat 与 Meta 永不压缩**。
 
-```go
-type ContextCompressor struct {
-    engine               llm.Engine      // LLM 摘要引擎（二级）
-    agentName            string          // Agent 名（用于 LLM 摘要与日志）
-    thinkLink            ThinkLinkStore  // 窄的 thinklink 接口（三级重建来源）
-    clearPendingSubAgent func()          // 可选钩子：重置时清除待注入的子 Agent 内存
-}
+### 8.2 三档压缩
 
-func NewContextCompressor(engine llm.Engine, agentName string,
-    thinkLink ThinkLinkStore, clearPendingSubAgent func()) *ContextCompressor
+| 档 | 触发 | 做法 | 实现 |
+|---|---|---|---|
+| 一档：规则截断 | 软阈值 | 把超预算的工具结果按 `Trunc` 优先级截断（保留 `tool_result_keep_tokens`，默认 200 token） | `compressor.go` + `truncate_results.go` |
+| 二档：紧急压缩 | 硬阈值 | 对 Thinklink 的 Thought & Plan 块做 LLM 摘要，替换历史 | `emergency.go` |
+| 三档：终极压缩 | 硬阈值 + 开关 + 非空 thinklink 存储 | 用 thinklink 日志**重建**上下文（保留 `ultimate_compression_keep_plans` 个 Thought & Plan，0 = 全保留） | `compressor.go` + `internal/thinklink` |
 
-func (c *ContextCompressor) ShouldCompress(messages []llm.Message, threshold int) bool
-func (c *ContextCompressor) ApplyEmergency(ctx context.Context, messages []llm.Message,
-    threshold int, mem *memory.ConversationMemory) ([]llm.Message, *EmergencyCompressionStats)
-func (c *ContextCompressor) ApplyUltimate(messages []llm.Message, threshold int,
-    mem *memory.ConversationMemory, keepPlansLimit int) ([]llm.Message, *UltimateCompressionStats)
-```
+### 8.3 开关与参数
 
-Director 持有一个 `ContextCompressor`（`compressor` 字段），经 `NewContextCompressor` 构建时使用它写入日志的同一个 `thinklink.Store` 实例——Planner 的日志写入与压缩期间的重建读取看到的是完全相同的数据。
-
-**三级流水线**：
-
-```mermaid
-flowchart TD
-    A["Token estimate exceeds threshold (120k default)"] --> B["Tier 1: TruncateToolResultsToBudget"]
-    B --> C{"Within budget?"}
-    C -->|Yes| OK["Proceed with step"]
-    C -->|No| D["Tier 2: ApplyEmergency<br/>(extract Thought & Plan blocks, LLM summary)"]
-    D --> E{"Within budget?"}
-    E -->|Yes| OK
-    E -->|"No, or LLM summary failed"| F["Tier 3: ApplyUltimate<br/>(rebuild context from thinklink journal)"]
-    F --> G{"Loop guard:<br/>keepPlans-- and retry"}
-    G --> H{"Still over budget?"}
-    H -->|Yes| G
-    H -->|No| OK
-    G --> I["Extreme case: hard-truncate rebuilt content"]
-    I --> OK
-```
-
-### 8.2 三级之一：工具结果截断
-
-`TruncateToolResultsToBudget(messages, maxTokens, keepTokens)` 通过截断过往工具结果的载荷，把消息列表压到 token 预算以内——工具结果是长存内容中价值最低的部分：
-
-- **优先顺序**（`toolTruncationPriority`）：优先级 **0** 的工具（`create_file` 等批量输出操作）最先截断；其次为优先级 **1**；优先级 **-1** 的工具（如 `deepthinking`）**永不截断**
-- 每条被截断的工具结果保留 `keepTokens` 个 token（默认 `DefaultToolResultKeepTokens = 200`），经 `TruncateToTokenBudget` 实现
-- 被截断的消息打上 `TruncationMarker` 标记（工具名、原始/省略长度、截断轮次），使预算逻辑在重复多轮间保持幂等
-- 返回聚合的 `ContextCompressionStats`：原始/压缩后/节省 token、节省百分比、逐条截断记录（工具名、保留/省略 token）
-
-只要估算 token 数超过阈值，该级就在 Planner 主循环中于每次 LLM 调用前运行；不触碰 system/user/assistant 消息或锚定消息。
-
-### 8.3 三级之二：紧急压缩
-
-当仅靠截断仍不足时，`ApplyEmergency` 围绕 Director 的 Thought & Plan 块重构对话：
-
-1. **提取**：从 assistant 消息中提取全部 `Thought & Plan` 块（`ExtractThoughtAndPlanBlocks`）
-2. **摘要**：块数足够时，`summarizeBlocksWithLLM` 让 LLM 生成紧凑摘要——输入上限 20,000 token（`emergencySummaryInputTokens`），输出上限 2,000 token（`emergencySummaryMaxTokens`）；LLM 不可用时降级为确定性拼接
-3. **保留近期**：最近 `DefaultEmergencyCompressKeepLastN = 3` 个 Thought & Plan 块逐字保留
-4. **覆盖**：内存被覆盖为单条 user 消息，其中包含原始任务输入、摘要块与保留的 Thought & Plan 块
-
-`EmergencyCompressionStats` 记录原始/压缩后/节省 token、提取与摘要与保留的块数、是否使用了 LLM 以及原因。会调用 `clearPendingSubAgent` 钩子，避免在途的子 Agent 结果被注入重置后的内存。
-
-### 8.4 三级之三：终极压缩
-
-当前两级仍不足（或反复失效/震荡）时，`ApplyUltimate` 从 **thinklink 日志**（9）重建上下文——该日志实时记录全部用户输入与 Thought & Plan 块：
-
-1. `thinkLink.RebuildPrompt(keepPlans)` 生成全新的 user 消息：顶部的重置说明、完整的用户输入列表（最后一条标注 `[CURRENT TASK]`）、以及按时间顺序排列的 Thought & Plan 块（`[TP-n]` 编号）
-2. **循环保护**：重建最多保留 `keepPlans` 个 Thought & Plan 块；若重建后的上下文仍超预算，则 `keepPlans--` 再次重建——逐步牺牲较旧的规划细节
-3. **极端回退**：连单个 Thought & Plan 块都放不下时，对重建内容硬截断（stats 中 `Truncated: true`）
-
-`UltimateCompressionStats` 记录原始/压缩后/节省 token、日志总块数、保留的 `KeptPlans`、保留的用户输入数以及是否触发硬截断。随后内存被覆盖为一条锚定的重置 user 消息，日志的摘要化可在后续步骤继续。保留块数可经 `UltimateKeepPlans` / `UltimateCompressionKeepPlans` 配置预先封顶（0 = 全部保留）。
-
-### 8.5 关键参数与热重载
-
-| 参数 | 默认值 | 层级 | 含义 |
-|-----------|---------|-------|---------|
-| `DefaultContextCompressionThreshold` | 120,000 | 一级及以下 | 触发压缩的 token 估算值 |
-| `DefaultToolResultKeepTokens` | 200 | 一级 | 每条被截断工具结果保留的 token 数 |
-| `DefaultEmergencyCompressKeepLastN` | 3 | 二级 | 逐字保留的最近 Thought & Plan 块数 |
-| `emergencySummaryInputTokens` | 20,000 | 二级 | LLM 摘要的最大输入 token |
-| `emergencySummaryMaxTokens` | 2,000 | 二级 | LLM 摘要的最大输出 token |
-| `DefaultMaxEntries`（thinklink） | 200 | 三级 | 日志条目容量（淘汰：最旧优先，首条用户输入锚定不动） |
-| `MaxParallelReadOnlyTools` | 4（钳制 ≤8） | 调度 | 只读运行组并行度（1 = 急停开关） |
-
-**接线**（`ExecutorConfig` / `PlannerConfig`）：压缩按调用方选择性开启——`EnableContextCompression`、`ContextCompressionThreshold`、`ToolResultKeepTokens`、`UltimateThinkLink compression.ThinkLinkJournal`（nil 即禁用三级）以及 `UltimateKeepPlans`。Director 从 `config.EnhancedCommanderConfig` 透传这些配置。
-
-**运行时配置生效**：`EnhancedCommanderConfig` 载有 `Enable`、`EnableContextCompression`、`ContextCompressionThreshold`、`ToolResultKeepTokens`、`EnableUltimateCompression`（默认 **true**）、`UltimateCompressionKeepPlans` 与 `MaxParallelReadOnlyTools`。阈值或保留预算的变更在下一个 planner 步骤生效；结构性变更（如引擎/提供商映射）经 Director 的 `llmClient` / `refreshSubAgentEngines()` 触发引擎重解析。
+| 配置键 | 说明 |
+|---|---|
+| `[enhanced_commander] enable_context_compression` | 总开关（默认 **true**；显式 false 关闭主动压缩） |
+| `[enhanced_commander] context_compression_threshold` | 软阈值覆盖（省略 = 120000） |
+| `[enhanced_commander] tool_result_keep_tokens` | 一档截断后保留的 token（默认 200） |
+| `[enhanced_commander] enable_ultimate_compression` | 第三档开关（默认 true；显式 false 真正关闭） |
+| `[enhanced_commander] ultimate_compression_keep_plans` | 重建时保留的 Thought & Plan 数（0 = 全部） |
+| `YAGENT_COMPRESS_THRESHOLD` | 调试用环境变量，优先级最高 |
+| `[agent] tool_result_max_tokens` | 单条工具结果写入侧预算（默认 4000，超则落 artifact） |
 
 ---
 
 ## 9. Thinklink 日志
 
-`internal/thinklink/` 实现终极压缩的支撑存储——一个滚动日志，实时记录原始用户输入与 Director 的 Thought & Plan 块，使对话能在三级压缩或上下文重置之后**从零重建**。
+`internal/thinklink`（4 项）= `thinklink.go`（存储）+ `thoughtplan.go`（Thought & Plan 解析）。
 
-### 9.1 数据模型
+| 项 | 事实 |
+|---|---|
+| 存储 | `Store`：`AddUserInput`、`AddThoughtPlan`、`Snapshot`、`Seed`、`Len`、`Count`、`NewStore(maxEntries)`；环形容量 `DefaultMaxEntries = 200` |
+| 抽取 | `ExtractThoughtBlocks` / `SplitThoughtBlocks`：正则匹配 `<thought>…</thought>`，把块与正文分离 |
+| 解析 | `ParseThoughtPlan` → `ThoughtPlan{Goal, Step, Reason, Plan []PlanItem}`；计划项状态 `[x]` 完成 / `[>]` 进行中 / `[ ]` 待办 / `[-]`；`PlanStatus.Marker()` 回写 |
+| 校验 | `ThoughtPlan.Validate()` 返回问题列表：定界符成对、每轮恰一块、`goal` 与 `reason` 非空、至多一条 `[>]` |
+| 用法 | 是 Director 与子 Agent **计划数据的唯一来源**，也是第三档（终极）压缩的**重建原料**（`RebuildPrompt(keepPlans)`） |
+| 已知痛点 | 解析失败不报错、只静默丢失——块被吞掉后重建材料随之缺失 |
 
-```go
-// internal/thinklink/thinklink.go
-type Kind int
-const (
-    KindUserInput   Kind = iota // 用户的原始输入
-    KindThoughtPlan             // Director 的 "## Thought & Plan" 块
-)
-
-type Entry struct {
-    ID        string    // 条目 ID（时间戳 + 序号）
-    Kind      Kind      // 条目种类
-    Content   string    // 逐字内容
-    Timestamp time.Time // 记录时间
-    Step      int       // 记录时 Director 的步骤号（不适用时为 0）
-}
-
-type Store struct {
-    mu         sync.RWMutex
-    entries    []Entry
-    idSeq      uint64
-    maxEntries int // 容量上限（条数）；淘汰时最旧优先
-}
-
-func NewStore(maxEntries int) *Store                          // maxEntries <= 0 → DefaultMaxEntries (200)
-func (s *Store) AddUserInput(content string, step int) (Entry, bool)
-func (s *Store) AddThoughtPlan(content string, step int) (Entry, bool)
-func (s *Store) Snapshot() []Entry                            // 线程安全的拷贝
-func (s *Store) Len() int
-func (s *Store) Count(kind Kind) int
-func (s *Store) RebuildPrompt(keepPlans int) string
-```
-
-### 9.2 机制
-
-- **追加式日志**：Planner 记录每条用户输入（`AddUserInput`）与每个发出的 Thought & Plan 块（`AddThoughtPlan`），并附带当前步骤号；条目只追加——绝不改写
-- **容量管理**：超过条目上限（默认 200）时按最旧优先淘汰，**但第一条 `KindUserInput` 条目永不淘汰**（最初的任务意图绝不能丢失）
-- **`RebuildPrompt(keepPlans)`** 将重建上下文渲染为单条 user 消息：
-  - 顶部说明：上下文已因终极压缩被重置
-  - 全部已记录的用户输入按序列出，最后一条标注 `[CURRENT TASK]`
-  - 全部（或至多 `keepPlans` 个）Thought & Plan 块按时间顺序列出，以 `[TP-n]` 编号并附时间戳
-  - `keepPlans <= 0` 保留全部块
-
-### 9.3 集成
-
-- **生产者**：Director/Planner 在主循环期间实时写入日志（经 `ThinkLinkStore` 窄接口；`PlannerConfig.Journal`）
-- **消费者**：`ContextCompressor.ApplyUltimate` 经 `ThinkLinkStore` 读接口（`executor.go` 中的 `ThinkLinkJournal`）调用 `RebuildPrompt`
-- **单一事实来源**：`DirectorAgent.thinkLink` 与 `ContextCompressor.thinkLink` 字段引用**同一个** `*thinklink.Store` 实例——每个 Director 恰好一份日志，与 Director 同生命周期（跨任务累积）
-- **TUI 可见性**：可在终端经 thinklink 全屏组件（`tui_thinklink_fullscreen.go`）检视日志
+事件侧有 `thinklink_entry`（未登记进 `protocol/agent-events.yaml`，见 §7.4）。
 
 ---
 
 ## 10. Artifact 存储
 
-`internal/artifact/` 实现子 Agent 输出分层：当子 Agent 的完整结果文本过大、无法注入 Director 上下文时，它被写为磁盘上的 **artifact**，仅返回紧凑摘要加一个引用。
+`internal/artifact`（10 项）：`store.go`、`format.go`、`summary.go`、`gc.go`。
 
-### 10.1 数据模型
+| 项 | 事实 |
+|---|---|
+| 摘要预算 | `summary.go` 的 `DefaultBudgetTokens = 500`（**token 口径**，非字节）；`Reduce(fullText, id, budgetTokens)` 产出摘要 + 是否截断 |
+| 格式 | `schemaVersion = 2`：写侧恒 2、读侧 1／2 都认；v2 = front-matter（JSON）+ 原文 body（`encodeArtifact` / `decodeArtifact` / `splitFrontMatter`） |
+| ID 形态 | `Ref{ID, CharCount}`；ID 形如 `{8 位日期}-{6 位时间}-{8 位 hex}`（`idPattern`）；落盘路径 `{root}/{projectID}/{id}.json`，`projectIDPattern ^[A-Za-z0-9_]{1,128}$` 防目录穿越 |
+| 读写 | `NewStore(root)` / `DefaultStore()`、`Save` / `SaveWithKind` / `UpdateSummary` / `Load` / `LoadMeta` / `List` / `LoadFullText` / `TotalLines`；流式读避免大文件全量进内存 |
+| 取回 | 工具 `read_artifact`（按 `[artifact] read_max_tokens` 默认 2000 分页）与 `search_artifact`（整答 `search_max_tokens` 默认 2500，最多 200 命中） |
+| GC | `gc.go`：按 `[artifact] ttl`（0 = 永不删）与 `max_files_per_project`（0 = 无配额）清理，两者默认都关；**仍被便签或消息引用的 artifact 不豁免 GC** |
+| 卸载点 | ① 委派结果超摘要预算（`internal/agents/result.go`）；② 单条工具结果超 `tool_result_max_tokens`（`internal/agents/toolresult/budget.go`） |
+
+---
+
+## 11. Blackboard 便签
+
+`internal/blackboard`（14 项）：`board.go`、`note.go`、`handoff.go`、`index.go`、`resolve.go`、
+`context.go`、`gc.go`。
+
+| 项 | 事实 |
+|---|---|
+| 一次委派 = 一张便签 | 便签**正文就是交付物全文**；front-matter 是 `Handoff` 结构（`handoff.go`）；`noteSchemaVersion = 2` |
+| 索引派生 | `index.go` 的 `BuildIndex(boardID, opts)` **每次调用重扫磁盘**，索引不进 `ConversationMemory`、不进 rollout——这是它能在压缩后幸存的唯一原因 |
+| 索引常量 | 锚点前缀 `IndexHeaderPrefix = "## Board Index ("`（幂等识别）；`DefaultIndexMaxNotes = 12`、`DefaultIndexLineChars = 160`；`IndexOptions{MaxNotes, LineChars}`，`IndexOptionsFromConfig` 负责 0 语义换算（`MaxNotes == 0` 表示**不生成索引**） |
+| 读写 API | `WriteNote(NoteInput)`、`ReadNote(boardID, ref)`、`ListNotes(boardID, agent, maxEntries)`；目录 `NotesRootDir()` / `BoardDir` / `AgentDir`，写入走 `AtomicWrite` |
+| 工具面 | `read_note` / `list_notes`（`context` 族，`Warm`，`Callers: CallerAll`；`read_note` 结果豁免结果预算闸门，`list_notes` 不豁免） |
+| 配置 | `[blackboard] index_max_notes`（0 关索引）、`index_line_chars`（0 不裁剪）、`summary_max_runes`（默认 1200）、`ttl`（默认 168h）、`max_notes_per_board`（默认 200） |
+| 清理 | `gc.go` 按 ttl 与每板上限回收，`context.go` 负责注入用的索引上下文 |
+
+`context_refs` 在委派参数里是**强调而非准入**：引用指向不存在的便签不会被拒绝，只是被忽略。
+
+---
+
+## 12. Blueprint 仓库知识
+
+`internal/blueprint`（39 项）是**唯一的仓库级持久知识写入通道**（KV 仓库记忆与知识注入已于
+2026-10-22 整体删除）。
+
+| 项 | 事实 |
+|---|---|
+| 两层 | **派生层**（目录骨架/依赖边/原子知识，`scan*.go` + `derive.go` + `fold.go` + `merge.go` + `index.go` + `atom.go` + `freshness.go`）**不落盘**，每次从仓库现算；**持久层**（散文，`prose.go` / `section.go` / `doc.go` / `store.go`）落盘 |
+| 唯一写通道 | `agent_exit.blueprint[]` → `internal/agents/blueprint_commit.go`；落盘只发生在 Repo/Coding 完成接缝 |
+| 版本轮转 | `revisions.go`：`RevisionsKeep = 5`，文件名 `20060102T150405Z-<4 位随机 hex>.md`（字典序即时间序）；`SaveRevision` / `ListRevisions` / `RevisionsDir`；失败只告警不 panic（「删错了必须有 Undo」） |
+| 位置 | 真相源 `~/.yagent/data/blueprint/{projectID}/blueprint.md`；工作区副本只在 `export_path` 非空时写出，且那份是幂等导出，**永不是可写源** |
+| 读通道 | `read_blueprint` 工具（`internal/agents/blueprint_tool.go`、`blueprint_view.go`）+ 常驻注入 `[blueprint] inject_into = ["director","repo","coding"]`（`index_max_tokens` 默认 1000，`prose_budget_tokens` 默认 1500） |
+| 守卫 | `guard.go`（写入前校验）、`gc.go`、`display.go`、`prosepath.go` |
+| 叶子性 | 只依赖 `internal/projectid` 与 `internal/util`，由 `scripts/check_blueprint_leaf.sh` 守卫 |
+
+---
+
+## 13. Plasma
+
+Plasma = **Go 机制层**（`internal/plasma`，35 项）+ **Python 策略层**（顶层 `plasma/`，纯标准库
+zipapp，打包为 `dist/bin/plasma.pyz`）。分工铁律：**Go 裁决、Python 提议；LLM 调用与流式始终在
+Go，Python 全程不接触 provider、不持密钥、不碰工作区**。设计全文见
+[docs/plasma-architecture.md](plasma-architecture.md)。
+
+### 13.1 internal/plasma 关键文件
+
+| 文件 | 作用 |
+|---|---|
+| `compile.go` | `Compiler{Palette, EscalationApproved}`：`Compile` 跑阶段 1–4，`loadReport` 跑 1–3；横幅常量 `LLMTimeoutMin/Max`、`MaxStepsMin/Max = 1/500`、`ParallelToolsMax = 8` |
+| `elaborate.go` | 最小 spec → IR |
+| `ir.go`、`diag.go` | IR 结构与诊断码表（单一来源，`PLS-0xx…7xx`） |
+| `consistency.go` | 阶段 4：prompt↔schema 参数名对账 + `tokenutil.EstimateTokens` + `ThoughtPlan.Validate` |
+| `palette.go` | `PlasmaPalette`：Palette 是只读族，与 `ValidateDynamic`/`ValidateProfile` 同源 |
+| `fixture.go`、`fixture_workspace.go` | 阶段 5a：自动生成夹具并用 `llm/scripted` 跑 |
+| `link.go`、`store.go`、`manifest.go` | `LoadLink`、store 落盘/读取、能力码清单（发布给 Python） |
+| `grade.go`、`report.go`、`suggest.go`、`proposal.go`、`telemetry.go` | 评分、报告、建议、提案落盘、遥测 |
+| `render.go`、`workdir.go` | 渲染与 trampoline 工作目录 |
+
+### 13.2 六阶段编译与加载期
+
+| # | 阶段 | 判据来源 | 码族 |
+|---|---|---|---|
+| 1 | **Parse** | IR schema + 归一化 | PLS-0xx |
+| 2 | **Resolve** | 活注册表 `MatchNames`（did-you-mean） | PLS-1xx |
+| 3 | **Typecheck** | `PlasmaPalette` + 动态校验同源 + knob 范围 | PLS-2xx |
+| 4 | **Consistency** | prompt↔schema 参数名、token 估算、`ThoughtPlan.Validate` | PLS-3xx |
+| 5 | **Verify** | 5a 自动生成夹具 + `llm/scripted`（离线）；5b 真 LLM（**只离线**） | PLS-5xx |
+| 6 | **Emit** | `util.AtomicWrite` + sha256 + grade + 夹具不可变 | PLS-6xx |
+
+**加载期**（不是阶段）：store → 重算 hash → 复核阶段 2–3 → `LinkPlan` → `Surface.Add`；
+加载期**不跑阶段 4**（不做 token 计数），hash 漂移则拒载（PLS-7xx）。
+
+### 13.3 trampoline 与工作目录
+
+`workdir.go`：Go 与 Python 双向交换靠**工作目录里的 JSON 文件 + 退出码**。
+退出码契约：`0` 完成、`1` 业务失败、`2` 用法错、`3` 超时被杀、**`4` = 需要一次 LLM 采样**
+（`ExitSampling`，正常信号而非协议错误）。文件：`req.json` / `manifest.json`（Go 写）、
+`state.json` / `llm_req_NNN.json` / `bundle.json`（Python 写）、`llm_resp_NNN.json` /
+`diagnostics.json`（Go 写）。工作目录建在系统临时目录（`os.TempDir` 下 `plasma-*`，0700），
+**不落用户仓库**。Go 侧驱动器：`internal/agents/plasma_meta.go`、`trampoline.go`、`spawner.go`。
+
+### 13.4 plasma/ Python 策略层
+
+| 文件 | 作用 |
+|---|---|
+| `__main__.py`、`cli.py` | zipapp 入口与子命令分发 |
+| `generate.py` | 生成候选 Agent 包 |
+| `author_fixtures.py` | 自动编写结构夹具 |
+| `judge.py` | 评判候选质量 |
+| `explain.py` | 解释编译/诊断码 |
+| `evolve.py` | 离线进化：遥测 → fitness → 候选 → 编译/夹具/评判 |
+| `propose.py` | 运行期提议入口（由 `delegate_meta` 驱动） |
+| `contract.py`、`manifest.py`、`sampling.py`、`state.py` | 契约校验、清单读写、LLM 采样请求封装、状态文件 |
+| `prompts/generate_seed.md` | 生成阶段的种子提示词 |
+| `testdata/contract/`、`tests/` | 契约夹具与 6 个测试模块（`test_contract`、`test_evolve`、`test_generate`、`test_judge`、`test_offline`、`test_propose`） |
+
+### 13.5 CLI
+
+打包 `scripts/build_plasma.sh` → `dist/bin/plasma.pyz`（同步性由
+`scripts/check_plasma_pyz_sync.sh` 守卫）。Go 侧子命令（`cmd_plasma*.go`）：
+`yagent plasma compile|test|sample|manifest|list|promote|propose|evolve`
+（还有 TUI 内的 `tui_plasma.go` / `tui_proposals.go` 入口）。
+
+---
+
+## 14. 外部服务集成
+
+### 14.1 codeseek
+
+| 项 | 事实 |
+|---|---|
+| 形态 | Rust 子模块 `codeseek/`（独立的 Cargo + TypeScript 工程）：代码索引、语义检索、调用图 |
+| 通信 | MCP（stdio JSON-RPC）。服务端每个 MCP 工具都**重新 exec 自身二进制**跑对应 CLI 子命令：stdout/stderr 分离捕获，成功只取 stdout 再 `from_str` → pretty 重排进单个 text 块；日志全部走 stderr 保证 stdout 纯 JSON |
+| 分发 | `dist/bin/codeseek` 由 `//go:embed dist/bin/*` 内嵌，启动时解到 `~/.yagent/bin/codeseek` |
+| 配置 | `[codeseek] binary_path`（空 = 用解出的内嵌二进制；两者都没有则 MCP 关闭，Agent 退回纯文件工具）、`mcp_args = ["serve","--mcp"]`、`request_timeout`（秒，≤0 → 30） |
+| 暴露给模型的工具 | 6 个：`semantic_search`、`query_code_skeleton`、`query_code_snippet`、`find_function_callee`、`find_function_caller`、`query_call_graph`（`RepoAll` 能力位） |
+| 索引未就绪 | 见 §14.3 的 `ErrIndexBuilding` |
+
+### 14.2 browser-control
+
+`dist/bin/browser-control`（内嵌，解到 `~/.yagent/bin/`）是独立子进程，负责启动与控制真 Chrome
+（CDP）。Yagent 侧封装在 `internal/browserctl`（`manager.go`、`session.go`、`spawn.go`、
+`binary.go`、`policy.go`、`render.go`、`config.go`、`context.go`、`interfaces.go`）。
+`[browser]` 段**必须显式写 `enabled`**（布尔无默认值），且两个二进制都存在；否则
+`delegate_browser` 降级为「不可用 + 原因 + 修复建议」。
+
+### 14.3 MCP 客户端（internal/mcp）
+
+`internal/mcp`（7 项）：`client.go`、`manager.go`、`protocol.go`。
+
+| 项 | 事实 |
+|---|---|
+| 传输 | 只经 stdin/stdout 的 JSON-RPC 与子进程通信，带握手重试退避；**代码里没有 HTTP／SSE transport** |
+| 启动 | `Manager.Start` 只**同步 spawn** 子进程；`initialize` / `tools/list` 异步，启动绝不等 MCP |
+| 配置 | `[mcp] enable`（kill-switch `YAGENT_MCP=0`）、`startup_timeout`（只限 tools/list 发现）、`reconnect_backoff`（5s 起倍增到 5m）、`max_reconnects`（默认 3，耗尽即 offline）、`max_tools_per_server`（默认 40，按名字排序截断）、`status_line`/`status_max_lines` |
+| 每 server | `[[mcp.servers]]`：`name`（成为工具名前缀，`codeseek` 保留）、`command`/`args`/`env`、`enabled`、`request_timeout`、`working_dir`、`allow_write`（写类工具默认**根本不注册**）、`read_only`（无 annotations 也信任为只读的名字）、`tools`/`exclude` 白名单 |
+| 未就绪语义 | `IsAlive` 只反映 `alive && !stopped`；`initialized=false` 时 `CallTool` 直接返回 `ErrIndexBuilding` + `IndexBuildingMessage`（提示改用 `read_file`/`list_dir`/`search_by_regex`/`print_dir_tree`）。因此**「正在建索引」与「initialize 永久失败」在客户端层不可区分** |
+
+---
+
+## 15. 表示层
+
+### 15.1 TUI
+
+`internal/tui`（123 项）+ `common/`（6）+ `components/`（28）+ `layout/`（1，`engine.go`）。
+入口 `internal/tui/tui_helpers.go` 的
+`StartTUI(taskFilePath, *app.Yagent, *http.TaskManager, *datamanager.DataManager, *config.Config)`。
+Bubble Tea **v2**。
+
+| 分组 | 关键文件 |
+|---|---|
+| 模型与视图 | `tui_model.go`、`tui_update.go`、`tui_update_keys.go`、`tui_update_commands.go`、`tui_update_tasks.go`、`tui_update_timeline.go`、`tui_update_system.go`、`tui_update_autocomplete.go`、`tui_view.go`、`render.go`、`tui_body.go`、`tui_chrome.go`、`types.go` |
+| 交互 | `tui_keymap.go`、`tui_completion.go`、`tui_fzf.go`、`tui_search.go`、`tui_tabs.go`、`tui_dialogs.go`、`tui_history.go`、`tui_tasks.go` |
+| 生命周期 | `tui_resume.go`／`tui_resume_list.go`／`tui_resume_stop.go`、`tui_steer.go`、`tui_stream_discard.go` |
+| 面板 | `token_panel.go`、`latency_panel.go`、`compress_panel.go`、`tui_dashboard.go`、`tui_startup_cards.go` |
+| 引导向导 | `setup.go`、`setup_embed.go`、`setup_keys.go`、`setup_presets.go`、`setup_render.go`、`setup_screens.go`（`tui.RunSetup`） |
+| 专题面板 | `tui_plasma.go`、`tui_proposals.go`（plasma 与提案）、`tui_thinklink_fork.go`、`tui_thinklink_fullscreen.go`、`tui_timeline_fullscreen.go`（thinklink 与时间线） |
+| 问答（`ask_user_for_help`） | `ask_budget.go`、`ask_keys.go`、`ask_panel.go`、`ask_reader.go`、`ask_state.go`、`ask_wrap.go` |
+| profile | `tui_profile.go`、`tui_profile_create.go` |
+| 基础 | `i18n.go`、`styles.go`、`anim.go`、`dim.go`、`common/`、`components/`、`layout/` |
+
+任务运行中再次提交会走 steering 邮箱（`tui_tasks.go`），不再静默丢弃。
+
+### 15.2 HTTP 与 WebSocket 服务
+
+`internal/http`（10 项）：`server.go`、`task_manager.go`、`task_executor.go`、`task_gate.go`、
+`websocket.go`、`types.go`。端点共 **12 条**（`internal/http/server.go`）：
+
+| 方法 | 路径 | handler |
+|---|---|---|
+| GET | `/ws` | 匿名（melody 广播） |
+| POST | `/api/start_task` | `handleStartTask` |
+| POST | `/api/load_task` | `handleLoadTask` |
+| GET | `/api/task_status` | `handleTaskStatus` |
+| POST | `/api/cancel_task` | `handleCancelTask` |
+| POST | `/api/pause_task` | `handlePauseTask` |
+| POST | `/api/continue_task` | `handleContinueTask` |
+| POST | `/api/steer_task` | `handleSteerTask` |
+| GET | `/api/memory` | `handleGetMemory` |
+| DELETE | `/api/memory` | `handleClearMemory` |
+| GET | `/api/memory/:type` | `handleGetMemoryByType` |
+| GET | `/api/history` | `handleListHistory` |
+
+**没有** provider／plasma／blueprint 端点。任务状态四档之外另有 `paused`。
+`NewTaskContext` 装配 pause 闸门与 steering 邮箱；每个任务一个 Dispatcher + WebSocketConsumer。
+端口 `--port 0` 时从 9800 起自动探测。根级 `task_timeout` 只对 HTTP 模式生效。
+
+### 15.3 ACP 适配层
+
+`internal/acp`（11 项）：`agent.go`（实现 `acpsdk.Agent`：会话表 + 容量 1 的 turnToken 进程级互斥
++ 串行 `sendMu`）、`session.go`（事件 → `session/update`、`resetTurn`）、
+**`runner.go`**（与执行体的唯一接缝）、`permission.go`、`plan.go`、`thought_markdown.go`。
 
 ```go
-// internal/artifact/store.go
-type Ref struct {
-    ID        string // "{YYYYMMDD}-{HHmmss}-{8 位 hex}"，如 "20260219-120000-3fa9c2d1"
-    CharCount int    // 全文 rune 数
-}
-
-type Artifact struct {
-    SchemaVersion int    `json:"schema_version"` // 写侧恒为 2；读侧 1/2 都认
-    ID            string `json:"id"`
-    Agent         string `json:"agent"`
-    Task          string `json:"task"`
-    ProjectID     string `json:"project_id"`
-    Summary       string `json:"summary"`
-    FullText      string `json:"full_text,omitempty"`  // v2 写盘时留空（正文在分隔符之后）
-    CharCount     int    `json:"char_count"`           // 全文 rune 数
-    LineCount     int    `json:"line_count,omitempty"` // 全文行数，0 = 未记录（读侧回退统计）
-    CreatedAt     string `json:"created_at"`           // RFC3339
-    Kind          string `json:"kind,omitempty"`       // 写入来源，空 = 未标注
-}
-
-const (
-    KindDelegateResult = "delegate_result" // agents.FinalizeResult 落盘的委派结果全文
-    KindToolOutput     = "tool_output"     // toolresult 预算闸门落盘的工具输出全文
-    KindTelemetry      = "telemetry"       // telemetry/genai ref 模式落盘的 LLM 正文
-)
-
-type Store struct {
-    root string // artifact 根目录
+type Runner interface {
+    Run(ctx context.Context, s *Session, text string) (string, error)
 }
 ```
 
-`SchemaVersion` 的语义（`internal/artifact/store.go`）：
+`NewAppRunner(*app.Yagent)` 是唯一实现；`appRunner.Run` 每轮
+`NewDefaultMessageDispatcher` → `NewMessagePublisher` → 注册 `s`(Session) 与
+`newPermissionConsumer` → `IntegrateMessaging` → `app.NewTaskRequest(...)`（`WithSessionID` /
+`WithProjectDir` / `WithUserMessage` / `WithMemory`）→ `ProcessConversation`；
+`defer` 里 `Shutdown` / `WarnDropped` / `Drain(5s)`。**不注册 TUIConsumer**（会吃掉 JSON-RPC 通道）。
 
-| 版本 | 磁盘形态 | 读写 |
-|--------|----------------|---------|
-| 1 | 整份 `Artifact` 的 JSON 单文件（正文被转义成一条巨型单行） | 只读兼容，不再写 |
-| 2 | JSON front-matter + 原文 body 两段式（`format.go`） | 当前写侧格式 |
-
-### 10.2 持久化
-
-- **位置**：`~/.yagent/data/artifacts/{projectID}/{id}.json`（可经 `YAGENT_ARTIFACT_ROOT` 环境变量覆盖；`DefaultStore()` 每次调用重读该变量）。`YAGENT_ARTIFACT_DISABLE=1` 是整包 kill switch（既不写也不删）
-- **v2 磁盘格式**（`artifact/format.go`）—— 照 `internal/blackboard/note.go` 的先例：
-
-  ```
-  ---
-  <json front-matter：元数据，不含 full_text>
-  ---
-  <raw full_text，逐字节原样>
-  ```
-
-  正文里的换行/引号/`<>&` 因此原样落盘（v1 里它们被 `json.MarshalIndent` 转义成 `\n` / `\"`），磁盘上可直接 ripgrep 跨行匹配，读侧也不必把 10MB 文本整份解进内存。读侧以「文件是否以 `---\n` 开头」分流，v1 存量文件继续可读、不迁移
-- **原子写**：文件先写为 `{id}.json.tmp`，再经 `os.Rename` 原子换位——读取者永远不会看到写入一半的 artifact
-- **安全**：`idPattern`（`^\d{8}-\d{6}-[0-9a-f]{8}$`）与 `projectIDPattern`（`^[A-Za-z0-9_]{1,128}$`，空串归 `default`）在路径构造前强校验，穿越形态连校验都过不去；读写与 GC 一律 `os.Lstat` 拒 symlink
-- **API**：
-
-  | API | 用途 |
-  |-------|---------|
-  | `Save(projectID, agent, task, summary, fullText)` | 落盘一份 artifact，返回 `Ref`（等价于 `SaveWithKind(..., kind="")`） |
-  | `SaveWithKind(..., kind)` | 同上并写入 `Kind`（三条写入路径各一个取值，见 10.1） |
-  | `UpdateSummary(projectID, id, summary)` | 读-改-写回摘要（自然把 v1 文件升级为 v2） |
-  | `Load(projectID, id)` | 整份读出（含正文） |
-  | `LoadMeta(projectID, id)` | **只读 front-matter**（元数据，不把正文读进内存） |
-  | `WalkBody(projectID, id, fn)` | 流式逐行遍历正文，回调返回 false 即早停 |
-  | `TotalLines(projectID, id)` | 正文实际行数（`line_count` 缺失时回退统计） |
-  | `List(projectID)` | 项目内全部 artifact 的**元数据**，时间倒序，跳过坏文件与 symlink |
-  | `GC(GCOptions{TTL, MaxFilesPerProject})` | 磁盘清理，见 10.5 |
-
-- **ID 生成**：`newArtifactID()` 生成 `{YYYYMMDD-HHmmss UTC}-{8 位 crypto/rand hex}`；`ComputeProjectID(projectPath)`（director 子包内）派生按项目的目录 —— 两个 ID 形态同时是 GC 的 TTL 判据来源（见 10.5）
-
-### 10.3 摘要生成（artifact/summary.go）
-
-`Reduce(fullText, id string, budgetTokens int) (summary, truncated)`：
-
-- 估算 token 数（`EstTokens`），文本落在预算内时将全文作为摘要返回，`truncated=false`
-- 否则缩短文本，并附加指向该 artifact（按 ID）的指针，`truncated=true`
-- `Disabled()` 报告 artifact 分层是否关闭（关闭时摘要总是包含全文）
-
-### 10.4 集成
-
-```mermaid
-sequenceDiagram
-    participant SUB as Sub-Agent
-    participant RES as result.go (FinalizeResult)
-    participant STORE as artifact.Store
-    participant COND as DirectorAgent
-    participant TOOL as read_artifact tool
-
-    SUB->>RES: ExecutorResult (full text)
-    RES->>STORE: text over budget? Save(projectID, agent, task, ...)
-    STORE-->>RES: Ref (ID + CharCount)
-    RES->>RES: Reduce(fullText, id, budget) → Summary
-    RES-->>COND: AgentResult (Text, Summary, ArtifactRef, Memory)
-    COND->>COND: FormatForDirector → tool-result slot shows Summary + Ref only
-    Note over COND,TOOL: When full detail is needed
-    COND->>TOOL: read_artifact(artifact_id, start_line, max_lines)
-    TOOL->>STORE: LoadMeta(projectID, id) → line_count / agent
-    STORE-->>TOOL: front-matter only
-    TOOL->>STORE: WalkBody(projectID, id, fn) 早停即停
-    STORE-->>TOOL: 逐行流
-    TOOL-->>COND: 一页正文（token 预算内）+ [more:...] 续读提示
-    COND->>TOOL: search_artifact(query)
-    TOOL->>STORE: List(projectID) + WalkBody(...)
-    STORE-->>TOOL: 命中行 + 行号（与 read_artifact 同一套 1-based 坐标）
-```
-
-- `AgentResult.ArtifactRef *artifact.Ref`（`internal/agents/types.go`）：输出小到可以内联保留时为 nil
-- Director 暴露 `read_artifact` 工具（自 `read_artifact_tool.go` 注册），LLM 可在需要时拉回任意 artifact 的全文；读路径是 `LoadMeta`（只读 front-matter）+ `WalkBody`（逐行回调、早停即停），不再把整份正文解进内存
-- `search_artifact` 工具（`internal/agents/search_artifact_tool.go`，6 个 Agent 面都拿得到）：在 artifact 正文里做**字面量**搜索，只走 `List` + `WalkBody` 两个流式接口；命中的行号与 `read_artifact` 的 `start_line` 同源，模型可以搜到哪行就从哪行接着读。`read_artifact` / `search_artifact` 都声明 `ResultBudgetExempt`（不进写入侧结果闸门），所以各自的预算必须自己守
-- 内存：这里不涉及对话内存；artifact 纯以 `(projectID, id)` 寻址
-
-### 10.5 配置（`[artifact]`）
-
-| 键 | 默认 | 含义 |
-|------|---------|---------|
-| `read_max_tokens` | `2000` | `read_artifact` 单页正文的 token 预算（头/尾提示行不算）。**显式 `0` = 退回旧的 rune 预算**（24000 rune / 单行 4000 rune）的 kill switch；负数按未配置取默认 |
-| `search_max_tokens` | `2500` | `search_artifact` 整份返回的 token 预算（含块头/块尾）。**显式 `0` = 关闭 token 预算**（仍受 200 命中上限保护） |
-| `ttl` | `"0"` | 单个 artifact 的存活时长，超过即由启动 GC 删除。**`"0"` = 不做 TTL 淘汰**（默认） |
-| `max_files_per_project` | `0` | 每个 projectID 目录保留的最新 artifact 个数，超出的按 ID 升序删最旧。**`0` = 不做配额淘汰**（默认） |
-
-`read_max_tokens` / `search_max_tokens` 的 0 有语义，"没写这个键"解析出来同样是 0，所以这两个键按 TOML **键存在性**（`toml.MetaData.IsDefined`）区分；`ttl` / `max_files_per_project` 默认值本就是 0 且 0 表示关闭，无需存在性标记。两项清理**默认都关着**（详见 10.6）。
-
-### 10.6 磁盘清理（`artifact/gc.go`）
-
-`GC(GCOptions{TTL, MaxFilesPerProject}) (removed int, err error)`：`<=0` 一律「不做这件事」，两个都 `<=0` 直接返回 `0, nil` —— 也就是默认不删任何文件。
-
-- **挂载点**：`internal/app/app.go` 的 `initOnce.Do`，紧挨 `blackboard.GC` 之后同步调用；`artifact.Disabled()`（`YAGENT_ARTIFACT_DISABLE=1`）为真时整体跳过，与写侧共用同一个 kill switch；失败只 `slog.Warn`，不阻塞启动
-- **根目录**：`DefaultStore()`（与写侧同源，`YAGENT_ARTIFACT_ROOT` 一致生效）
-- **TTL 判据 = 单个 artifact 自身的创建时间**，不是 project 目录 mtime：blackboard 的 board 是会话级容器（整板过期合理），而 artifact 的 project 是长期容器 —— 每次新写入都会刷新目录 mtime，照搬目录 mtime 会让 TTL 永不触发。创建时间三级回退：① ID 前缀里的 UTC 时间戳（不打开文件，绝大多数走这条）；② front-matter 的 `created_at`；③ 文件 mtime（坏文件兜底，避免永远赖在盘上）
-- **配额淘汰**：某 project 下文件数超上限时，按文件名升序（= 时间序）删最旧的，直到 `<=` 上限；与 TTL 可同时生效（先 TTL 再配额）
-- **安全取向**（照 `internal/blackboard/gc.go`）：只下探根目录一层、只处理命中 `projectIDPattern` 的目录与命中 `idPattern` 的 `*.json`；显式 `os.Lstat` 拒 symlink（既不下探 symlink 项目目录，也不删 symlink 条目）；单条失败 `slog.Warn` 后继续；只有根目录 `ReadDir` 的非 NotExist 错误才返回 error；幂等、无状态、可重入
-- **已知缺口**：GC **不看引用关系** —— 被某条便签的 `artifact_ids`、某轮 messages 里的引用文本或某个 `AgentResult.ArtifactRef` 指着的 artifact 照样会被删（删掉之后 `read_artifact` 报 not found）。豁免需要一份跨包的反向引用索引，产品决策未定，因此两个阈值默认都是 0
+> 旧的 `webui/`（Web 前端）与 `vscode/`（VS Code 扩展）目录**已删除**，仓库中不再存在；
+> IDE 接入统一走 `yagent acp`（见 `docs/zed-acp.md`）。
 
 ---
 
-## 11. 外部服务集成
+## 16. 应用启动
 
-### 11.1 Codeseek 代码分析引擎
+### 16.1 main 与装配序列
 
-Codeseek 是用 Rust 编写的代码分析引擎，经 MCP（stdio JSON-RPC）以子进程方式集成：
+`main()`（`main.go`）：`util.RecoverPanic` → `models.LoadFile(~/.yagent/models.json)`，
+失败回退内嵌 `dist/data/models.json`（`models.Load(distDataFS)`）→
+`models.StartAutoUpdate(...)` → `rootCmd.Execute()`（用法错误退出码 2，其余 1）。
+
+三条装配函数形态一致（`runTUI` / `runHTTP` / `runPrompt`，外加 `cmd_acp.go` 的 `runACP`）：
 
 ```
-┌──────────────┐  stdio JSON-RPC (MCP)  ┌──────────────┐
-│   Yagent     │ ─────────────────────▶ │  Codeseek    │
-│   (Go)       │ ◀───────────────────── │  (Rust)      │
-└──────────────┘                        └──────────────┘
+logging.Init → initApp()（工作区根 = os.Getwd()，无 --cwd）
+  → loadConfigForStartup("<tui|http|prompt>") → llm.NewClient(cfg)
+  → app.NewYagent(client) → yagent.SetEmbeddedBinaries(distBinFS)
+  → 设置 DisabledAgents / YoloMode / FullYoloMode / ForceQuit
+  → yagent.Init(client.Engine, repoPath)   ← sync.Once 一次性装配
 ```
 
-**集成路径**（`internal/mcp/` + `internal/embedbin/`）：
+`Init` 装配 MCP、工具引擎与守卫、子 Agent、Director。追加项：
 
-1. codeseek 二进制经 `embed.FS` 嵌入 Go 二进制（`embedbin/embedbin.go`）
-2. 启动时将二进制提取到临时目录（路径可在 `[codeseek].binary_path` 配置）
-3. 以 MCP 子进程方式启动，经 stdio 通信 JSON-RPC（`mcp.NewMCPClient`）
-4. RepoAgent 经 `tools.RepoOperationsTool`（包装 MCP 客户端）发起分析调用
+| 模式 | 追加 |
+|---|---|
+| TUI | `agents.InitToolLogger()` → `http.NewTaskManager(nil, config.TaskTimeout)` → `datamanager.NewDataManager()` + `Start()` → `shutdown.Install(Config{OnHardExit: tools.KillLiveProcessGroups})` → `tui.StartTUI(...)` |
+| HTTP | `logs/server.log` 双写 → `NewDefaultMessageDispatcher()` + `yagent.IntegrateMessaging()` → `http.NewServer(yagent).Run(port)` |
+| ACP | 不装配 TUI／HTTP／DataManager；日志走 `logging.ModeTUI` 到 `~/.yagent/logs`，stdout 只有 JSON-RPC |
+| setup | `yagent setup` 刻意**不装配** Agent／MCP：配置坏到加载不了时优先进入引导向导 |
+| --prompt | `promptOnce` 返回退出码，保证 `logging.Close` / `yagent.Close` / `dispatcher.Shutdown` 都被执行 |
 
-**提供的能力**：
+### 16.2 cobra 子命令
 
-- `textDocument/semanticTokens` 风格的语义代码搜索与结构分析
-- `knowledgeSearch` — 支撑 KnowledgeInjector 与 ConsolidationWorker 的知识检索
+| 命令 | 说明 |
+|---|---|
+| 根（无子命令） | 启动 TUI；带 `-p/--prompt` 走单轮 |
+| `tui` | 显式 TUI |
+| `http` | HTTP + WS 服务（`--port`，0 = 从 9800 起探测） |
+| `setup` | 引导向导（不装配 Agent） |
+| `acp` | ACP 适配器挂 stdio（`cmd_acp.go`） |
+| `plasma` | `compile` / `test` / `sample` / `manifest` / `list` / `promote` / `propose` / `evolve` |
+| `profile` | `list` / `create` / `delete` / `path` / `use`（每个 profile 是一整份 `config.toml`） |
 
-### 11.2 浏览器自动化
+全局持久标志：`-f/--taskfile`、`-p/--prompt`、`-d/--disable-agents`、`-c/--config`、
+`-P/--profile`、`-y/--yolo`、`-Y/--full-yolo`、`-Q/--force-quit`。
 
-浏览器自动化分为管理层与工具层：
+### 16.3 内嵌资产
 
-| 层 | 位置 | 职责 |
-|-------|----------|----------------|
-| **BrowserManager** | `internal/browser/`（`manager.go`、`config.go`、`security.go`） | 经 go-rod（Chrome DevTools Protocol 客户端）管理 Headless Chrome 生命周期、视口/超时配置、安全策略 |
-| **浏览器工具** | `internal/tools/browser/`（10 个工具 + `registry.go`） | 暴露给 BrowserAgent 的 `browser_*` 工具：navigate、click、scroll、input、cookies、evaluate、extract、history、pdf、wait_element |
+```go
+//go:embed dist/bin/*            → distBinFS (embed.go)
+//go:embed dist/data/models.json → distDataFS (embed.go)
+```
 
-**能力**：页面导航 / 元素查找与操作 / JavaScript 执行 / Cookie 管理 / PDF 导出 / 等待元素 / 历史记录查看。
+| `dist/bin/` 条目 | 说明 |
+|---|---|
+| `codeseek` | Rust 代码索引引擎（MCP server） |
+| `browser-control` | 真 Chrome 驱动（CDP） |
+| `fzf` | TUI 模糊查找后端 |
+| `ptc_runner.py` | PTC 子进程入口（`python3 -I -S -B` 运行） |
+| `plasma.pyz` | Python 策略层 zipapp |
+| `1` | 0 字节占位文件（构建脚本刻意放置，保证 `dist/bin` 永不为空） |
+| `yagent-profile` | 135 MB 剖析用二进制，**当前仍被 `dist/bin/*` 通配一并嵌入**（待仓库所有者决定是否移出） |
+
+解出：`internal/embedbin` 的 `ExtractBinaries(binFS, "dist/bin")` → **`~/.yagent/bin/`**，
+按 md5 checksum 增量安装；权限：`plasma.pyz`／`.py` 类 0700，其余 0755。
+
+### 16.4 关闭序列
+
+TUI 退出路径：`stopSignals()` → `datamanager.FlushAll()` → `Stop()`（`main.go`）。
+`internal/shutdown`（2 项，叶子包，只准 stdlib + supervise）负责把信号接到任务取消：
+一按取消当前任务，再按硬退（`OnHardExit: tools.KillLiveProcessGroups` 杀掉残留进程组）。
+`internal/supervise` 的 `Drain(timeout)` 返回未退出的 goroutine 名单用于告警。
+`-Q/--force-quit` 立即退出，不等 codeseek 安全关停。
 
 ---
 
-## 12. 表示层
+## 17. 配置系统
 
-### 12.1 TUI（终端 UI）
+`internal/config`（50 项）。解析顺序：`--config/-c` → `--profile/-P` → default。
 
-基于 Bubble Tea 框架的终端界面：
-
-```
-internal/tui/
-├── tui_model.go              # Bubble Tea Model 状态机
-├── tui_view.go / render.go   # 渲染
-├── tui_tasks.go              # 任务管理
-├── tui_completion.go         # 斜杠 / 技能补全（内置命令 + 技能候选）
-├── tui_dashboard.go          # 仪表盘视图
-├── tui_dialogs.go            # 确认/帮助对话框
-├── tui_thinklink_fullscreen.go  # 新增：thinklink 日志全屏视图
-├── tui_timeline_fullscreen.go   # 任务时间线全屏视图
-├── tui_update.go             # 新增：消息处理拆分为：
-├── tui_update_keys.go           #   按键处理
-├── tui_update_commands.go       #   命令模式
-├── tui_update_autocomplete.go   #   自动补全
-├── tui_update_tasks.go          #   任务事件
-├── tui_update_timeline.go       #   时间线更新
-├── tui_update_system.go         #   系统事件
-├── common/                   # UI 元素（logo、渐变、前缀渲染）
-├── components/               # 可复用 UI 组件
-├── layout/                   # 布局管理
-└── anim/                     # 动画辅助
-```
-
-原先单一的 Update 方法被分解到 `tui_update_*.go` 各文件（每个消息类别一个），保持 Bubble Tea 的 `Update` 路径可审查。thinklink 全屏组件让用户可以检视喂给终极压缩（9）的日志。
-
-### 12.2 HTTP/WebSocket 服务
-
-`internal/http/server.go`（约 457 行）同时服务 Web UI 与 VS Code 扩展：Gin 路由 + melody WebSocket。
-
-| 路由 | 方法 | 用途 |
-|-------|--------|---------|
-| `/ws` | GET | WebSocket 实时通道（agent events 协议） |
-| `/api/start_task` | POST | 启动任务 |
-| `/api/task_status` | GET | 查询任务状态 |
-| `/api/cancel_task` | POST | 取消运行中的任务 |
-| `/api/memory` | GET | 获取对话内存 |
-| `/api/memory` | DELETE | 清空对话内存 |
-| `/api/memory/:type` | GET | 按类型获取内存 |
-| `/api/history` | GET | 列出任务历史 |
-| `/api/load_task` | POST | 加载历史任务 |
-
-**组件**：`TaskManager`（运行中任务跟踪）与 `DataManager`（`internal/datamanager/` —— 带索引的 JSONL 任务持久化）。
-
-### 12.3 Web UI
-
-基于 React + TypeScript 构建的 Web 界面：
-
-```
-webui/
-├── src/          # React 组件
-├── public/       # 静态资源
-└── package.json  # 依赖
-```
-
-**通信协议**：WebSocket，使用统一的 Agent Events 协议（7.2）。
-
-### 12.4 VS Code 扩展
-
-VS Code 扩展经 WebSocket 与 Yagent 通信：
-
-```
-┌──────────────┐  WebSocket  ┌──────────────┐
-│ VS Code      │ ◀─────────▶ │ Yagent       │
-│ Extension    │             │ HTTP Server  │
-└──────────────┘             └──────────────┘
-```
-
-**特性**：侧边栏集成、代码操作、实时状态展示。
+| 项 | 事实 |
+|---|---|
+| Config 结构 | `Config`（`config.go`）聚合 `global.llm` / `agents.llm` / `tools.llm` / `routing` / `agent` / `llm` / `codeseek` / `mcp` / `browser` / `blackboard` / `artifact` / `resume` / `blueprint` / `skills` / `plasma` / `enhanced_commander` / `git_checkpoint` / `tui` / `task_timeout` 等段 |
+| profile | `profile.go`、`profile_create.go`、`active_profile.go`：**每个 profile 是一整份 `config.toml`，互不继承**；当前 profile 记在 `~/.yagent/active_profile` |
+| 写回内核 | `persist.go` 的 `SetKeyInSection(path, section, key, renderedValue)` —— **全仓唯一运行期写回内核**，文本级替换、逐字节保留注释与顺序（禁止整档 TOML 重编码）；`PersistUseProvider` 是其上层 |
+| 首次引导 | `setup.go`：`ProviderDraft`、`WriteProvider`、`DeleteProvider`、`providerNameRe ^[A-Za-z0-9_-]{1,64}$`、`SetupReason`（含 `SetupNotNeeded`）、`NeedsSetup(cfg, path, fileCreated, loadErr)` |
+| 内嵌默认 | `default_config.go` 的 `//go:embed default_config.toml` |
+| 模板 | 仓库根 `config/config.toml` 是带完整注释的键目录，与内嵌默认**同一套键**（改一个就要改另一个） |
+| provider 三级 | `ResolveProvider(agentName, toolName)`：工具 → Agent → 全局（见 §5.6） |
+| 已删键 | 只有解析无消费者的键已删除；旧配置里残留会在启动时点名并给出替代写法 |
+| 分文件 | `deferred_tools.go`、`concurrency.go`、`resume.go`、`mcp.go`、`skills.go`、`ptc.go`、`plasma.go`、`artifact.go`、`blackboard.go`、`blueprint.go`、`llm_timeout.go`、`tool_timeout.go`、`stream_timeout.go`、`defaults.go` |
 
 ---
 
-## 13. 应用启动
+## 18. 关键设计模式与分层校验
 
-`internal/app/app.go`（`Yagent.Init`）按以下顺序完成系统接线（源自源码）：
+### 18.1 硬约束
 
-1. **全局上下文**：`globalctx.New(...)`（环境视图、仓库、工具实例）
-2. **CodeSeek MCP 客户端**：`mcp.NewMCPClient(...)`（内嵌二进制被提取并启动）
-3. **认知工具**：`MicroAgentTool`、`DeepThinkingTool`（带专用引擎）
-4. **知识注入器**：`knowledge.NewKnowledgeInjector(codeSeekMCP, knowledgeCfg, publisher)`
-5. **安全**：`tools.NewWorkspaceGuard(workDir, userConfirmMgr)`、仓库上下文存储 + 环境视图（`globalctx.NewRepoContextStore`、`NewEnvView`）
-6. **子 Agent**：`NewRepoAgent` → `NewChatAgent` → `NewDevOpsAgent` → `NewBrowserAgent`（带 `BrowserManager`）→ `NewCodingAgent`（`NewMetaAgent` 已随 ADR-15 删除）
-7. **共享内存 + 记忆整理**：`memory.NewSharedMemory(100)` 与 `agents.NewConsolidationWorker(repoMemStore, repoEngine, codeSeekMCP)`
-8. **Director**：`agents.NewDirectorAgent(...)`（接收全部端口、工具集、子 Agent、完整 `config.Config` 与 `llm.Client`）
-9. **表示层**：消息调度器 + 消费者（TUI / WebSocket）、HTTP 服务器
+| 约束 | 内容 |
+|---|---|
+| 单一交互点 | 只有 Director 面对用户；子 Agent 只能被委派触达 |
+| 派生优先 | 并发/授权/分档/截断/展示全部由 `Spec` 派生；**禁止按工具名手写 switch 或白名单** |
+| 声明排序 | `ToToolDef()` 必须按名字排序，否则 provider 前缀缓存逐条失效 |
+| 工具结果配对 | 每个 `tool_call` 必有且只有一条 tool 结果（少一条就是 provider 400） |
+| goroutine | 一律 `supervise.From(ctx).Go(name, fn)`，**禁止裸 `go func()`** |
+| 原子写 | 唯一实现在 `internal/util/atomic.go`，其它包不得内联实现 |
+| 叶子包 | `toolspec`／`blueprint`／`plasma`／`supervise`／`shutdown` 不得反向依赖业务包 |
+| 依赖方向 | `internal/agents/director` 不得 import `internal/agents` |
+| director 文件大小 | `internal/agents/director` 的非测试 `.go` **≤300 行**（`MAX_LINES=300`，`PENDING` 名单为空） |
+| 锁纪律 | 锁不跨 IO；锁内装配、锁外投递；指针装进 interface 前必须在具体类型上判 nil |
 
-注意：注入器、安全守卫与共享内存都在消费它们的 Agent **之前**创建，而 Director 最后构建，以便将所有东西接线到一起。
+### 18.2 十四道守卫
 
----
+`scripts/check_all.sh` 的流程：`go build ./...` → `go vet ./...` → **14 道守卫** →
+`go test ./...`（`--fast` 只跑 `./internal/...`）→ 可选 `RACE=true` 跑 12 个并发包。
 
-## 14. 配置系统
+| # | 脚本 | 校验什么 |
+|---|---|---|
+| 1 | `check_no_manual_lookup.sh` | 手工查表回潮（禁止按工具名手写 switch/白名单） |
+| 2 | `check_toolspec_leaf.sh` | 注册表叶子性：`toolspec` 禁 import 任何 yagent 内部包 |
+| 3 | `check_no_agents_import.sh` | `internal/agents/director/` 不得 import `internal/agents` |
+| 4 | `check_blueprint_leaf.sh` | 蓝图包叶子性 |
+| 5 | `check_plasma_leaf.sh` | plasma 叶子性（只许 stdlib + toolspec/util/projectid/tokenutil） |
+| 6 | `check_llm_scripted.sh` | `llm/scripted` 引擎 import 约束 |
+| 7 | `check_plasma_pyz_sync.sh` | `plasma.pyz` 生成物与源码同步 |
+| 8 | `check_supervise_leaf.sh` | 并发域叶子性 |
+| 9 | `check_shutdown_leaf.sh` | 停止链叶子性（只准 stdlib + supervise） |
+| 10 | `check_no_bare_go.sh` | 禁止裸 `go func()` |
+| 11 | `check_file_sizes.sh` | `internal/agents/director/` 非测试 `.go` ≤300 行 |
+| 12 | `check_test_hygiene.sh` | 单测卫生 |
+| 13 | `check_no_inline_atomic_write.sh` | 原子写单一实现（只有 `internal/util/atomic.go`） |
+| 14 | `check_agents_md_size.sh` | 根 `AGENTS.md` 体积棘轮 |
 
-配置系统位于 `internal/config/`（`config.go`、`defaults.go`、`default_config.toml`）：
+并发包清单（`RACE_PKGS`）：`supervise`、`shutdown`、`memory`、`messaging/...`、`mcp`、
+`datamanager`、`http`、`llm`、`toolspec`、`recovery`、`agents/toolbatch`、`tools`。
 
-| 配置段 | 内容 |
-|---------|----------|
-| `[global.llm]` | 全局 LLM 配置（激活提供商 + 提供商映射） |
-| `[agents.llm]` | 按 Agent 的 LLM 覆盖 |
-| `[tools.llm]` | 按工具的 LLM 覆盖 |
-| `[agent]` | Agent 行为（YOLO 模式、按 Agent 最大步数、`delegate_idle_timeout`） |
-| `[llm]` | 推理回退：超时、重试、步骤重试、熔断器 |
-| `[browser]` | 浏览器配置（无头、视口、超时） |
-| `[git_checkpoint]` | Git checkpoint 机制 |
-| `[codeseek]` / `[codeseek.knowledge]` | MCP 引擎配置 + 知识检索（injection_max_tokens / max_entries / min_score） |
-| `[enhanced_commander]` | 压缩 + 并行调度（见 8.5） |
-| `[tui.keybindings]` | TUI 键位绑定 |
+### 18.3 其它贯穿性模式
 
-**特性**：
-
-- TOML 格式配置文件
-- 默认配置 + 用户配置覆盖（`defaults.go` 归一化零值：压缩阈值 120000、保留 token 200、终极压缩开启、`InjectionMinScore` 0.3、LLM 超时 5 分钟）
-- 三级 LLM 覆盖：按工具 > 按 Agent > 全局
-- 支持 Bedrock、Anthropic 原生 API、OpenAI 兼容 API，以及提供商级与调用级的 `ReasoningEffort`
-
----
-
-## 15. 关键设计模式
-
-| 模式 | 位置 | 说明 |
-|---------|----------|-------------|
-| **编排器** | DirectorAgent + Planner | 编排子 Agent 协作 |
-| **端口与适配器** | `agents/ports.go` | 窄的按消费者接口，解耦 Agent 与 GlobalCtx |
-| **适配器** | `tools.Adapter` | 统一工具接口（带只读元数据） |
-| **门面** | `DirectorAdapter` | 面向抽取出的指标/恢复组件的集成门面 |
-| **状态机** | `director.RunState` + `Planner` | 主循环步骤/委派状态（已实现，非规划） |
-| **运行组调度** | `toolbatch` + `activity` | 只读工具并行批 + 活动感知超时 |
-| **熔断器** | `director.RecoveryHandler` / `internal/recovery` | 连续失败时熔断 |
-| **仓库** | `RepoMemoryStore` / `SharedMemory` | 仓库记忆缓存 + KV 持久化 |
-| **日志** | `thinklink.Store` | 追加式上下文重建来源 |
-| **Artifact 分层** | `artifact.Store` + `result.go` | 全文卸载，按需分页取回 |
-| **钩子** | `knowledge_hook.go` | 知识提取钩子 |
-| **重试** | 指数退避（`ComputeBackoff`、`netretry`） | 容错机制 |
-| **发布-订阅** | `MessageDispatcher` | 带按消费者队列的事件分发 |
-| **工厂** | `NewDirectorAgent`、`New*Agent` | Agent 创建 |
-| **装饰器** | `Adapter.WithSchema/WithReadOnly` | 增强工具定义 |
-| **单例** | `GlobalCtx` | 全局上下文 |
+- **Adapter 模式**：工具是 `toolspec.Spec` + `Adapter`，执行循环只见 `Surface.Lookup` / `Call`。
+- **端口与适配器**：`internal/agents/ports.go` 用窄接口解耦 Agent 与全局上下文。
+- **装饰器**：LLM 引擎的 Logging／Routing／Fallback 同签名可叠加。
+- **Gate 模式**：`workspace_guard`（边界与授权）、`user_confirm`（人工确认）、
+  `toolresult.Gate`（结果预算）三道闸门串联在 `Adapter.Call` 上。
+- **证据分层**：便签（瞬态索引）+ artifact（超预算全文）+ blueprint（持久知识）。
 
 ---
 
-## 16. 数据流图
+## 19. 数据流图
 
-### 16.1 任务处理完整数据流
+### 19.1 任务处理完整数据流
 
 ```mermaid
 flowchart TB
-    subgraph Input ["Input"]
-        USER[User Input]
-    end
-
-    subgraph Core ["Core Processing"]
-        APP[Yagent.Init]
-        COND[DirectorAgent]
-
-        subgraph Planners ["Planner"]
-            RS[RunState]
-            TB[toolbatch run groups]
-        end
-
-        subgraph Agents ["Agent Layer"]
-            REPO[RepoAgent]
-            CODE[CodingAgent]
-            CHAT[ChatAgent]
-            META[plasma 生成的 Agent]
-            DEVOPS[DevOpsAgent]
-            BR[BrowserAgent]
-        end
-
-        subgraph Tools ["Tool Layer"]
-            FILEOPS[File Operations]
-            SEARCH[Search Tools]
-            BASH[Shell Execution]
-            CODESEEK[codeseek MCP]
-        end
-    end
-
-    subgraph State ["State Management"]
-        MEM[ConversationMemory]
-        LOCALM[LocalMemory]
-        SHARED[SharedMemory KV]
-        COMPACT[Three-Tier Compression]
-        TLINK[thinklink Journal]
-        ART[artifact Store]
-    end
-
-    subgraph Output ["Output"]
-        TUI[TUI]
-        WEB[Web UI]
-        VSIX[VS Code]
-    end
-
-    USER --> APP
-    APP --> COND
-    COND --> RS
-    RS --> TB
-    TB --> Agents
-    COND --> Tools
-    REPO --> CODESEEK
-    Agents --> MEM
-    Agents --> ART
-    ART --> COND
-    COND --> COMPACT
-    COMPACT --> TLINK
-    MEM --> COND
-    LOCALM --> Agents
-    SHARED --> Agents
-
-    COND --> TUI
-    COND --> WEB
-    COND --> VSIX
+    U["用户输入"] --> IN["TUI 提交 / HTTP start_task / ACP session prompt / --prompt"]
+    IN --> REQ["app.NewTaskRequest → ProcessConversation"]
+    REQ --> DIR["Director.Run → Planner.Run 主循环"]
+    DIR --> LLM1["llm.Engine 装饰链 Logging → Routing → Fallback"]
+    LLM1 --> OUT["文本 或 tool_calls"]
+    OUT --> TB["toolbatch 只读并发 或 同步闸门"]
+    TB --> AD["tools.Adapter.Call"]
+    AD --> G1["workspace_guard → user_confirm"]
+    G1 --> FN["工具实现"]
+    FN --> G2["toolresult.Gate 结果预算"]
+    G2 --> MEM["ConversationMemory 与 rollout JSONL"]
+    DIR --> CMP["compression: OverThreshold"]
+    CMP --> T1["一档 规则截断"]
+    CMP --> T2["二档 紧急压缩"]
+    CMP --> T3["三档 终极压缩 基于 thinklink 重建"]
+    FN --> EV["artifact 卸载 / blackboard 便签 / blueprint 提交"]
+    DIR --> PB["messaging.Publisher → Dispatcher → TUI 与 WebSocket"]
+    DIR --> RES["最终回复 agent_exit"]
 ```
 
-### 16.2 子 Agent 结果分层数据流
+### 19.2 子 Agent 结果分层数据流
 
 ```mermaid
 flowchart LR
-    subgraph DirectorScope [Director Context]
-        COND[DirectorAgent]
-        ADAPTERS[Delegation Adapters]
-    end
-
-    subgraph Exec [Execution]
-        TOOL_DEF[ToolDef to LLM]
-        TOOL_CALL[Tool Call]
-        SUBRUN[Sub-Agent RunAgentLoop]
-    end
-
-    subgraph Tiering [Result Tiering]
-        FINAL[FinalizeResult]
-        REDUCE[summary.Reduce]
-        ART[artifact.Store Save]
-    end
-
-    subgraph MemoryScope [Memory Management]
-        CONV_MEM[ConversationMemory]
-        SUB_MEM[SubAgent Memory - pendingSubAgentMemory]
-    end
-
-    COND --> ADAPTERS
-    ADAPTERS --> TOOL_DEF
-    TOOL_DEF --> LLM[LLM API]
-    LLM --> TOOL_CALL
-    TOOL_CALL --> SUBRUN
-    SUBRUN --> FINAL
-    FINAL --> REDUCE
-    REDUCE -->|"over budget"| ART
-    FINAL -->|"Summary + ArtifactRef"| CONV_MEM
-    FINAL -->|"full Memory IsSubAgent"| SUB_MEM
-    SUB_MEM -.inject.-> CONV_MEM
+    D["Director"] --> DT["delegate_* 调用"]
+    DT --> PK["packDelegateTask: 蓝图散文 + 便签索引 + context_refs"]
+    PK --> SUB["子 Agent RunAgentLoop"]
+    SUB --> EX["agent_exit exitpolicy.Terminate"]
+    EX --> SUM["摘要 artifact.Reduce 500 token 预算"]
+    EX --> NOTE["blackboard 便签 正文即交付物"]
+    EX --> BP["blueprint 提交 仅 Repo/Coding 接缝"]
+    SUM --> INJ["FormatForDirector → injectSubAgentMemory"]
+    SUM -->|超预算| ART["artifact.Store → Ref ID"]
+    ART --> INJ
+    NOTE --> IDX["索引 派生瞬态 只进这一轮 messages"]
+    IDX --> INJ
+    BP --> BPF["~/.yagent/data/blueprint/projectID/blueprint.md"]
 ```
 
 ---
 
-## 17. 术语表
+## 20. 术语表
 
 | 术语 | 英文 | 说明 |
-|------|---------|-------------|
-| Agent | Agent | 具有特定能力的 AI 组件 |
-| Director | DirectorAgent | 系统的编排者/大脑 |
-| Planner | Planner | Director 主循环状态机（`director.RunState`） |
-| 子 Agent | Sub-Agent | 被委派任务的专用 Agent |
-| 工具 | Tool | Agent 可使用的操作能力 |
-| 适配器 | Adapter | 将函数包装为 LLM 可消费格式的工具适配器（带只读元数据） |
-| 委派 | Delegate | 经 `delegate_*` 工具将任务交给另一个 Agent |
-| 端口 | Port | 将 Agent 与全局上下文解耦的窄的按消费者接口 |
-| LLM | Large Language Model | 大语言模型 |
-| 工具调用 | Tool Call | LLM 请求调用工具的请求 |
-| TUI | Text User Interface | 终端用户界面 |
-| Codeseek | Codeseek | Rust 编写的代码分析引擎（stdio 上的 MCP） |
-| 分层压缩 | Three-Tier Compression | 截断 → 紧急 → 终极的三级上下文压缩 |
-| Thinklink 日志 | Thinklink Journal | 用户输入 + Thought & Plan 块的追加式记录，支撑上下文重建 |
-| Artifact | Artifact | 超预算子 Agent 输出的磁盘存储，经 `read_artifact` 按需取回 |
-| 运行组 | Run Group | 单步内并发执行的连续只读工具调用 |
-| Rollout | Rollout | Codex 兼容的 JSONL 会话录制 |
-| 熔断器 | Circuit Breaker | 连续失败后暂停，半开恢复 |
-| 知识注入 | Knowledge Injection | 对话前从代码库检索知识注入上下文 |
-| MCP | Model Context Protocol | 用于集成外部服务的 stdio JSON-RPC 协议 |
-
----
+|---|---|---|
+| Agent 画像 | Profile | `toolspec.BuiltinProfiles()` 定义的能力与工具面组合；内建 6 个 |
+| Director | Director | 唯一用户交互点，负责分析、规划、委派与评审 |
+| Planner | Planner | Director 的主循环状态机（`internal/agents/director`） |
+| 子 Agent | Sub-Agent | 被委派任务的专用 Agent（repo／coding／chat／devops／browser + Custom） |
+| 委派工具 | `delegate_*` | 触发子 Agent 的同步闸门工具，一个工具对应一个目标 Agent |
+| 工具面 | Surface | Agent 在某轮可见的 `Adapter` 集合，唯一来源是 `tools.Surface` |
+| 能力位 | Effect | `toolspec` 的位掩码，派生并发、授权、截断与分档 |
+| 运行组 | Run Group | 同一步内连续只读工具调用的并发执行单元（`toolbatch`） |
+| 认知族 | cognitive tools | `thinking`、`micro_agent`、`deepthinking`、`design` 四个自调用工具 |
+| 三档压缩 | tiered compression | 规则截断 → 紧急压缩 → 终极压缩 |
+| Thinklink 日志 | Thinklink | 用户输入与 Thought & Plan 块的滚动记录，终极压缩的重建原料 |
+| 便签 | Note / Board | blackboard 的一次委派交付物；索引派生自磁盘、瞬态不落 memory |
+| Artifact | Artifact | 超预算全文的磁盘存储，经 `read_artifact` 分页取回 |
+| Blueprint | Blueprint | 唯一的仓库级持久知识（派生骨架 + 散文）；写通道仅 `agent_exit.blueprint[]` |
+| 降级交接 | degraded handoff | 重放不可行时程序生成交接报告，`status=degraded`，**不是 error** |
+| checkpoint 重放 | replay | 以同一 `call_id` 的第二条 tool output last-wins 交回，零 token |
+| 转向 | steering | 运行中向 Director／子 Agent 投递新指令的邮箱 |
+| PTC | Programmatic Tool Calling | 模型写 Python 脚本回调用工具，带 L0–L5 静态诊断 |
+| Plasma | Plasma | 生成式 Agent 流水线：Go 机制层 + Python 策略层 |
+| Trampoline | trampoline | Go 与 Python 之间靠工作目录 JSON + 退出码 4 借 Go 调 LLM 的机制 |
+| Rollout | Rollout | Codex 兼容的 JSONL 会话录制与回放 |
+| 熔断器 | Circuit Breaker | 连续失败后暂停、半开恢复（`internal/recovery`，默认关闭） |
+| MCP | Model Context Protocol | 集成外部服务的 stdio JSON-RPC 协议 |
+| 频率分档 | Frequency | `Hot`／`Warm`／`Cold` + 每步声明预算决定 deferred 分档 |
 
 ## 附录 A. 关键文件索引
 
-| 文件路径 | 说明 |
-|-----------|-------------|
-| `internal/agents/types.go` | Agent 接口 + `AgentResult`（Text/Summary/ArtifactRef/Memory） |
-| `internal/agents/result.go` | 结果收尾（摘要 + artifact 接线） |
-| `internal/agents/ports.go` | 窄的按消费者接口 |
-| `internal/agents/director.go` | DirectorAgent（委派适配器、压缩接线、Run 门面） |
-| `internal/agents/director_adapter.go` | DirectorAdapter 集成门面 |
-| `internal/agents/executor.go` | `ExecutorConfig` + `RunAgentLoop` 工具执行引擎 |
-| `internal/agents/director/planner.go` | Planner + `RunState` + `PlannerConfig` |
-| `internal/agents/director/planner_run.go` | Planner 主循环实现 |
-| `internal/agents/director/recovery.go` | `RecoveryHandler`（重试 + LLM 失败统计） |
-| `internal/agents/director/metrics.go` | `MetricsCollector` |
-| `internal/agents/director/meta_handler.go` | `MetaAgentHandler`（动态 Agent 注册表，List/Names 按字典序） |
-| `internal/agents/director/project_context.go` | `ProjectContextLoader` + `ComputeProjectID` |
-| `internal/agents/director/types.go` | Director 类型（`CustomAgent`、事件；`MetaAgentResult` 已删） |
-| `internal/agents/toolbatch/plan.go` | 只读运行组规划 |
-| `internal/agents/toolbatch/run.go` | 运行组并行执行 |
-| `internal/agents/activity/activity.go` | 委派空闲/总时长超时监视器 |
-| `internal/agents/consolidation_worker.go` | 异步记忆整理（Phase 4-0：迁移至 memory 包） |
-| `internal/agents/repo_memory.go` | 仓库记忆缓存 |
-| `internal/agents/read_artifact_tool.go` | `read_artifact` 工具 |
-| `internal/agents/knowledge_hook.go` | 知识提取钩子 |
-| `internal/agents/git_checkpoint.go` | Git checkpoint 机制 |
-| `internal/agents/tools.json` | 26 个工具定义（含 delegate_browser） |
-| `internal/compression/compressor.go` | `ContextCompressor`（二/三级编排） |
-| `internal/compression/emergency.go` | 二级紧急压缩 |
-| `internal/compression/truncate_results.go` | 一级工具结果截断 |
-| `internal/compression/priority.go` | 工具截断优先级 |
-| `internal/compression/truncate.go` | Token 预算辅助 |
-| `internal/thinklink/thinklink.go` | 终极压缩日志 |
-| `internal/artifact/store.go` | Artifact 持久化 |
-| `internal/artifact/summary.go` | 分层摘要生成 |
-| `internal/tools/adapter.go` | 工具适配器 + `ToolDefinition`（tools.json 条目、只读元数据、顺序/哈希） |
-| `internal/tools/workspace_guard.go` | 工作区安全守卫 + 授权级别 |
-| `internal/tools/browser/` | 10 个 `browser_*` 工具 + 注册入口 |
-| `internal/llm/engine.go` | `Engine` 接口 + `Message`/`ToolDef`/`TruncationMarker` |
-| `internal/llm/engine_openai.go` | OpenAI 兼容实现 |
-| `internal/llm/engine_anthropic.go` | Anthropic 原生实现 |
-| `internal/llm/fallback.go` | 按权重排序的提供商故障转移 |
-| `internal/llm/netretry.go` | 瞬时网络错误分类 |
-| `internal/memory/memory.go` | 对话内存 + 配对修复 |
-| `internal/memory/local.go` | 按 Agent 的本地内存 |
-| `internal/memory/shared.go` | 共享内存（KV + 持久化 + 订阅者） |
-| `internal/memory/rollout_writer.go` | Rollout JSONL 写入器 |
-| `internal/messaging/message_publisher.go` | 消息发布者 |
-| `internal/messaging/message_dispatcher.go` | 按消费者调度器 + 关键事件旁路 |
-| `internal/messaging/consumers/tui.go` | TUI 消费者 |
-| `internal/messaging/consumers/websock.go` | WebSocket 消费者 |
-| `internal/knowledge/injector.go` | 知识注入器（当前硬禁用） |
-| `internal/mcp/client.go` | MCP 客户端 |
-| `internal/recovery/circuit_breaker.go` | 熔断器 |
-| `internal/skills/skills.go` | 技能系统 |
-| `internal/datamanager/data_manager.go` | 任务数据持久化 |
-| `internal/config/config.go` | 配置系统 |
-| `internal/protocol/agent_events.go` | 事件类型定义（19 种） |
-| `internal/app/app.go` | Yagent 启动引导 |
-| `internal/http/server.go` | HTTP/WebSocket 服务 |
-| `internal/browser/manager.go` | BrowserManager（go-rod） |
+| 包 | 关键文件 |
+|---|---|
+| `internal/agents` | `types.go`、`executor.go`、`director.go`、`director_surface.go`、`director_adapter.go`、`executor_steer.go`、`specs.go`、`prompt_export.go`、`spawn.go`、`spawner.go`、`trampoline.go`、`resume.go`、`result.go`、`ports.go`、`module_docs.go`、`exit_payload.go`、`blueprint_commit.go`、`blueprint_tool.go`、`read_note_tool.go`、`list_notes_tool.go`、`read_artifact_tool.go`、`search_artifact_tool.go`、`*.prompt.md` |
+| `internal/agents/director` | `planner.go`、`planner_run.go`、`planner_llm.go`、`planner_compress.go`、`planner_delegate.go`、`planner_delegation_budget.go`、`planner_steer.go`、`planner_steer_interrupt.go`、`planner_memory.go`、`planner_rollout.go`、`planner_provider_error.go`、`planner_diag.go`、`recovery.go`、`stop_kind.go`、`board_index.go`、`meta_handler.go`、`metrics.go`、`project_context.go` |
+| `internal/agents/{activity,exitpolicy,toolresult,toolbatch}` | `activity/activity.go`、`exitpolicy/exitpolicy.go`、`toolresult/budget.go`、`toolbatch/plan.go`、`toolbatch/run.go` |
+| `internal/tools` | `adapter.go`、`surface.go`、`workspace_guard.go`、`user_confirm.go`、`mcp_specs.go`、`specs_*.go`（file、code、cog、flow、browser、ptc、skill）、`*_operations.go` |
+| `internal/toolspec` | `spec.go`、`effect.go`、`profiles.go`、`profile.go`、`schemas.go`、`schemas.json`、`queries.go`、`probe.go`、`text.go`、`deps.go` |
+| `internal/llm` | `engine.go`、`engine_openai.go`、`engine_anthropic.go`、`router.go`、`fallback.go`、`netretry.go`、`call_timeout.go`、`stream_watchdog.go`、`provider_error.go`、`inflight.go`、`tracing.go`、`messages.go`、`llm.go`、`scripted/scripted.go` |
+| `internal/memory` | `memory.go`、`context.go`、`rollout_writer.go`、`rollout_types.go`、`rollout_reader.go`、`rollout_replay.go`、`rollout_checkpoint.go`、`rollout_sessions.go`、`rollout_ctx.go` |
+| `internal/compression` | `threshold.go`、`truncate.go`、`truncate_results.go`、`compressor.go`、`emergency.go`、`options.go` |
+| `internal/thinklink` | `thinklink.go`、`thoughtplan.go` |
+| `internal/artifact` | `store.go`、`format.go`、`summary.go`、`gc.go` |
+| `internal/blackboard` | `board.go`、`note.go`、`handoff.go`、`index.go`、`context.go`、`resolve.go`、`gc.go` |
+| `internal/blueprint` | `scan.go`、`derive.go`、`fold.go`、`merge.go`、`index.go`、`prose.go`、`section.go`、`doc.go`、`store.go`、`revisions.go`、`commit.go`、`guard.go`、`gc.go`、`freshness.go`、`atom.go` |
+| `internal/plasma` | `compile.go`、`elaborate.go`、`ir.go`、`diag.go`、`consistency.go`、`palette.go`、`fixture.go`、`link.go`、`store.go`、`manifest.go`、`grade.go`、`proposal.go`、`workdir.go` |
+| `internal/ptc` | `paths.go`、`stub.go`、`check.go`、`run.go`、`proc.go`、`edit.go`、`cache.go`、`manifest.go`、`diag.go` |
+| `internal/messaging` | `message_publisher.go`、`message_dispatcher.go`、`message_consumer.go`、`message_event.go`、`consumers/tui.go`、`consumers/websock.go` |
+| `internal/protocol` | `agent_events.go` |
+| `internal/http` | `server.go`、`task_manager.go`、`task_executor.go`、`task_gate.go`、`websocket.go`、`types.go` |
+| `internal/acp` | `agent.go`、`session.go`、`runner.go`、`permission.go`、`plan.go`、`thought_markdown.go` |
+| `internal/tui` | `tui_helpers.go`、`tui_model.go`、`tui_update*.go`、`tui_view.go`、`setup.go`、`tui_plasma.go`、`tui_steer.go`、`tui_resume.go`、`ask_*.go` |
+| `internal/config` | `config.go`、`persist.go`、`setup.go`、`default_config.go`、`default_config.toml`、`profile.go`、`active_profile.go`、`ptc.go`、`deferred_tools.go` |
+| `internal/app` | `app.go`、`blueprint_runtime.go`、`plasma.go`、`skills.go`、`mcp.go` |
+| `internal/mcp` | `client.go`、`manager.go`、`protocol.go` |
+| `internal/browserctl` | `manager.go`、`session.go`、`spawn.go`、`binary.go`、`policy.go`、`render.go` |
+| 基础设施 | `supervise/supervise.go`、`shutdown/shutdown.go`、`pause/gate.go`、`steering/steering.go`、`recovery/circuit_breaker.go`、`logging/logger.go`、`tokenutil/tokenutil.go`、`diff/diff.go`、`embedbin/embedbin.go`、`gitinfo/gitinfo.go`、`projectid/projectid.go`、`globalctx/`、`models/{catalog,autoupdate,score}.go`、`datamanager/{data_manager,index}.go`、`skills/`、`telemetry/`、`util/atomic.go` |
+| 顶层 | `main.go`、`cmd_acp.go`、`cmd_profile.go`、`cmd_plasma*.go`、`embed.go`、`plasma/cli.py`、`protocol/agent-events.yaml`、`scripts/check_all.sh`、`config/config.toml` |
 
 ## 附录 B. 配置示例
 
+> 完整带注释的键目录见 `config/config.toml`；下面只列常用键，**键名与默认值均取自
+> `internal/config/default_config.toml`**。
+
 ```toml
-# config/config.toml
-
+task_timeout = "30m"                      # 仅 HTTP 模式受它约束
 [global.llm]
-use_provider = "deepseek"
-
-[global.llm.providers.deepseek]
-model = "deepseek-chat"
-api_base_url = "https://api.deepseek.com"
-api_key = "sk-..."
-
-[agents.llm]
-use_provider = "deepseek"
-
+use_provider = "aliyun"
+[global.llm.providers.aliyun]
+model = "qwen3-coder-plus"
+api_base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+api_key_env = "DASHSCOPE_API_KEY"
+max_tokens = 28000
+[global.llm.providers.claude]
+model = "claude-sonnet-4-5"
+api_format = "anthropic"
+api_base_url = "https://api.anthropic.com"
+api_key_env = "ANTHROPIC_API_KEY"
+reasoning_effort = "high"                 # → thinking.budget_tokens = 24576
+[agents.llm.director]
+use_provider = "claude"
+[tools.llm.deepthinking]                   # 工具级覆盖 outranks 所有 Agent 级设置
+use_provider = "claude"
+[routing]
+mode = "auto"                             # auto | fixed
 [agent]
 yolo_mode = false
-director_max_steps = 30
-coding_max_steps = 20
-chat_max_steps = 10
-repo_max_steps = 15
-devops_max_steps = 15
-browser_max_steps = 10
-meta_max_steps = 5
-meta_retry_count = 3
-delegate_idle_timeout = "10m"   # 活动感知的委派空闲上限（0 = 推导）
-
+director_max_steps = 100
+max_parallel_readonly_tools = 4
+max_parallel_delegations = 2
+tool_result_max_tokens = 4000
+max_exit_payload_bytes = 32768
 [llm]
-timeout = "5m"
+timeout = "10m"
 max_retries = 5
-step_retries = 3
-circuit_breaker_threshold = 5
-circuit_breaker_reset_timeout = "60s"
-enable_fallback = true
-
-[browser]
-headless = true
-viewport_width = 1280
-viewport_height = 720
-timeout_seconds = 30
-enable_browser_agent = true
-
+circuit_breaker_threshold = 0              # 0 = 熔断器关闭
+enable_fallback = false
+max_in_flight_requests = 8
+[tools.deferred]
+disable = false
+budget_tokens = 2500
+[tools.ptc]
+enabled = false                            # 关 → 所有工具面都没有 ptc_*
+require_auth = true
+timeout = "60s"
+[enhanced_commander]
+enable_context_compression = true
+enable_ultimate_compression = true
+[blackboard]
+index_max_notes = 12                       # 0 = 不注入索引
+index_line_chars = 160
+summary_max_runes = 1200
+ttl = "168h"
+[artifact]
+read_max_tokens = 2000
+search_max_tokens = 2500
+ttl = "0"                                  # 0 = 永不清理
+max_files_per_project = 0
+[resume]
+enable = true
+replay_token_budget = 0                    # 0 = 用模型目录阈值
+degrade_on_workspace_change = "warn"
+[blueprint]
+enable = true
+inject_into = ["director", "repo", "coding"]
+index_max_tokens = 1000
+prose_budget_tokens = 1500
+[skills]
+enable = true
+inject_into = ["director", "coding", "repo", "chat"]
+[plasma]
+enable = true
+store = ""                                 # 空 = ~/.yagent/agents
+auto_delegate_min_grade = "verified"
+workdir_ttl = "1h"
+[mcp]
+enable = true
+startup_timeout = "30s"
+reconnect_backoff = "5s"
+max_reconnects = 3
+max_tools_per_server = 40
 [codeseek]
-binary_path = ""
+binary_path = ""                           # 空 = 用解出的内嵌二进制
+mcp_args = ["serve", "--mcp"]
 request_timeout = 30
-
-[codeseek.knowledge]
-enabled = true
-injection_max_tokens = 2000
-injection_max_entries = 10
-injection_min_score = 0.3
-
+[browser]
+enabled = true                             # 布尔无默认值，必须显式写
+mode = "headless"
+max_chrome = 1
 [git_checkpoint]
 enabled = true
-max_checkpoints = 10
-squash_on_exit = true
-auto_merge_on_exit = false
-
-[enhanced_commander]
-enable = true
-enable_context_compression = true
-context_compression_threshold = 120000
-tool_result_keep_tokens = 200
-enable_ultimate_compression = true
-ultimate_compression_keep_plans = 0
-max_parallel_readonly_tools = 4
-
-[tui.keybindings.edit]
-submit_task = "alt+s"
-command_mode = "ctrl+e"
+agent_branch_prefix = "agent"
 ```
+
+## 附录 C. 与旧版的差异
+
+### C.1 已移除的模块与文件
+
+| 旧文档提到的项 | 现状 | 替代 |
+|---|---|---|
+| `internal/knowledge/`（`KnowledgeInjector`） | **已删**（2026-10-22 知识注入整体删除） | 仓库级知识只剩 `internal/blueprint`；对话前注入不再存在 |
+| `internal/browser/`（go-rod `BrowserManager`） | **已删** | `internal/browserctl` + 外部 `browser-control` 子进程驱动真 Chrome |
+| `internal/tools/browser/`（10 个工具目录） | **已删** | `internal/tools/specs_browser.go` + `browser_operations.go`（14 个工具） |
+| `consolidation_worker.go`、`repo_memory.go`、`knowledge_hook.go` | **已删** | 无（异步记忆整理与仓库记忆缓存整体移除） |
+| `SharedMemory` / `LocalMemory` | **已删** | 只剩 `ConversationMemory` + rollout；跨 Agent 证据走 blackboard／artifact |
+| `internal/agents/tools.json`（26 工具） | **已删** | `internal/toolspec/schemas.json`（57 条）＋ `Spec` 注册表 |
+| `vscode/`、`webui/` | **已删** | IDE 接入走 `yagent acp`；HTTP + WS 只服务外部集成 |
+| 多个 messaging consumer | **已删到只剩 2 个** | `consumers/tui.go`、`consumers/websock.go`；ACP 自建 consumer |
+| `protocol/schema/` 目录 | **不存在** | `protocol/agent-events.schema.json` + `go/` + `ts/` |
+| 内建 Meta-Agent 角色（`MetaAgent` 门面与 `delegate_meta` 旧实现） | **已删** | `delegate_meta` 现为 plasma trampoline 驱动器；生成职责在 Python |
+| `[enhanced_commander] enable` 双开关 | **已删** | 只剩 `enable_context_compression` / `enable_ultimate_compression` |
+| 工具级 hot/cold 配置列表 | **已删** | 重分档只在 `profiles.go` 的 `Promote`/`Demote` |
+| 嵌套 `internal/**/AGENTS.md` | **已删**（2026-12-27） | 开发规范与坑索引统一在根 `AGENTS.md` |
+
+### C.2 主要新增子系统
+
+`internal/plasma`（生成式 Agent 机制层）、`internal/ptc`（PTC 宿主内核与 6 个 `ptc_*` 工具）、
+`internal/acp`（ACP 适配层）、`internal/steering`（运行中转向）、`internal/pause`（暂停闸门）、
+`internal/blueprint`（唯一仓库级持久知识）、`internal/blackboard`（跨 Agent 便签）、
+`internal/browserctl`、`internal/skills`、`internal/supervise` / `internal/shutdown`（结构化并发与
+停止链）、`internal/telemetry`（OTLP 导出）、`internal/globalctx`、
+`internal/agents/testdata/tool_surfaces.golden`（工具面基线快照）、14 道守卫脚本。
+
+### C.3 数字修正
+
+| 项 | 旧文档 | 现在 |
+|---|---|---|
+| 工具数 | 26（`tools.json`） | **57**（51 静态 + 6 个 `ptc_*`） |
+| 事件类型 | 19 种 | **22** |
+| 浏览器工具 | 10 个（`internal/tools/browser/`） | **14** 个 `browser_*` |
+| 内建 Agent | 6 子 Agent + 1 编排器 + Meta-Agent | **6 个内建画像**（Meta 已不是内建 Agent）+ plasma 生成的 Custom Agent |
+| internal 一级包 | — | **38** |
