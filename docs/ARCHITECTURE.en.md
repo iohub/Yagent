@@ -1320,3 +1320,44 @@ max_chrome = 1
 enabled = true
 agent_branch_prefix = "agent"
 ```
+
+## Appendix C. Differences from the Previous Version
+
+### C.1 Removed Modules and Files
+
+| Item mentioned in the old document | Status | Replacement |
+|---|---|---|
+| `internal/knowledge/` (`KnowledgeInjector`) | **removed** (knowledge injection deleted entirely on 2026-10-22) | repository-level knowledge is only `internal/blueprint`; pre-conversation injection no longer exists |
+| `internal/browser/` (go-rod `BrowserManager`) | **removed** | `internal/browserctl` + the external `browser-control` subprocess driving a real Chrome |
+| `internal/tools/browser/` (10-tool directory) | **removed** | `internal/tools/specs_browser.go` + `browser_operations.go` (14 tools) |
+| `consolidation_worker.go`, `repo_memory.go`, `knowledge_hook.go` | **removed** | none (asynchronous memory consolidation and the repository memory cache were removed entirely) |
+| `SharedMemory` / `LocalMemory` | **removed** | only `ConversationMemory` + rollout remain; cross-agent evidence goes through blackboard / artifact |
+| `internal/agents/tools.json` (26 tools) | **removed** | `internal/toolspec/schemas.json` (57 entries) + the `Spec` registry |
+| `vscode/`, `webui/` | **removed** | IDE integration goes through `yagent acp`; HTTP + WS only serves external integration |
+| multiple messaging consumers | **reduced to 2** | `consumers/tui.go`, `consumers/websock.go`; ACP builds its own consumer |
+| `protocol/schema/` directory | **does not exist** | `protocol/agent-events.schema.json` + `go/` + `ts/` |
+| the built-in Meta-Agent role (the `MetaAgent` facade and the old `delegate_meta` implementation) | **removed** | `delegate_meta` is now the plasma trampoline driver; generation lives in Python |
+| the `[enhanced_commander] enable` double switch | **removed** | only `enable_context_compression` / `enable_ultimate_compression` remain |
+| per-tool hot/cold configuration lists | **removed** | re-tiering only happens in `profiles.go`'s `Promote`/`Demote` |
+| nested `internal/**/AGENTS.md` | **removed** (2026-12-27) | conventions and the pitfalls index are unified in the root `AGENTS.md` |
+
+### C.2 Major New Subsystems
+
+`internal/plasma` (generative-agent mechanism layer), `internal/ptc` (the PTC host kernel and the 6
+`ptc_*` tools), `internal/acp` (ACP adapter layer), `internal/steering` (mid-run steering),
+`internal/pause` (pause gate), `internal/blueprint` (the only repository-level persistent knowledge),
+`internal/blackboard` (cross-agent notes), `internal/browserctl`, `internal/skills`,
+`internal/supervise` / `internal/shutdown` (structured concurrency and the stop chain),
+`internal/telemetry` (OTLP export), `internal/globalctx`,
+`internal/agents/testdata/tool_surfaces.golden` (the tool surface baseline snapshot), and the 14 guard
+scripts.
+
+### C.3 Number Corrections
+
+| Item | Old document | Now |
+|---|---|---|
+| Tools | 26 (the manifest removed in C.1) | **57** (51 static + 6 `ptc_*`) |
+| Event types | 19 | **22** |
+| Browser tools | 10 (the directory removed in C.1) | **14** `browser_*` |
+| Built-in agents | 6 sub-agents + 1 orchestrator + Meta-Agent | **6 built-in profiles** (Meta is no longer a built-in agent) + plasma-generated Custom Agents |
+| Top-level `internal/` packages | — | **38** |
