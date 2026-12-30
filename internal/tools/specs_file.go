@@ -39,6 +39,8 @@ func init() {
 		Trunc:     toolspec.TruncFirst,
 		Display:   toolspec.DisplayCompact,
 		Brief:     "按行预算读取文件，单次最多 1500 行/50KB",
+		// 只读证据来源：允许 PTC 脚本回调（output schema 在 schemas.json 的 output）。
+		Callers:   toolspec.CallerAll,
 		Available: func(d *toolspec.Deps) (bool, string) { return d.Files != nil, "文件工具未装配" },
 		Build: func(d *toolspec.Deps) (toolspec.ToolFunc, error) {
 			if err := require(d.Files, "Files"); err != nil {
@@ -57,6 +59,7 @@ func init() {
 		Trunc:       toolspec.TruncNormal,
 		Display:     toolspec.DisplayCompact,
 		Brief:       "列出目录下的文件",
+		Callers:     toolspec.CallerAll,
 		Available:   func(d *toolspec.Deps) (bool, string) { return d.Files != nil, "文件工具未装配" },
 		Build: func(d *toolspec.Deps) (toolspec.ToolFunc, error) {
 			if err := require(d.Files, "Files"); err != nil {
@@ -76,6 +79,7 @@ func init() {
 		Trunc:       toolspec.TruncFirst,
 		Display:     toolspec.DisplayCompact,
 		Brief:       "打印目录树（自动忽略构建产物）",
+		Callers:     toolspec.CallerAll,
 		Available:   func(d *toolspec.Deps) (bool, string) { return d.Files != nil, "文件工具未装配" },
 		Build: func(d *toolspec.Deps) (toolspec.ToolFunc, error) {
 			if err := require(d.Files, "Files"); err != nil {
@@ -168,7 +172,9 @@ func init() {
 		Trunc:       toolspec.TruncFirst,
 		Display:     toolspec.DisplayCompact,
 		Brief:       "ripgrep 全文正则搜索",
-		Available:   func(d *toolspec.Deps) (bool, string) { return d.Search != nil, "搜索工具未装配" },
+		// 只读证据来源：允许 PTC 脚本回调（output schema 在 schemas.json 的 output）。
+		Callers:   toolspec.CallerAll,
+		Available: func(d *toolspec.Deps) (bool, string) { return d.Search != nil, "搜索工具未装配" },
 		Build: func(d *toolspec.Deps) (toolspec.ToolFunc, error) {
 			if err := require(d.Search, "Search"); err != nil {
 				return nil, err

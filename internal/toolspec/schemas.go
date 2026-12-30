@@ -19,6 +19,16 @@ type Schema struct {
 	Name        string
 	Description string
 	Parameters  map[string]interface{}
+	// Output 是工具结果的 JSON Schema（schemas.json 的 "output" 键）。
+	// 只有声明了 CallerProgrammatic 的工具必填（Validate 会强制它可解析为
+	// JSON Schema object）。它同时是 PTC 静态校验 r["字段"] 与 ptc.pyi 存根渲染
+	// 的唯一依据 —— 两处读同一份声明，不存在第二套说法。
+	//
+	// 约定：返回**纯文本**的工具（read_note / list_notes / read_artifact）声明成
+	// {"type":"object","properties":{"text":{"type":"string"}}}：宿主把非 object
+	// 的结果包一层 {"text": ...} 再交给 PTC 脚本，于是所有工具对生成代码的模型
+	// 都是同一种形状（否则"读出来的到底是不是 dict"要靠猜）。
+	Output map[string]interface{} `json:"output"`
 }
 
 // HasProperty 报告 parameters.properties 里是否存在该参数名。
@@ -123,6 +133,30 @@ func SchemaNames() []string {
 func SchemasError() error {
 	_, err := loadSchemas()
 	return err
+}
+
+// GetOutputSchema 返回工具声明的输出 JSON Schema（schemas.json 的 "output"）。
+// ok=false 表示这条声明没有 output（或工具不在 schemas.json 里）。
+func GetOutputSchema(name string) (map[string]interface{}, bool) {
+	s, ok := GetSchema(name)
+	if !ok || s.Output == nil {
+		return nil, false
+	}
+	return s.Output, true
+}
+
+// jsonSchemaObject 报告 m 是否是一份可用的 JSON Schema object 声明：
+// type=object，且 properties 非空 —— 空 properties 等于告诉生成代码的模型
+// "返回的是个你打不开的 dict"，与没声明同样没用。
+func jsonSchemaObject(m map[string]interface{}) bool {
+	if m == nil {
+		return false
+	}
+	if t, ok := m["type"].(string); !ok || t != "object" {
+		return false
+	}
+	props, ok := m["properties"].(map[string]interface{})
+	return ok && len(props) > 0
 }
 
 // Description 返回模型可见描述：Spec.Describe 优先（能力降级等动态文案），

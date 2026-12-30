@@ -17,6 +17,9 @@ type Spec struct {
 	Mutates      bool
 	Serial       bool
 	BlocksOnUser bool
+	// Callers 声明谁可以调用这个工具；零值 CallerDirect = 只有模型直接调用，
+	// 与 PTC 引入之前的全部既有工具语义完全一致（direct 工具面不看这个字段）。
+	Callers Caller
 
 	NeedsAuth  bool
 	PathParams []string
@@ -43,6 +46,37 @@ type Spec struct {
 }
 
 func (s *Spec) IsReadOnly() bool { return !s.Mutates && !s.Serial }
+
+// Programmatic 报告该工具是否允许被 PTC 脚本按名回调（Spec.Callers 含
+// CallerProgrammatic 位）。零值 Callers → false，既有工具一个都不变。
+func (s *Spec) Programmatic() bool { return s.Callers.Has(CallerProgrammatic) }
+
+// Caller 声明一个工具可以被谁调用 —— PTC（Programmatic Tool Calling）的准入边界。
+//
+// 直接调用恒被允许（这是历史默认，没有分支要判）；这个类型只表达"额外允许被
+// PTC 脚本回调"。所以零值 CallerDirect 等价于"仅直接调用"。
+type Caller uint8
+
+const (
+	// CallerDirect 是零值：仅模型直接 tool_call 能调用它。
+	CallerDirect Caller = 0
+	// CallerProgrammatic 额外允许 PTC 脚本调用。数值上等于 CallerAll：
+	// direct 是零值（恒允许），这个位只叠加"程序调用"。
+	CallerProgrammatic Caller = 1 << 0
+	// CallerAll 是"直接调用 + 程序调用"。
+	CallerAll = CallerDirect | CallerProgrammatic
+)
+
+// Has 报告 c 是否声明了 want 里的任意一个调用方。
+func (c Caller) Has(want Caller) bool { return c&want != 0 }
+
+// String 只给日志与诊断用：direct 是零值，读出来的字符串必须把这一点讲明。
+func (c Caller) String() string {
+	if c.Has(CallerProgrammatic) {
+		return "direct+programmatic"
+	}
+	return "direct"
+}
 
 func (s *Spec) tier(p Profile) Frequency { return p.resolveTier(s) }
 
@@ -112,6 +146,31 @@ type SkippedTool struct {
 
 const maxBriefRunes = 40
 
+// programmaticEligibility 报告 s 是否满足 PTC 回调资格里与"输出声明"无关的那几条。
+// Validate 与 ValidateDynamic 共用这一份判据 —— 两份同形实现只有一边会漂。
+// 每条以 "name: ..." 开头，与 Validate 的报告格式一致。
+func programmaticEligibility(s *Spec) []string {
+	label := s.Name
+	if label == "" {
+		label = "<unnamed>"
+	}
+	var problems []string
+	if s.Mutates {
+		problems = append(problems, fmt.Sprintf("%s: 声明了 CallerProgrammatic 但 Mutates=true —— 写类工具只允许直接调用", label))
+	}
+	if s.Serial {
+		problems = append(problems, fmt.Sprintf("%s: 声明了 CallerProgrammatic 但 Serial=true —— 串行工具只允许直接调用", label))
+	}
+	if s.BlocksOnUser {
+		problems = append(problems, fmt.Sprintf("%s: 声明了 CallerProgrammatic 但 BlocksOnUser=true —— 会卡在等用户的工具只允许直接调用", label))
+	}
+	if s.Effect.Has(programmaticForbiddenEffects) {
+		problems = append(problems, fmt.Sprintf("%s: 声明了 CallerProgrammatic 但能力 %v 只允许直接调用",
+			label, (s.Effect&programmaticForbiddenEffects).Names()))
+	}
+	return problems
+}
+
 func Validate() []string {
 	var problems []string
 	report := func(format string, args ...interface{}) {
@@ -161,6 +220,20 @@ func Validate() []string {
 		}
 		if s.ResultBudgetExempt && s.Mutates {
 			report("%s: ResultBudgetExempt 与 Mutates=true 冲突", s.Name)
+		}
+		if s.Programmatic() {
+			for _, p := range programmaticEligibility(s) {
+				problems = append(problems, p)
+			}
+			if hasSchema {
+				out, ok := GetOutputSchema(s.Name)
+				switch {
+				case !ok:
+					report("%s: 声明了 CallerProgrammatic 但 schemas.json 没有 output 声明 —— 脚本生成看不到返回结构，只能靠猜字段名", s.Name)
+				case !jsonSchemaObject(out):
+					report("%s: output 声明不是可用的 JSON Schema object（要求 type=object 且 properties 非空）", s.Name)
+				}
+			}
 		}
 	}
 
@@ -226,6 +299,12 @@ func ValidateDynamic(specs []*Spec) []string {
 		}
 		if s.Trunc == TruncProtected && s.Mutates {
 			report("%s: TruncProtected 与 Mutates=true 冲突", label)
+		}
+		if s.Programmatic() {
+			problems = append(problems, programmaticEligibility(s)...)
+			if s.Inline == nil || !jsonSchemaObject(s.Inline.Output) {
+				report("%s: 声明了 CallerProgrammatic 但没有可用的 Inline.Output（要求 type=object 且 properties 非空）", label)
+			}
 		}
 	}
 	sort.Strings(problems)

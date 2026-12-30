@@ -137,6 +137,27 @@ type SkillBody struct {
 	NextOffset   int
 }
 
+// PTCatalogEntry 是 PTC manifest 里的一条工具声明：模型写脚本时能看到的全部事实。
+// Output 必须是可解析的 JSON Schema object（由 Validate 的 programmatic 资格
+// 校验钉住），否则脚本里的 r["字段"] 只能靠猜。
+type PTCatalogEntry struct {
+	Name        string
+	Description string
+	Parameters  map[string]interface{}
+	Output      map[string]interface{}
+}
+
+// PTCPort 是程序化调用（PTC）对当前工具面的两个需求：枚举"允许被脚本调用"的
+// manifest，与按名调用一个工具。由 *tools.Surface 自己实现并注入（deps.PTC = s，
+// 与 deps.LoadTool 同一个形状），因此调用方不依赖 tools 包。
+type PTCPort interface {
+	// PTCManifest 返回 Callers 含 CallerProgrammatic 且当前可用的工具声明。
+	PTCManifest() []PTCatalogEntry
+	// PTCCall 按名调用一个工具，argsJSON 是脚本传来的参数对象。
+	// 返回的是工具结果本身（字符串结果的 {"text": ...} 包装约定见 Schema.Output）。
+	PTCCall(ctx context.Context, name string, argsJSON string) (interface{}, error)
+}
+
 // Deps 是一次工具装配需要的全部依赖。由 internal/tools.BuildDeps 构造，
 // 每个 Agent 在 Run 期填上自己的身份与可用范围。字段为 nil 表示该能力缺失，
 // 对应的 Spec 会经 Available() 判定为不可用并跳过（跳过原因记进 Surface.Skipped）。
@@ -186,6 +207,9 @@ type Deps struct {
 
 	// LoadTool 是 deferred schema 的取回入口，由 Surface 自己提供。
 	LoadTool ToolFunc
+	// PTC 是程序化调用端口，同样由 Surface 自己提供（deps.PTC = s）。
+	// nil = 未装配：没有可被 PTC 脚本回调的工具面。
+	PTC PTCPort
 	// DeferSchemas 由 NewSurface 在 deferred 开启时置真。
 	// load_tool 的可用性判据用它而不是 LoadTool != nil：探针 Deps 会预填 LoadTool，
 	// 用后者的话"关掉 deferred"就退不干净（load_tool 仍会注册）。

@@ -18,6 +18,8 @@ func init() {
 		Trunc:     toolspec.TruncFirst,
 		Display:   toolspec.DisplayCompact,
 		Brief:     "按自然语言/代码片段语义检索代码",
+		// 只读证据来源：允许 PTC 脚本回调（output schema 在 schemas.json 的 output）。
+		Callers:   toolspec.CallerAll,
 		Available: func(d *toolspec.Deps) (bool, string) { return d.Repo != nil, "codeseek 未装配" },
 		Build: func(d *toolspec.Deps) (toolspec.ToolFunc, error) {
 			if err := require(d.Repo, "Repo"); err != nil {

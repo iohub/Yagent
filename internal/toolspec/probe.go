@@ -102,6 +102,15 @@ type probeBrowser struct{}
 func (probeBrowser) ToolFunc(string) (ToolFunc, bool) { return probeToolFunc, true }
 func (probeBrowser) Available() (bool, string)        { return true, "" }
 
+// probePTC 报告 PTC 端口已装配，manifest 为空 —— 探针按"能力齐备"建模，
+// 但不假装有任何可被脚本回调的工具（Phase 0 也没有 ptc_* 工具）。
+type probePTC struct{}
+
+func (probePTC) PTCManifest() []PTCatalogEntry { return nil }
+func (probePTC) PTCCall(context.Context, string, string) (interface{}, error) {
+	return nil, nil
+}
+
 var (
 	_ FileToolSet      = probeFileOps{}
 	_ SearchToolSet    = probeSearchOps{}
@@ -114,4 +123,5 @@ var (
 	_ DeepThinker      = probeDeep{}
 	_ Designer         = probeDesign{}
 	_ BrowserResolver  = probeBrowser{}
+	_ PTCPort          = probePTC{}
 )

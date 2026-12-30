@@ -25,6 +25,23 @@
       "required": [
         "target_file"
       ]
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "content": {"type": "string", "description": "Byte-faithful text of the requested line window (CRLF kept). Empty on the error paths."},
+        "lines": {"type": "integer", "description": "Number of lines in this window."},
+        "start_line": {"type": "integer", "description": "1-based first line of the window (echoes the request)."},
+        "end_line": {"type": "integer", "description": "1-based last line of the window."},
+        "total_lines": {"type": "integer", "description": "Total lines in the file."},
+        "lines_before_range": {"type": "integer", "description": "Lines before start_line."},
+        "lines_after_range": {"type": "integer", "description": "Lines after end_line that were NOT returned."},
+        "file_size_bytes": {"type": "integer", "description": "File size in bytes."},
+        "truncated": {"type": "boolean", "description": "True when the window was cut short; warning names the next start_line."},
+        "warning": {"type": "string", "description": "Present when the window was truncated, the file was empty, or the content is not valid UTF-8."},
+        "error": {"type": "string", "description": "Refusal reason (oversize file, binary file, start_line past EOF). Only on the error paths."},
+        "suggestion": {"type": "string", "description": "Self-correction hint that accompanies error."}
+      }
     }
   },
   {
@@ -246,6 +263,17 @@
       "required": [
         "dir_path"
       ]
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "files": {"type": "array", "items": {"type": "string"}, "description": "Relative paths; directories carry a trailing '/'."},
+        "count": {"type": "integer", "description": "Entries returned (== len(files))."},
+        "total": {"type": "integer", "description": "Entries found before the 200-entry cap."},
+        "omitted": {"type": "integer", "description": "total - count; nonzero means the listing was cut."},
+        "truncated": {"type": "boolean", "description": "True when omitted > 0."},
+        "note": {"type": "string", "description": "Present only when truncated: how to narrow the listing."}
+      }
     }
   },
   {
@@ -285,6 +313,12 @@
       "required": [
         "dir_path"
       ]
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "output": {"type": "string", "description": "Rendered tree text (build artifacts auto-ignored, truncated per directory, depth hard-capped at 2)."}
+      }
     }
   },
   {
@@ -303,6 +337,17 @@
       "required": [
         "query"
       ]
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "matches": {"type": "array", "items": {"type": "string"}, "description": "One ripgrep match line per entry: path:line:text (at most 200)."},
+        "count": {"type": "integer", "description": "Matches returned (== len(matches))."},
+        "total": {"type": "integer", "description": "Total matches found."},
+        "omitted": {"type": "integer", "description": "total - count; nonzero means the listing was cut."},
+        "truncated": {"type": "boolean", "description": "True when omitted > 0."},
+        "note": {"type": "string", "description": "Present only when truncated: how to narrow the query."}
+      }
     }
   },
   {
@@ -324,6 +369,29 @@
       "required": [
         "query"
       ]
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "source": {"type": "string", "description": "Always \"codeseek_mcp\"."},
+        "hits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "file_path": {"type": "string"},
+              "line_start": {"type": "integer"},
+              "line_end": {"type": "integer"},
+              "final_score": {"type": "number"},
+              "code_block": {"type": "string"},
+              "symbol_name": {"type": "string"}
+            }
+          },
+          "description": "Best matches first; empty array (never null) while the index is building."
+        },
+        "count": {"type": "integer", "description": "Number of hits (== len(hits))."},
+        "notice": {"type": "string", "description": "Degradation note (e.g. index still building); absent on the happy path."}
+      }
     }
   },
   {
@@ -1094,6 +1162,12 @@
       "required": [
         "ref"
       ]
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "text": {"type": "string", "description": "Plain-text tool result. The host wraps a non-object result as {\"text\": ...} for PTC scripts."}
+      }
     }
   },
   {
@@ -1116,6 +1190,12 @@
         }
       },
       "required": []
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "text": {"type": "string", "description": "Plain-text tool result. The host wraps a non-object result as {\"text\": ...} for PTC scripts."}
+      }
     }
   },
   {
@@ -1144,6 +1224,12 @@
       "required": [
         "id"
       ]
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "text": {"type": "string", "description": "Plain-text tool result. The host wraps a non-object result as {\"text\": ...} for PTC scripts."}
+      }
     }
   },
   {

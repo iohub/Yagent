@@ -13,7 +13,7 @@ func TestEffectBitsAreDistinctPowersOfTwo(t *testing.T) {
 		EffectFSWrite, EffectShell, EffectBrowserObserve, EffectBrowserAct, EffectBrowserEval,
 		EffectBrowserArtifact, EffectCheckpoint,
 		EffectFlow, EffectDelegate,
-		EffectExternalRead, EffectExternalWrite, EffectSkill,
+		EffectExternalRead, EffectExternalWrite, EffectSkill, EffectPtc,
 	)
 
 	seen := map[Effect]string{}

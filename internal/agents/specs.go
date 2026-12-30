@@ -131,21 +131,24 @@ func registerContextSpecs() {
 		// 的唯一入口 —— 闸门再截一刀只会让模型拿到"指向截断副本的另一个 artifact id"。
 		// list_notes 只返回一行摘要，没有分页语义，照常走闸门。
 		budgetExempt bool
+		// programmatic 声明该工具允许被 PTC 脚本回调（read_note / read_artifact /
+		// list_notes 都是只读证据来源；search_artifact 暂不开放，按需再加）。
+		programmatic bool
 		pick         func(*toolspec.Deps) toolspec.ToolFunc
 	}{
-		{"read_note", "按引用读取其他 Agent 的便签全文", true, func(d *toolspec.Deps) toolspec.ToolFunc {
+		{"read_note", "按引用读取其他 Agent 的便签全文", true, true, func(d *toolspec.Deps) toolspec.ToolFunc {
 			boardID := d.BoardID
 			return func(ctx context.Context, params map[string]interface{}) (interface{}, error) {
 				return executeReadNote(ctx, params, func() string { return boardID })
 			}
 		}},
-		{"read_artifact", "分页读取超预算的委派结果全文", true, func(d *toolspec.Deps) toolspec.ToolFunc {
+		{"read_artifact", "分页读取超预算的委派结果全文", true, true, func(d *toolspec.Deps) toolspec.ToolFunc {
 			return executeReadArtifact
 		}},
-		{"search_artifact", "在 artifact 正文里按字面量搜索（跨当前项目全部，可限定 id）", true, func(d *toolspec.Deps) toolspec.ToolFunc {
+		{"search_artifact", "在 artifact 正文里按字面量搜索（跨当前项目全部，可限定 id）", true, false, func(d *toolspec.Deps) toolspec.ToolFunc {
 			return executeSearchArtifact
 		}},
-		{"list_notes", "枚举便签板上有哪些结论（只给一行摘要，不含正文）", false, func(d *toolspec.Deps) toolspec.ToolFunc {
+		{"list_notes", "枚举便签板上有哪些结论（只给一行摘要，不含正文）", false, true, func(d *toolspec.Deps) toolspec.ToolFunc {
 			boardID := d.BoardID
 			return func(ctx context.Context, params map[string]interface{}) (interface{}, error) {
 				return executeListNotes(ctx, params, func() string { return boardID })
@@ -153,11 +156,16 @@ func registerContextSpecs() {
 		}},
 	} {
 		spec := s // 闭包捕获副本，Go 1.22 前的循环变量语义不假设
+		callers := toolspec.CallerDirect
+		if spec.programmatic {
+			callers = toolspec.CallerAll
+		}
 		toolspec.MustRegister(toolspec.Spec{
 			Name:               spec.name,
 			Effect:             toolspec.EffectContext,
 			Frequency:          toolspec.Warm,
 			Brief:              spec.brief,
+			Callers:            callers,
 			ResultBudgetExempt: spec.budgetExempt,
 			Available: func(d *toolspec.Deps) (bool, string) {
 				if !d.HasBoard() {

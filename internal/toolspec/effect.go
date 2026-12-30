@@ -58,6 +58,11 @@ const (
 	EffectExternalWrite Effect = 1 << 27
 	// EffectSkill 是 use_skill：读取用户写的技能正文。
 	EffectSkill Effect = 1 << 28
+	// EffectPtc 是 PTC 家族（ptc_write / ptc_check / ptc_run …）的准入位。
+	// 它与 Spec.Callers 是两件事：这个位决定"哪个 Agent 拿到 PTC 工具"，
+	// Callers 决定"某个只读工具能否被 PTC 脚本回调"。不进 authEffects ——
+	// 六个 ptc_* 里只有 ptc_run 需要授权，进聚合位会让其余五个被强制 NeedsAuth。
+	EffectPtc Effect = 1 << 29
 )
 
 const (
@@ -70,6 +75,10 @@ const (
 	authEffects = EffectFSWrite | EffectShell | EffectBrowserEval | EffectExternalWrite
 	// flowEffects 是流程控制能力：永远 Hot（不可 deferred），否则模型无法收尾。
 	flowEffects = EffectFlow | EffectToolLoad
+	// programmaticForbiddenEffects 是永远只能直接调用的能力：会被 PTC 脚本
+	// 拿来绕过 WorkspaceGuard 的授权边界（shell / 委派 / 任意 JS）。水平方向与
+	// Validate 里 programmatic 资格校验共用一处，避免两份能力数学各自漂移。
+	programmaticForbiddenEffects = EffectShell | EffectDelegate | EffectBrowserEval
 )
 
 // Has 报告 e 是否包含 want 中的任意一个位。
@@ -112,6 +121,7 @@ var effectNames = []struct {
 	{EffectExternalRead, "external_read"},
 	{EffectExternalWrite, "external_write"},
 	{EffectSkill, "skill"},
+	{EffectPtc, "ptc"},
 }
 
 // EffectFromNames 是 Names 的逆运算，共用同一张 effectNames 表。

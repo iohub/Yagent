@@ -58,6 +58,9 @@ func (p Profile) testDeps() *Deps {
 		},
 		CheckpointList: probeToolFunc, CheckpointCreate: probeToolFunc, CheckpointRollback: probeToolFunc,
 		LoadTool: probeToolFunc,
+		// PTC 端口同理：Surface 在生产里自己就是 PTCPort，探针不填它就会让
+		// "PTC 已装配"这条判据恒假（Phase 0 还没有依赖它的工具，但形状要先对齐）。
+		PTC: probePTC{},
 		// Blueprint 恒绑：生产里 depsFor 永远给它一个非 nil 执行器（没有蓝图时
 		// 工具负责回答"为什么没有"），探针必须与生产同形 —— 否则 golden 会代表
 		// 一条生产不存在的路径（§11 坑 33 就是这么发现的）。

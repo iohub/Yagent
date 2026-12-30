@@ -687,3 +687,153 @@ func TestValidateDynamic_CleanSpecReportsNothing(t *testing.T) {
 		t.Errorf("nil 规格 problems = %q, want 1 条", problems)
 	}
 }
+
+// ---------- Caller / PTC programmatic 资格 ----------
+
+// Caller 的零值必须是"仅直接调用"：今天全部既有工具都是零值，谁把零值解释成
+// 别的意思，写工具就会静默进入 PTC 的可回调面。
+func TestCaller_ZeroValueIsDirectOnly(t *testing.T) {
+	var zero Caller
+	if zero != CallerDirect {
+		t.Errorf("零值 Caller = %d, want CallerDirect", zero)
+	}
+	if zero.Has(CallerProgrammatic) || (&Spec{Name: "read_file"}).Programmatic() {
+		t.Error("未声明 Callers 的工具被判成可程序调用 —— 零值语义必须等同 CallerDirect")
+	}
+	if !(&Spec{Callers: CallerAll}).Programmatic() {
+		t.Error("Callers=CallerAll 的 Spec.Programmatic() = false, want true")
+	}
+	if !CallerAll.Has(CallerProgrammatic) || !CallerProgrammatic.Has(CallerProgrammatic) {
+		t.Error("CallerAll / CallerProgrammatic 都不含 CallerProgrammatic 位")
+	}
+	if got := zero.String(); got != "direct" {
+		t.Errorf("CallerDirect.String() = %q, want direct", got)
+	}
+	if got := CallerAll.String(); got != "direct+programmatic" {
+		t.Errorf("CallerAll.String() = %q, want direct+programmatic", got)
+	}
+}
+
+// programmatic 资格的每条判据都必须被证明会响：删掉任意一条，写类工具就能被
+// PTC 脚本回调，而没人会发现。
+func TestValidate_ReportsProgrammaticIneligibility(t *testing.T) {
+	cases := []struct {
+		name    string
+		mutate  func(*Spec)
+		wantSub string
+	}{
+		{name: "mutates", mutate: func(s *Spec) { s.Mutates = true }, wantSub: "Mutates=true"},
+		{name: "serial", mutate: func(s *Spec) { s.Serial = true }, wantSub: "Serial=true"},
+		{name: "blocks on user", mutate: func(s *Spec) { s.BlocksOnUser = true }, wantSub: "BlocksOnUser=true"},
+		{
+			name:    "shell effect",
+			mutate:  func(s *Spec) { s.Effect = EffectShell; s.Mutates = true; s.NeedsAuth = true },
+			wantSub: "能力 [shell] 只允许直接调用",
+		},
+		{
+			name:    "delegate effect",
+			mutate:  func(s *Spec) { s.Effect = EffectDelegate },
+			wantSub: "能力 [delegate] 只允许直接调用",
+		},
+		{
+			name:    "browser eval effect",
+			mutate:  func(s *Spec) { s.Effect = EffectBrowserEval; s.Mutates = true; s.NeedsAuth = true },
+			wantSub: "能力 [browser_eval] 只允许直接调用",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := baseSpec("read_file")
+			s.Callers = CallerAll
+			tc.mutate(&s)
+			installRegistry(t, s)
+			problems := Validate()
+			if !containsProblem(problemsFor(problems, "read_file"), tc.wantSub) {
+				t.Errorf("problems = %q, want one for read_file containing %q", problems, tc.wantSub)
+			}
+		})
+	}
+}
+
+// 声明了程序调用却没有 output：必须报 —— PTC 模型看不到返回结构只能猜字段名。
+func TestValidate_ProgrammaticNeedsOutputSchema(t *testing.T) {
+	s := baseSpec("search_artifact") // 未补 output 的只读工具
+	s.Callers = CallerAll
+	installRegistry(t, s)
+	got := problemsFor(Validate(), "search_artifact")
+	if len(got) != 1 || !strings.Contains(got[0], "没有 output 声明") {
+		t.Errorf("problems = %q, want exactly one missing-output report", got)
+	}
+}
+
+// 正对照：CallerAll + 有 output 的只读工具对 Validate 必须干净。
+func TestValidate_ProgrammaticCleanSpec(t *testing.T) {
+	s := baseSpec("read_file")
+	s.Callers = CallerAll
+	installRegistry(t, s)
+	if got := problemsFor(Validate(), "read_file"); len(got) != 0 {
+		t.Errorf("read_file 的问题 = %q, want 空（CallerAll + 有 output）", got)
+	}
+	out, ok := GetOutputSchema("read_file")
+	if !ok {
+		t.Fatal("GetOutputSchema(read_file) = false —— 首批只读工具的 output 声明丢了")
+	}
+	if !jsonSchemaObject(out) {
+		t.Errorf("read_file 的 output 不是可用的 JSON Schema object：%v", out)
+	}
+}
+
+// 动态规格（外部 MCP 工具）走同一份 programmatic 判据 + Inline.Output。
+func TestValidateDynamic_ProgrammaticNeedsInlineOutput(t *testing.T) {
+	spec := baseDynamicSpec()
+	spec.Callers = CallerAll
+	if problems := ValidateDynamic([]*Spec{spec}); !containsProblem(problems, "Inline.Output") {
+		t.Errorf("problems = %q, want a missing Inline.Output report", problems)
+	}
+	spec.Inline.Output = map[string]interface{}{
+		"type":       "object",
+		"properties": map[string]interface{}{"text": map[string]interface{}{"type": "string"}},
+	}
+	if problems := ValidateDynamic([]*Spec{spec}); len(problems) != 0 {
+		t.Errorf("补上 Inline.Output 后仍有问题：%q", problems)
+	}
+}
+
+// jsonSchemaObject 的判据：type=object + properties 非空，缺一条都不算。
+func TestJSONSchemaObjectAcceptsOnlyObjectWithProperties(t *testing.T) {
+	props := map[string]interface{}{"text": map[string]interface{}{"type": "string"}}
+	cases := []struct {
+		name string
+		in   map[string]interface{}
+		want bool
+	}{
+		{"valid", map[string]interface{}{"type": "object", "properties": props}, true},
+		{"nil", nil, false},
+		{"no type", map[string]interface{}{"properties": props}, false},
+		{"non-object type", map[string]interface{}{"type": "array", "properties": props}, false},
+		{"empty properties", map[string]interface{}{"type": "object", "properties": map[string]interface{}{}}, false},
+		{"properties not an object", map[string]interface{}{"type": "object", "properties": "nope"}, false},
+	}
+	for _, tc := range cases {
+		if got := jsonSchemaObject(tc.in); got != tc.want {
+			t.Errorf("%s: jsonSchemaObject = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// 首批 8 个只读工具的 output 声明必须在 schemas.json 里齐全（名单来自设计稿 §9）。
+func TestFirstBatchToolsDeclareOutput(t *testing.T) {
+	for _, name := range []string{
+		"read_file", "list_dir", "print_dir_tree", "search_by_regex",
+		"semantic_search", "read_note", "list_notes", "read_artifact",
+	} {
+		out, ok := GetOutputSchema(name)
+		if !ok {
+			t.Errorf("%s 没有 output 声明", name)
+			continue
+		}
+		if !jsonSchemaObject(out) {
+			t.Errorf("%s 的 output 不是可用的 JSON Schema object", name)
+		}
+	}
+}

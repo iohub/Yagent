@@ -402,3 +402,48 @@ func TestStaticRegistryNeverCarriesExternalTools(t *testing.T) {
 		}
 	}
 }
+
+// PTC 的可回调面必须是白名单而不是"全都行"：首批 8 个只读工具逐一核对
+// （CallerProgrammatic + output 声明 + 只读、不需授权），且除它们之外一个都没有。
+func TestProgrammaticSurfaceIsExactlyTheFirstBatch(t *testing.T) {
+	want := map[string]bool{
+		"read_file": true, "list_dir": true, "print_dir_tree": true, "search_by_regex": true,
+		"read_note": true, "read_artifact": true, "list_notes": true, "semantic_search": true,
+	}
+	var got []string
+	for _, s := range toolspec.Specs() {
+		if !s.Programmatic() {
+			continue
+		}
+		got = append(got, s.Name)
+		if !want[s.Name] {
+			t.Errorf("%s 声明了 CallerProgrammatic，但它不在首批名单里 —— 扩面要改设计稿", s.Name)
+		}
+		if s.Mutates || s.Serial || s.NeedsAuth {
+			t.Errorf("%s: 可被 PTC 回调的工具必须只读且不需授权（Mutates=%v Serial=%v NeedsAuth=%v）",
+				s.Name, s.Mutates, s.Serial, s.NeedsAuth)
+		}
+		out, ok := toolspec.GetOutputSchema(s.Name)
+		if !ok {
+			t.Errorf("%s: 没有 output 声明", s.Name)
+			continue
+		}
+		if out["type"] != "object" {
+			t.Errorf("%s: output.type = %v, want object", s.Name, out["type"])
+		}
+	}
+	sort.Strings(got)
+	if len(got) != len(want) {
+		t.Errorf("可被 PTC 回调的工具 = %v（%d 个）, want %d 个", got, len(got), len(want))
+	}
+	for name := range want {
+		s, ok := toolspec.Get(name)
+		if !ok {
+			t.Errorf("%s 未注册", name)
+			continue
+		}
+		if !s.Programmatic() {
+			t.Errorf("%s: Callers=%v, want 含 CallerProgrammatic", name, s.Callers)
+		}
+	}
+}

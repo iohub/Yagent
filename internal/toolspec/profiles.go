@@ -28,13 +28,19 @@ var ProfileDirector = Profile{
 	Agent: "director",
 	Grant: EffectFSRead | EffectSearchRegex | EffectCogDeep | EffectFlow |
 		EffectContext | EffectDelegate | EffectToolLoad |
+		// PTC 家族：PTC 是给所有 Agent 的能力（"用脚本编排只读证据"），
+		// 六个内建画像都放这一位；写类 ptc_* 自己靠 NeedsAuth/Callers 收口。
+		EffectPtc |
 		// 外部只读工具与技能目录：Director 是唯一对话入口，用户装的外部能力
 		// 必须先能被它看见，否则"加一个 MCP server"就毫无意义。
 		// 外部位只给读：与 Deny FSWrite 同一取向 —— Director 绝不直接产生副作用。
 		EffectExternalRead | EffectSkill,
 	Deny: EffectFSWrite | EffectShell,
 	Palette: EffectFSRead | EffectSearchRegex | EffectFSWrite | EffectShell |
-		EffectCogReflect | EffectCogSubLLM | EffectCogDeep | EffectCodeSemantic | EffectFlow,
+		EffectCogReflect | EffectCogSubLLM | EffectCogDeep | EffectCodeSemantic | EffectFlow |
+		// Custom Agent（Profile{Names} + MatchNames）也拿到 PTC 工具：Palette 是
+		// 这条路径的唯一上限，漏了这位生成出来的 Agent 就选不了 ptc_*。
+		EffectPtc,
 	// Repo 的调用图三件套对分析型 Custom Agent 也合理，但不进 Palette：
 	// 今天 Meta 没被广告过，扩它属于行为变更，需要单独签字。
 	//
@@ -50,7 +56,7 @@ var ProfileCoding = Profile{
 	Agent: "coding",
 	Grant: EffectFSRead | EffectFSWrite | EffectSearchRegex | EffectShell | RepoAll |
 		CogAll | EffectFlow | EffectCheckpoint |
-		EffectDelegate | EffectContext | EffectToolLoad |
+		EffectDelegate | EffectContext | EffectToolLoad | EffectPtc |
 		// 唯一拿到 external_write 的画像：写类外部工具默认被 allow_write 挡在
 		// 构建之外，能走到这里的都是用户显式开了口的 server。
 		EffectExternalRead | EffectExternalWrite | EffectSkill,
@@ -64,7 +70,7 @@ var ProfileCoding = Profile{
 var ProfileRepo = Profile{
 	Agent: "repo",
 	Grant: EffectFSRead | EffectSearchRegex | RepoAll | EffectCogDeep | EffectFlow |
-		EffectContext | EffectDelegate | EffectToolLoad |
+		EffectContext | EffectDelegate | EffectToolLoad | EffectPtc |
 		// 外部只读：审计一个集成了第三方 server 的仓库时，那些 server 的查询能力
 		// 就是新的证据来源。写类不给：它是只读审计员。
 		EffectExternalRead | EffectSkill,
@@ -78,7 +84,7 @@ var ProfileRepo = Profile{
 var ProfileChat = Profile{
 	Agent: "chat",
 	Grant: EffectCogReflect | EffectCogSubLLM | EffectCogDeep | EffectFlow |
-		EffectContext | EffectToolLoad |
+		EffectContext | EffectToolLoad | EffectPtc |
 		// 技能只读本地文件，是纯问答也能用上的"用户写的流程"；
 		// 外部 IO 不给：没有文件系统能力的画像也不该有第三方网络/进程入口。
 		EffectSkill,
@@ -90,7 +96,7 @@ var ProfileDevOps = Profile{
 	Agent: "devops",
 	Grant: EffectShell | EffectFSRead | EffectSearchRegex |
 		EffectCogReflect | EffectCogSubLLM | EffectFlow |
-		EffectContext | EffectToolLoad |
+		EffectContext | EffectToolLoad | EffectPtc |
 		// 外部只读：诊断类 server（k8s/云厂商）正是它的用武之地。
 		// 技能不给：它已经有 run_bash，运维流程走命令比走散文更可审计；
 		// 外部写也不给 —— 那会变成一个比 run_bash 更难审计的写入口。
@@ -103,7 +109,7 @@ var ProfileDevOps = Profile{
 // 加一个第三方入口就破坏了"这个 Agent 只能碰浏览器"这条可审计的边界。
 var ProfileBrowser = Profile{
 	Agent: "browser",
-	Grant: BrowserAll | EffectFlow | EffectContext | EffectToolLoad,
+	Grant: BrowserAll | EffectFlow | EffectContext | EffectToolLoad | EffectPtc,
 	// 截图是"给出证据"这条主路径的一部分，不能被降级成需要额外一次 load_tool。
 	Promote:      []string{"browser_screenshot"},
 	RequiresExit: true,
