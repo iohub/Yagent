@@ -227,6 +227,12 @@ Details: [docs/ptc-design.md](docs/ptc-design.md).
 
 Built on Bubble Tea **v2**, with a single hand-drawn panel language (rounded borders, embedded mode labels, keycap hints) and a responsive layout engine down to narrow terminals.
 
+<p align="center">
+  <img src="docs/tui-screenshot.png" alt="Yagent TUI — Director workspace with the THOUGHT / PLAN journal and the token dashboard" width="860">
+  <br>
+  <sub><b>Main view</b> — Director's THOUGHT / GOAL / STEP / REASON / PLAN journal on the left; the AGENT · Activity · LATENCY · COMPRESS panels on the right</sub>
+</p>
+
 - **Up to 10 parallel session tabs** (`ctrl+t`, `alt+1..9`, `alt+w`), each snapshotting its own conversation, task, timeline, token counters and compression stats, keyed by its own session ID
 - **Real vim modal editing** — `Esc`→NORMAL, `i`→INSERT, count prefixes (`10j`), `/` in-buffer search with `n`/`N`, and a `:` command line (`:q :q! :h :mode :language :route :model :timeout :clear :nohl :hist :resume :setup :skills :mcp :pause :continue :profile`)
 - **`/skill-name`** autocompletion from a `SKILL.md` registry, and **`@`** to pick a file through the embedded fzf
@@ -234,6 +240,24 @@ Built on Bubble Tea **v2**, with a single hand-drawn panel language (rounded bor
 - **`alt+m` model selector** — rebind the global default, any of the six built-in agents (plus the meta/plasma path), `deepthinking`/`design`, or the LLM timeout at runtime; `space` also persists the choice
 - **`ctrl+g` thinklink fullscreen** with a per-agent filter (`f`), `ctrl+l` timeline fullscreen, and a resume/history browser grouped by project and date
 - **`ctrl+z`** suspends to your shell, and `:language` toggles the whole interface between Chinese ⇄ English
+
+<p align="center">
+  <img src="docs/tui-timeline-screenshot.png" alt="Yagent TUI — full-screen Timeline view" width="860">
+  <br>
+  <sub><b><code>ctrl+l</code> timeline</b> — every <code>llm_call</code>, tool call and delegation in one scrollable ledger (1,306 entries in this run)</sub>
+</p>
+
+---
+
+## 🔭 Observability
+
+Every run emits **OpenTelemetry GenAI-semantic-convention** spans and metrics — `invoke_agent director` spans carrying `gen_ai.usage.*` token counts and `gen_ai.output.messages`, with one `execute_tool` span per tool call. Telemetry is written to local JSONL by default, and two environment variables ship it to any OTLP/HTTP collector (`YAGENT_TELEMETRY=otlp`, `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`) — Jaeger, Tempo, or otel-desktop-viewer, as below. ([design notes](docs/agent-observability-design.md) · [remote export](docs/otel-remote-export-design.md))
+
+<p align="center">
+  <img src="docs/otel-acp-screenshot.png" alt="Yagent traces in otel-desktop-viewer — invoke_agent director span tree with gen_ai.* attributes" width="860">
+  <br>
+  <sub><b>OTel traces</b> — <code>yagent</code> in otel-desktop-viewer: 7 traces / 14 metrics; the <code>invoke_agent director</code> span tree (336 spans) with its <code>gen_ai.*</code> attributes on the right</sub>
+</p>
 
 ---
 

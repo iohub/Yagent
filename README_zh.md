@@ -227,6 +227,12 @@ Provider 选择是**三级覆盖：工具 → Agent → 全局**，所以可以�
 
 基于 Bubble Tea **v2**，全套统一的面板语言（圆角手绘边框、边框内嵌模式标签、键帽式提示），并带响应式布局引擎，窄终端也能用。
 
+<p align="center">
+  <img src="docs/tui-screenshot.png" alt="Yagent TUI 主界面 —— Director 工作区、PLAN 计划日志与 Token 仪表盘" width="860">
+  <br>
+  <sub><b>主界面</b> —— 左侧是 Director 的 THOUGHT / GOAL / STEP / REASON / PLAN 日志，右侧是 AGENT · Activity · LATENCY · COMPRESS 面板</sub>
+</p>
+
 - **最多 10 个并行 session 标签页**（`ctrl+t`、`alt+1..9`、`alt+w`），每个 tab 独立快照自己的会话、任务、时间线、token 计数与压缩统计，各自绑定一个 session ID
 - **真正的 vim 模态编辑**——`Esc`→NORMAL、`i`→INSERT、数字前缀（`10j`）、`/` 视口内搜索配合 `n`/`N`，以及完整的 `:` 命令行（`:q :q! :h :mode :language :route :model :timeout :clear :nohl :hist :resume :setup :skills :mcp :pause :continue :profile`）
 - **`/技能名`** 自动补全（来自 `SKILL.md` 注册表），**`@`** 直接调用内嵌 fzf 选文件
@@ -234,6 +240,24 @@ Provider 选择是**三级覆盖：工具 → Agent → 全局**，所以可以�
 - **`alt+m` 模型选择器**——运行时改绑全局默认、六个内建 Agent 中任意一个（外加 meta / plasma 那条路径）、`deepthinking` / `design`，或 LLM 超时；按 `space` 额外持久化选择
 - **`ctrl+g` thinklink 全屏**并按 Agent 过滤（`f`）、`ctrl+l` 时间线全屏，以及按项目和日期分组的 resume/历史浏览器
 - **`ctrl+z`** 挂起回 shell；`:language` 一键在中英之间切换整个界面
+
+<p align="center">
+  <img src="docs/tui-timeline-screenshot.png" alt="Yagent TUI —— 全屏 Timeline 时间线视图" width="860">
+  <br>
+  <sub><b><code>ctrl+l</code> 时间线</b> —— 每一次 <code>llm_call</code>、工具调用与委派都记在同一本可滚动的账上（本次 1306 条）</sub>
+</p>
+
+---
+
+## 🔭 可观测性
+
+每一次运行都会产出 **OpenTelemetry GenAI 语义约定**形状的 span 与 metric —— `invoke_agent director` span 带着 `gen_ai.usage.*` token 计数与 `gen_ai.output.messages`，每次工具调用对应一个 `execute_tool` span。遥测默认写入本地 JSONL；再加两个环境变量就能上报任意 OTLP/HTTP collector（`YAGENT_TELEMETRY=otlp`、`OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`）——Jaeger、Tempo，或下图这样的 otel-desktop-viewer 都行。（[设计文档](docs/agent-observability-design.md) · [远程上报](docs/otel-remote-export-design.md)）
+
+<p align="center">
+  <img src="docs/otel-acp-screenshot.png" alt="在 otel-desktop-viewer 中查看 yagent 的 trace —— invoke_agent director span 树与 gen_ai.* 属性" width="860">
+  <br>
+  <sub><b>OTel trace</b> —— otel-desktop-viewer 里的 <code>yagent</code>：7 条 trace / 14 个 metric，<code>invoke_agent director</code> span 树（336 spans）及其 <code>gen_ai.*</code> 属性</sub>
+</p>
 
 ---
 
