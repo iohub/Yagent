@@ -7,6 +7,8 @@
 > - [Context compression trigger design](./compression-trigger-design.md) — how the threshold is
 >   derived and measured
 > - [Pause / resume design](./pause-resume-design.md) — what the `[resume]` budget controls
+> - [OTel remote export design](./otel-remote-export-design.md) — the `OTEL_EXPORTER_OTLP_*`
+>   variables of §5.13a and the OTLP/HTTP exporter behind them
 >
 > Every key listed here has a consumer in the code (checked 2026-10-16). Keys that were parsed but
 > never read have been deleted rather than documented: [§7](#7-removed-keys-what-to-write-instead)
@@ -848,7 +850,8 @@ the other stays on its own default, and everything dropped is collapsed into a s
 
 ### 5.13 Environment variables
 
-Out-of-band switches, useful for troubleshooting without editing the file:
+Out-of-band switches, useful for troubleshooting without editing the file (telemetry variables —
+including OTLP remote export — are in [§5.13a](#513a-telemetry-local-files-and-otlphttp-remote-export)):
 
 | Variable | Effect |
 |----------|--------|
@@ -860,6 +863,62 @@ Out-of-band switches, useful for troubleshooting without editing the file:
 | `YAGENT_COMPRESS_THRESHOLD=<tokens>` | Debug: force the compression threshold |
 | `YAGENT_LOG_LEVEL=<level>` | Log verbosity |
 | `YAGENT_BROWSER_DEBUG=<any>` | Extra browserctl debug output |
+
+### 5.13a Telemetry: local files and OTLP/HTTP remote export
+
+Telemetry (spans + metrics) is written to local JSONL files and can additionally be shipped to a
+remote collector over **OTLP/HTTP (JSON encoding)**. Telemetry is environment-only — there is no
+`config.toml` section for it.
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `YAGENT_TELEMETRY` | `local` | `off` = every tracer/meter call is a no-op (no files, no goroutines); `local` = local files only; `otlp` = local files **plus** remote OTLP/HTTP export |
+| `YAGENT_TELEMETRY_DIR` | `~/.yagent/data/traces` | Root directory of the local files |
+| `YAGENT_TELEMETRY_RETENTION_DAYS` | `7` | How long the local JSONL files are kept |
+| `YAGENT_TELEMETRY_CONTENT` | `full` | Opt-in prompt/completion content: `off` / `ref` / `full` |
+
+Remote export (only when `YAGENT_TELEMETRY=otlp`) reuses the standard OTel variable names — nothing
+custom:
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | — | Generic base URL; `/v1/traces` and `/v1/metrics` are appended automatically (`http://collector:9318` → `http://collector:9318/v1/traces`) |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | — | Traces URL, used **verbatim** (write the full path yourself). Wins over the generic base for traces |
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | — | Metrics URL, used verbatim; wins over the generic base for metrics |
+| `OTEL_EXPORTER_OTLP_HEADERS` | — | Comma-separated `k=v` headers sent with both signals, e.g. `Authorization=Bearer <token>,x-tenant=yagent`. Request-only: never written to the local files or to metric labels |
+| `OTEL_EXPORTER_OTLP_TRACES_HEADERS` | — | When non-empty, replaces the whole header set for traces (same `k=v` syntax) |
+| `OTEL_EXPORTER_OTLP_METRICS_HEADERS` | — | Same, for metrics |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Per-request timeout in **milliseconds** (also the `http.Client` timeout) |
+| `OTEL_EXPORTER_OTLP_COMPRESSION` | `none` | `gzip` compresses request bodies; anything else = no compression |
+| `OTEL_EXPORTER_OTLP_INSECURE` | `false` | Only applies when an endpoint carries **no scheme**: `true` → `http://`, `false` → `https://`. An endpoint with a scheme is used exactly as written |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE` | — | Path to a PEM CA bundle trusted for the collector's TLS certificate |
+| `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` | — | Path to a PEM client certificate (mTLS) |
+| `OTEL_EXPORTER_OTLP_CLIENT_KEY` | — | Path to the matching client private key |
+| `OTEL_SERVICE_NAME` | `yagent` | `service.name` on every exported span and metric |
+| `OTEL_RESOURCE_ATTRIBUTES` | — | Extra resource attributes, `k=v,k=v`. Its `service.name` loses to `OTEL_SERVICE_NAME` |
+
+Minimal setup — two variables are enough:
+
+```bash
+export YAGENT_TELEMETRY=otlp
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://collector.example.com:9318
+# → POST http://collector.example.com:9318/v1/traces and .../v1/metrics
+```
+
+Notes:
+
+- `YAGENT_TELEMETRY=otlp` with no endpoint set at all does **not** fail startup: the exporter is
+  simply not wired up and telemetry degrades to `local`.
+- While the generic `OTEL_EXPORTER_OTLP_ENDPOINT` gets `/v1/traces` / `/v1/metrics` appended for
+  you, the signal-specific endpoints (`..._TRACES_ENDPOINT` / `..._METRICS_ENDPOINT`) are used
+  verbatim — a URL missing its path will be posted to as-is.
+- Only **OTLP/HTTP with JSON encoding** is implemented (see the
+  [design doc](./otel-remote-export-design.md)). A collector that only exposes OTLP/gRPC (4317)
+  cannot be used directly: give it an OTLP/HTTP receiver (4318 or any port) and let the collector
+  forward internally.
+- Export never blocks the agent: batches go through a bounded queue, failures are retried 3 times
+  (500ms → 1s → 2s) and anything that still cannot be delivered is counted in the
+  `yagent.telemetry.export_dropped` metric instead of being printed.
 
 ---
 
