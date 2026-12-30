@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"sync/atomic"
 	"time"
 )
 
@@ -128,15 +129,46 @@ func encodeEnvelope(spans []otlpSpan) ([]byte, error) {
 		return si.SpanID < sj.SpanID
 	})
 	env := otlpEnvelope{ResourceSpans: []otlpResourceSpans{{
-		Resource: otlpResource{Attributes: []otlpKeyValue{
-			{Key: otlpServiceNameKey, Value: stringValue(serviceName)},
-		}},
+		Resource: otlpResource{Attributes: resourceAttributes()},
 		ScopeSpans: []otlpScopeSpans{{
 			Scope: otlpScope{Name: otlpScopeName},
 			Spans: sorted,
 		}},
 	}}}
 	return json.Marshal(env)
+}
+
+// resourceAttrsSnapshot 是**当前生效**的 resource 属性（OTLP KeyValue 列表，按键名排序）。
+// buildState 在 resolve 之后写入；nil = 默认（只有 service.name=yagent）。
+// 用原子指针而不是普通变量：flush goroutine 与测试/装配路径可能并发读写（§7.1）。
+var resourceAttrsSnapshot atomic.Pointer[[]otlpKeyValue]
+
+// setResourceAttrs 更新生效的 resource 属性（由 buildState 调用）。传空/含空键名时
+// 回落到默认（service.name=yagent）。
+func setResourceAttrs(attrs map[string]string) {
+	m := make(map[string]any, len(attrs))
+	for k, v := range attrs {
+		if k == "" {
+			continue
+		}
+		m[k] = v
+	}
+	if len(m) == 0 {
+		resourceAttrsSnapshot.Store(nil)
+		return
+	}
+	kv := attrsToOTLP(m)
+	resourceAttrsSnapshot.Store(&kv)
+}
+
+// resourceAttributes 返回当前生效的 resource 的 OTLP KeyValue 列表。本地 trace 信封
+// （encodeEnvelope）与远程 metric 编码（encodeMetricsEnvelope）都调它 —— 本地与远端
+// 的 resource 必须一致（§7.1）。未装配过时回落到默认 service.name=yagent。
+func resourceAttributes() []otlpKeyValue {
+	if kv := resourceAttrsSnapshot.Load(); kv != nil && len(*kv) > 0 {
+		return *kv
+	}
+	return []otlpKeyValue{{Key: otlpServiceNameKey, Value: stringValue(serviceName)}}
 }
 
 // startNanos 把 startTimeUnixNano 的十进制字符串解成数值（解不出来按 0 排最前）。

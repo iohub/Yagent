@@ -44,7 +44,9 @@ func (m ContentMode) String() string {
 type Config struct {
 	// Mode: off | local | otlp。"" → YAGENT_TELEMETRY，默认 local。
 	// off = 所有 tracer/meter 变 no-op（零分配、零 goroutine）；
-	// local = 只写本地 JSONL；otlp = 本地 + 导出（OTLP exporter 属 P2，本次等同 local）。
+	// local = 只写本地 JSONL；otlp = 本地落盘 + OTLP/HTTP 远程上报
+	// （endpoint 由 OTEL_EXPORTER_OTLP_* env 或下面 Config 的显式字段指定；
+	// endpoint 全空时退化为 local 语义，不报错不 panic）。
 	Mode string
 	// Dir 是 jsonl 根目录。"" → YAGENT_TELEMETRY_DIR，再默认 ~/.yagent/data/traces。
 	Dir string
@@ -53,6 +55,36 @@ type Config struct {
 	// Content 是内容采集级别。零值（ContentOff）→ YAGENT_TELEMETRY_CONTENT，默认 full
 	// （显式写 off / ref 才降级；见 ContentMode 的注释）。
 	Content ContentMode
+
+	// ── OTLP/HTTP 远程上报（设计文档 §6.1；零值字段同样回落到 OTEL_EXPORTER_OTLP_* env）──
+	//
+	// TraceEndpoint / MetricsEndpoint 是 signal-specific 的完整 URL：**原样使用**，不拼
+	// /v1/traces 之类的路径（要自动拼路径请用通用 base 的 env
+	// OTEL_EXPORTER_OTLP_ENDPOINT）；优先级 signal-specific > 通用 base。
+	TraceEndpoint   string
+	MetricsEndpoint string
+	// Headers 是附加到导出请求上的 HTTP 头（如 Authorization）。只用于请求：
+	// 绝不写入本地文件、metric 标签或任何输出（敏感信息不泄漏）。
+	Headers map[string]string
+	// Timeout 是单次导出请求的超时（同时也是 http.Client 的时间上限）。
+	// <=0 → OTEL_EXPORTER_OTLP_TIMEOUT（毫秒），再默认 10s。
+	Timeout time.Duration
+	// Compression 是请求体压缩：gzip 或 ""（none）。"" → OTEL_EXPORTER_OTLP_COMPRESSION。
+	Compression string
+	// Insecure 只在 endpoint **未带 scheme** 时生效：true 补 http://，false 补 https://；
+	// endpoint 已带 scheme 时以 scheme 为准（OTLP/HTTP 下忽略 Insecure）。
+	Insecure bool
+	// CAPEM / ClientCertPEM / ClientKeyPEM 是受信 CA 与 mTLS 客户端证书：可以是 PEM 文件
+	// 路径（与 env 同义），也可以直接是内联 PEM 内容（含 "-----BEGIN"）。
+	// 读取/解析失败只**禁用对应 TLS 配置**（不 panic、不写 stdout）。
+	CAPEM         string
+	ClientCertPEM string
+	ClientKeyPEM  string
+	// ResourceAttrs 是附加到 resource 上的属性（OTEL_RESOURCE_ATTRIBUTES 的程序化版本，
+	// 优先级高于 env）。service.name 的生效顺序：
+	// Config.ResourceAttrs["service.name"] > OTEL_SERVICE_NAME > env
+	// OTEL_RESOURCE_ATTRIBUTES 里的 service.name > 默认 "yagent"。
+	ResourceAttrs map[string]string
 }
 
 const (
@@ -60,6 +92,22 @@ const (
 	envDir           = "YAGENT_TELEMETRY_DIR"
 	envRetentionDays = "YAGENT_TELEMETRY_RETENTION_DAYS"
 	envContent       = "YAGENT_TELEMETRY_CONTENT"
+
+	// OTLP/HTTP 远程上报的配置面：复用 OTel 标准环境变量名（设计文档 §6.1），不自造前缀。
+	envOTLPEndpoint          = "OTEL_EXPORTER_OTLP_ENDPOINT"
+	envOTLPTracesEndpoint    = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
+	envOTLPMetricsEndpoint   = "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"
+	envOTLPHeaders           = "OTEL_EXPORTER_OTLP_HEADERS"
+	envOTLPTracesHeaders     = "OTEL_EXPORTER_OTLP_TRACES_HEADERS"
+	envOTLPMetricsHeaders    = "OTEL_EXPORTER_OTLP_METRICS_HEADERS"
+	envOTLPTimeout           = "OTEL_EXPORTER_OTLP_TIMEOUT" // 毫秒
+	envOTLPCompression       = "OTEL_EXPORTER_OTLP_COMPRESSION"
+	envOTLPInsecure          = "OTEL_EXPORTER_OTLP_INSECURE"
+	envOTLPCertificate       = "OTEL_EXPORTER_OTLP_CERTIFICATE"        // CA PEM 文件路径
+	envOTLPClientCertificate = "OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE" // mTLS 客户端证书
+	envOTLPClientKey         = "OTEL_EXPORTER_OTLP_CLIENT_KEY"         // mTLS 客户端私钥
+	envServiceName           = "OTEL_SERVICE_NAME"
+	envResourceAttributes    = "OTEL_RESOURCE_ATTRIBUTES"
 )
 
 // runtimeState 是当前生效的遥测装配（不可变快照，替换用 atomic.Pointer）。
@@ -67,6 +115,9 @@ type runtimeState struct {
 	mode    string // "off" | "local" | "otlp"
 	content ContentMode
 	store   *store // off 模式为 nil
+	// exporter 与 store.exp 指向同一实例；仅 mode=otlp 且至少有一个 endpoint 时非 nil
+	// （endpoint 全空 → 退化为 local 语义，不装配 exporter）。
+	exporter *exporter
 }
 
 var (
@@ -74,9 +125,46 @@ var (
 	initMu sync.Mutex
 )
 
-// resolveConfig 把 Config 的零值字段逐项回落到环境变量默认。
-func resolveConfig(cfg Config) (mode, dir string, retentionDays int, content ContentMode) {
-	mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
+// resolvedConfig 是 resolveConfig 的结果：Config 零值字段逐项回落到环境变量默认之后的
+// **生效配置**（内部结构，不是 exported API）。
+type resolvedConfig struct {
+	mode          string // "off" | "local" | "otlp"
+	dir           string
+	retentionDays int
+	content       ContentMode
+	// resourceAttrs 是生效的 resource 属性（含 service.name）。本地信封
+	// （encodeEnvelope）与远程 metric 编码共用同一份 —— 本地与远端 resource 必须一致。
+	resourceAttrs map[string]string
+	// otlp 只在 mode=="otlp" 时填充；endpoint 全空时 hasEndpoint()==false，
+	// buildState 不装配 exporter（退化为 local 语义，§6.4）。
+	otlp otlpConfig
+}
+
+// otlpConfig 是 mode=otlp 时生效的远程导出配置（resolveConfig 之后的只读快照）。
+type otlpConfig struct {
+	tracesURL      string
+	metricsURL     string
+	tracesHeaders  map[string]string
+	metricsHeaders map[string]string
+	timeout        time.Duration
+	gzip           bool
+	// caCert / clientCert / clientKey 是 PEM 文件路径或内联 PEM（见 Config 注释）。
+	caCert     string
+	clientCert string
+	clientKey  string
+}
+
+// hasEndpoint 报告是否至少配了一个 signal 的 endpoint；都没有 → 退化为 local 语义。
+func (c otlpConfig) hasEndpoint() bool {
+	return c.tracesURL != "" || c.metricsURL != ""
+}
+
+// resolveConfig 把 Config 的零值字段逐项回落到环境变量默认（§6.2 的优先级：
+// Config 显式字段 > env）。
+func resolveConfig(cfg Config) resolvedConfig {
+	var res resolvedConfig
+
+	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
 	if mode == "" {
 		mode = strings.ToLower(strings.TrimSpace(os.Getenv(envMode)))
 	}
@@ -89,29 +177,29 @@ func resolveConfig(cfg Config) (mode, dir string, retentionDays int, content Con
 	case "local":
 		// 保持 local
 	case "otlp":
-		// TODO(P2): OTLP exporter 未实现（设计文档 §10 P2，自有 protobuf 编码、不引 OTel Go SDK）。
-		// 本次 otlp 等同 local 处理：只写本地 JSONL。
+		// 本地落盘 + OTLP/HTTP 远程上报；endpoint 全空时 buildState 退化为 local 语义。
 	default:
 		mode = "local"
 	}
+	res.mode = mode
 
-	dir = strings.TrimSpace(cfg.Dir)
-	if dir == "" {
-		dir = strings.TrimSpace(os.Getenv(envDir))
+	res.dir = strings.TrimSpace(cfg.Dir)
+	if res.dir == "" {
+		res.dir = strings.TrimSpace(os.Getenv(envDir))
 	}
-	if dir == "" {
-		dir = defaultTracesDir()
-	}
-
-	retentionDays = cfg.RetentionDays
-	if retentionDays <= 0 {
-		retentionDays = envInt(envRetentionDays, defaultRetentionDays)
-	}
-	if retentionDays <= 0 {
-		retentionDays = defaultRetentionDays
+	if res.dir == "" {
+		res.dir = defaultTracesDir()
 	}
 
-	content = cfg.Content
+	res.retentionDays = cfg.RetentionDays
+	if res.retentionDays <= 0 {
+		res.retentionDays = envInt(envRetentionDays, defaultRetentionDays)
+	}
+	if res.retentionDays <= 0 {
+		res.retentionDays = defaultRetentionDays
+	}
+
+	content := cfg.Content
 	if content == ContentOff {
 		switch strings.ToLower(strings.TrimSpace(os.Getenv(envContent))) {
 		case "off":
@@ -127,7 +215,175 @@ func resolveConfig(cfg Config) (mode, dir string, retentionDays int, content Con
 			content = ContentFull
 		}
 	}
-	return mode, dir, retentionDays, content
+	res.content = content
+
+	// resource 属性与 mode 无关：本地信封也用同一份生效配置（§7.1）。
+	res.resourceAttrs = resolveResourceAttrs(cfg)
+	if mode == "otlp" {
+		res.otlp = resolveOTLPConfig(cfg)
+	}
+	return res
+}
+
+// resolveResourceAttrs 算出生效的 resource 属性：默认 service.name=yagent；
+// OTEL_RESOURCE_ATTRIBUTES 的其余键全部进 resource；OTEL_SERVICE_NAME 覆盖
+// service.name；Config.ResourceAttrs 优先于 env（含其中的 service.name）。
+func resolveResourceAttrs(cfg Config) map[string]string {
+	attrs := parseKeyValues(os.Getenv(envResourceAttributes))
+	if sn := strings.TrimSpace(os.Getenv(envServiceName)); sn != "" {
+		attrs[otlpServiceNameKey] = sn
+	}
+	for k, v := range cfg.ResourceAttrs {
+		if strings.TrimSpace(k) != "" {
+			attrs[k] = v
+		}
+	}
+	if attrs[otlpServiceNameKey] == "" {
+		attrs[otlpServiceNameKey] = serviceName
+	}
+	return attrs
+}
+
+// resolveOTLPConfig 装配 mode=otlp 的远程导出配置（§6.1 / §6.2 / §6.3）。
+// 纯函数：只读 env 与 cfg，不建连接、不读证书文件（证书在 newExporter 里读）。
+func resolveOTLPConfig(cfg Config) otlpConfig {
+	insecure := cfg.Insecure || envBool(envOTLPInsecure)
+	generic := strings.TrimSpace(os.Getenv(envOTLPEndpoint))
+
+	var c otlpConfig
+	// endpoint：signal-specific（Config 字段 > env）原样使用；否则通用 base 拼路径。
+	c.tracesURL = resolveEndpointURL(generic,
+		firstNonEmpty(cfg.TraceEndpoint, os.Getenv(envOTLPTracesEndpoint)), "/v1/traces", insecure)
+	c.metricsURL = resolveEndpointURL(generic,
+		firstNonEmpty(cfg.MetricsEndpoint, os.Getenv(envOTLPMetricsEndpoint)), "/v1/metrics", insecure)
+
+	// headers：Config 显式 Headers 优先于 env（两套信号共用同一组）；否则按 signal 取 env
+	//（..._TRACES_HEADERS / ..._METRICS_HEADERS 优先于通用 ..._HEADERS）。
+	if len(cfg.Headers) > 0 {
+		c.tracesHeaders = cloneHeaders(cfg.Headers)
+		c.metricsHeaders = cloneHeaders(cfg.Headers)
+	} else {
+		base := parseKeyValues(os.Getenv(envOTLPHeaders))
+		c.tracesHeaders = headersForSignal(base, os.Getenv(envOTLPTracesHeaders))
+		c.metricsHeaders = headersForSignal(base, os.Getenv(envOTLPMetricsHeaders))
+	}
+
+	// timeout：Config.Timeout > OTEL_EXPORTER_OTLP_TIMEOUT（毫秒）> 10s。
+	if cfg.Timeout > 0 {
+		c.timeout = cfg.Timeout
+	} else {
+		ms := envInt(envOTLPTimeout, int(exportTimeout/time.Millisecond))
+		c.timeout = time.Duration(ms) * time.Millisecond
+	}
+
+	// compression：只有显式 gzip 才压缩，其余（含 none/空/未知）一律不压缩。
+	comp := strings.ToLower(strings.TrimSpace(cfg.Compression))
+	if comp == "" {
+		comp = strings.ToLower(strings.TrimSpace(os.Getenv(envOTLPCompression)))
+	}
+	c.gzip = comp == "gzip"
+
+	c.caCert = firstNonEmpty(cfg.CAPEM, os.Getenv(envOTLPCertificate))
+	c.clientCert = firstNonEmpty(cfg.ClientCertPEM, os.Getenv(envOTLPClientCertificate))
+	c.clientKey = firstNonEmpty(cfg.ClientKeyPEM, os.Getenv(envOTLPClientKey))
+	return c
+}
+
+// resolveEndpointURL 按 §6.2 的优先级算出某个 signal 的最终 URL：
+// signal-specific **原样使用**（不拼路径，须自己写 /v1/traces）；否则用通用 base 拼上
+// suffix（/v1/traces 或 /v1/metrics）。endpoint 未带 scheme 时按 insecure 补
+// http://（true）或 https://（false）；已带 scheme 则以 scheme 为准。
+func resolveEndpointURL(genericBase, signalEndpoint, suffix string, insecure bool) string {
+	if ep := strings.TrimSpace(signalEndpoint); ep != "" {
+		return withDefaultScheme(ep, insecure)
+	}
+	base := strings.TrimSpace(genericBase)
+	if base == "" {
+		return ""
+	}
+	return strings.TrimSuffix(withDefaultScheme(base, insecure), "/") + suffix
+}
+
+// withDefaultScheme 只给「未带 scheme」的 endpoint 补 scheme；已带 scheme 原样返回。
+// 无端口时 http→80 / https→443 由 http.Client 默认处理，这里不显式补端口。
+func withDefaultScheme(raw string, insecure bool) string {
+	if strings.Contains(raw, "://") {
+		return raw
+	}
+	if insecure {
+		return "http://" + raw
+	}
+	return "https://" + raw
+}
+
+// headersForSignal：signal-specific headers（..._TRACES_HEADERS / ..._METRICS_HEADERS）
+// 优先于通用 ..._HEADERS —— 与 OTel SDK 一致，signal 级变量一旦非空就整组取代通用变量。
+func headersForSignal(generic map[string]string, signalEnv string) map[string]string {
+	if s := strings.TrimSpace(signalEnv); s != "" {
+		if h := parseKeyValues(s); len(h) > 0 {
+			return h
+		}
+	}
+	return generic
+}
+
+// parseKeyValues 解析 OTel 的 k1=v1,k2=v2 列表（W3C Baggage 风格：按逗号分隔，
+// **不支持分号** —— 那是 gRPC metadata 的口径）。每项按**首个** '=' 切分，键/值都
+// trim；没有 '=' 或键为空的项直接忽略。返回的 map 永不为 nil。
+func parseKeyValues(raw string) map[string]string {
+	out := make(map[string]string)
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return out
+	}
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		out[k] = strings.TrimSpace(v)
+	}
+	return out
+}
+
+// cloneHeaders 复制 headers map（导出器持有自己的副本，避免与 Config 共享可变 map）。
+func cloneHeaders(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// envBool 解析布尔 env（"1"/"true"/"TRUE" 等）；空或解析失败 → false。
+func envBool(key string) bool {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return false
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false
+	}
+	return b
+}
+
+// firstNonEmpty 返回第一个 trim 后非空的字符串（用于 Config 显式字段 > env 的优先级）。
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 // defaultTracesDir 是默认 jsonl 根目录 ~/.yagent/data/traces（与 ~/.yagent/logs 同级约定）。
@@ -152,18 +408,28 @@ func envInt(key string, fallback int) int {
 
 // buildState 按 cfg 装配一个可用的 runtimeState（必要时新建并启动 store）。
 func buildState(cfg Config) (*runtimeState, error) {
-	mode, dir, retentionDays, content := resolveConfig(cfg)
-	if mode == "off" {
-		return &runtimeState{mode: mode, content: content}, nil
+	res := resolveConfig(cfg)
+	// resource 属性是包级生效快照：本地信封（encodeEnvelope）与远程 metric 编码都取它，
+	// 保证本地与远端的 resource 一致（§7.1）。
+	setResourceAttrs(res.resourceAttrs)
+	if res.mode == "off" {
+		return &runtimeState{mode: res.mode, content: res.content}, nil
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, fmt.Errorf("telemetry: create dir %s: %w", dir, err)
+	if err := os.MkdirAll(res.dir, 0o755); err != nil {
+		return nil, fmt.Errorf("telemetry: create dir %s: %w", res.dir, err)
 	}
 	// 保留期清扫在启动时做一次（§9）。
-	cleanOldFiles(dir, retentionDays)
-	st := newStore(dir)
+	cleanOldFiles(res.dir, res.retentionDays)
+	st := newStore(res.dir)
+	var exp *exporter
+	if res.mode == "otlp" && res.otlp.hasEndpoint() {
+		// 纯构造（不建连接、不起 goroutine）；endpoint 全空 → 不装配 exporter，
+		// 退化为 local 语义（§6.4：不报错、不 panic）。
+		exp = newExporter(res.otlp)
+		st.exp = exp
+	}
 	st.start()
-	return &runtimeState{mode: mode, content: content, store: st}, nil
+	return &runtimeState{mode: res.mode, content: res.content, store: st, exporter: exp}, nil
 }
 
 // currentState 惰性初始化：首次使用读 env、起后台 goroutine（off 模式不起）。
@@ -201,8 +467,8 @@ func Init(cfg Config) (err error) {
 	old := global.Load()
 	st, berr := buildState(cfg)
 	if berr != nil {
-		_, _, _, content := resolveConfig(cfg)
-		global.Store(&runtimeState{mode: "off", content: content})
+		res := resolveConfig(cfg)
+		global.Store(&runtimeState{mode: "off", content: res.content})
 		shutdownStore(old)
 		return berr
 	}
@@ -233,8 +499,7 @@ func Enabled() (on bool) {
 	if st := global.Load(); st != nil {
 		return st.store != nil && !st.store.closed.Load()
 	}
-	mode, _, _, _ := resolveConfig(Config{})
-	return mode != "off"
+	return resolveConfig(Config{}).mode != "off"
 }
 
 // ContentModeValue 返回生效的内容采集级别（未初始化时读 env 默认）。
@@ -247,6 +512,5 @@ func ContentModeValue() (m ContentMode) {
 	if st := global.Load(); st != nil {
 		return st.content
 	}
-	_, _, _, content := resolveConfig(Config{})
-	return content
+	return resolveConfig(Config{}).content
 }

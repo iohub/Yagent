@@ -845,7 +845,11 @@ func (ca *Yagent) Close() {
 	// 关掉 jsonl 文件。少了这一步，下面的 Drain 会为它白等满 3s 再报一条"退出时仍有 goroutine
 	// 在跑"的假泄漏 —— 遥测是观测设施，不该让进程退出变慢或看起来有泄漏。
 	// 幂等且 panic-safe；遥测 off 或从未初始化时是 no-op。
-	_ = telemetry.Shutdown(context.Background())
+	// 限时 5s（对齐 telemetry/config.go 的 shutdownStore 先例）：otlp 模式下 exporter 还要
+	// 排空已入队的远程批次，远端不响应时绝不能把进程退出拖悬挂（超时即弃并计 export_dropped）。
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = telemetry.Shutdown(shutdownCtx)
 
 	if leaked := supervise.Root().Drain(3 * time.Second); len(leaked) > 0 {
 		slog.Warn("退出时仍有 goroutine 在跑", "count", len(leaked), "leases", supervise.LeaseNames(leaked))

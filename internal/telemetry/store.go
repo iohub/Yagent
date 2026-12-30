@@ -124,8 +124,13 @@ type store struct {
 	spanFiles map[string][]otlpSpan
 	// spanLoaded 记录哪些 key 已经做过首次「读回磁盘既有文件再合并」。
 	spanLoaded map[string]bool
+	// exp 是 OTLP/HTTP 远程导出器；nil = 不导出（local / off / otlp 无 endpoint）。
+	// flush 只把**已编码字节**非阻塞投进它的有界队列 —— writer goroutine 永不做网络 I/O。
+	exp *exporter
 	// droppedReported 是已经作为 metric 写出过的丢弃计数（避免重复上报）。
 	droppedReported int64
+	// exportDroppedReported 是已经作为 metric 写出过的**导出**丢弃计数。
+	exportDroppedReported int64
 }
 
 // newStore 创建 store，但**不启动** writer goroutine（由 start 显式启动，
@@ -153,6 +158,9 @@ func (s *store) start() {
 		return
 	}
 	supervise.Root().Go("telemetry/store-flush", func(context.Context) { s.run() })
+	if s.exp != nil {
+		s.exp.start()
+	}
 }
 
 // enqueue 非阻塞入队：队列满 → 丢弃 + 计数，绝不阻塞调用方。
@@ -227,6 +235,20 @@ func (s *store) flush(batch []record) {
 		})
 		s.droppedReported = d
 	}
+	// 导出丢弃（exporter.dropped）同样作为 counter 补偿写出（export_dropped）：这条
+	// metric 自己也走上报路径，但它再失败只会在下一批多一条增量，不会自激。
+	if s.exp != nil {
+		if d := s.exp.dropped.Load(); d > s.exportDroppedReported {
+			batch = append(batch, record{
+				TS: nowTS(), Service: serviceName, Type: "metric",
+				Metric: &metricJSON{
+					Name: exportDroppedMetric, Kind: metricKindCounter,
+					Value: float64(d - s.exportDroppedReported), Labels: map[string]string{},
+				},
+			})
+			s.exportDroppedReported = d
+		}
+	}
 
 	// date 是 metric 文件的日期，也是无 session 的 span 的回退 key：口径与
 	// ~/.yagent/logs/app-<date>.log 一致（time.Now().Format("2006-01-02") 的本地日期）。
@@ -244,6 +266,10 @@ func (s *store) flush(batch []record) {
 	// 更少）。同一个 key 同一批里的多条 span 合并进一次整份重写。
 	var touched []string
 	seen := make(map[string]bool)
+	// newSpans / newMetrics 只收**本批新增**（远程上报用）：信封是整份重写，历史 span
+	// 早先已上报过，绝不能再把整份 spanFiles POST 一遍。
+	var newSpans []otlpSpan
+	var newMetrics []metricSample
 	for i := range batch {
 		rec := &batch[i]
 		if rec.Span != nil {
@@ -255,7 +281,11 @@ func (s *store) flush(batch []record) {
 				s.spanLoaded[key] = true
 				s.spanFiles[key] = loadExistingSpans(filepath.Join(s.dir, key+traceSuffix))
 			}
+			before := len(s.spanFiles[key])
 			s.spanFiles[key] = append(s.spanFiles[key], spanToOTLP(rec.Span))
+			if s.exp != nil {
+				newSpans = append(newSpans, s.spanFiles[key][before:]...)
+			}
 			if !seen[key] {
 				seen[key] = true
 				touched = append(touched, key)
@@ -264,6 +294,9 @@ func (s *store) flush(batch []record) {
 		}
 		if rec.Metric == nil {
 			continue
+		}
+		if s.exp != nil {
+			newMetrics = append(newMetrics, metricSample{ts: metricSampleTS(*rec), m: *rec.Metric})
 		}
 		if err := enc.Encode(rec); err != nil {
 			s.writeErr.Add(1)
@@ -278,6 +311,26 @@ func (s *store) flush(batch []record) {
 	sort.Strings(touched)
 	for _, key := range touched {
 		s.writeEnvelope(key)
+	}
+	// 远程上报（仅 mode=otlp 且 endpoint 可用时 s.exp != nil）：编码是纯 CPU、微秒级，
+	// 投递是非阻塞入队 —— 网络 I/O 全在 exporter 自己的 runner goroutine 里。
+	// 本批所有 key 的新增 span 合并成一次请求（span 自带 traceId/spanId，与文件 key
+	// 分组无关）；本批 metric 另成一次请求。编码失败只计数（export_dropped）。
+	if s.exp != nil {
+		if len(newSpans) > 0 {
+			if payload, err := encodeEnvelope(newSpans); err == nil {
+				s.exp.enqueue(exportItem{kind: "traces", payload: payload, n: len(newSpans)})
+			} else {
+				s.exp.dropped.Add(1)
+			}
+		}
+		if len(newMetrics) > 0 {
+			if payload, err := encodeMetricsEnvelope(newMetrics); err == nil {
+				s.exp.enqueue(exportItem{kind: "metrics", payload: payload, n: len(newMetrics)})
+			} else {
+				s.exp.dropped.Add(1)
+			}
+		}
 	}
 }
 
@@ -386,8 +439,9 @@ func (s *store) closeOpenFiles() {
 	}
 }
 
-// shutdown 停止 writer goroutine：排空队列、flush 全部缓冲、关文件。
-// 幂等；不启动过 writer 的 store（测试用）直接标记关闭返回。
+// shutdown 停止 writer goroutine：排空队列、flush 全部缓冲、关文件；随后停掉远程
+// exporter（排空已入队批次，受同一个 ctx 约束）。幂等；不启动过 writer 的 store
+// （测试用）直接标记关闭返回。
 func (s *store) shutdown(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -396,18 +450,24 @@ func (s *store) shutdown(ctx context.Context) error {
 		s.closed.Store(true)
 		close(s.stopCh)
 	})
-	if !s.started.Load() {
-		return nil
-	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	select {
-	case <-s.done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	var err error
+	if s.started.Load() {
+		select {
+		case <-s.done:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
 	}
+	// writer 已停（本地落盘完成）后再停 exporter：它只排空队列、不做新编码。
+	if s.exp != nil {
+		if eerr := s.exp.shutdown(ctx); eerr != nil && err == nil {
+			err = eerr
+		}
+	}
+	return err
 }
 
 // cleanOldFiles 是启动时的保留期清扫：按**文件 mtime** 删掉目录里早于「今天 - retentionDays」
