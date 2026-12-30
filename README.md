@@ -2,15 +2,13 @@
 
 > **Not a copilot. A crew of autonomous agents that understand, navigate, and evolve your codebase — together.**
 
-<p align="center">
-  <a href="https://youtu.be/3GxP6mjI7ws">
-    <img src="https://img.youtube.com/vi/3GxP6mjI7ws/maxresdefault.jpg" alt="Watch Demo Video" width="800">
-  </a>
+<p align="left">
+  <img src="docs/tui-screenshot.png" alt="Yagent TUI — Director workspace with the THOUGHT / PLAN journal and the token dashboard" width="860">
   <br>
-  <em>▶️ Click the image above to watch the demo video on YouTube</em>
+  <img src="docs/otel-acp-screenshot.png" alt="Yagent traces in otel-desktop-viewer — invoke_agent director span tree with gen_ai.* attributes" width="860">
 </p>
 
-<p align="center">English: <a href="README.md">README.md</a> · 中文：<a href="README_zh.md">README_zh.md</a></p>
+<p align="left"> 中文：<a href="README_zh.md">README_zh.md</a></p>
 
 ---
 
@@ -266,7 +264,7 @@ Every run emits **OpenTelemetry GenAI-semantic-convention** spans and metrics �
 `yagent acp` speaks the **Agent Client Protocol** (v1) over stdio, so Zed — or any other ACP client — can launch it as an External Agent: the Director's streamed answer, tool cards and permission prompts all render natively inside the editor's Agent Panel. ([Zed setup guide](docs/zed-acp.md))
 
 <p align="center">
-  <img src="docs/zed-acp-screeshot.png" alt="Yagent as an ACP external agent in Zed's Agent Panel" width="860">
+  <img src="docs/zed-acp-screenshot.png" alt="Yagent as an ACP external agent in Zed's Agent Panel" width="860">
   <br>
   <sub><b>ACP in Zed</b> — the <code>yagent</code> external agent answering a thread in Zed's Agent Panel: the Director's Goal / Step / Reason reply streamed straight into the editor</sub>
 </p>

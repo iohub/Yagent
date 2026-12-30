@@ -2,15 +2,11 @@
 
 > **不是 Copilot，而是一支能理解、导航、演进你代码库的自主智能体团队。**
 
-<p align="center">
-  <a href="https://youtu.be/hFsy0VnW-3U">
-    <img src="https://img.youtube.com/vi/hFsy0VnW-3U/maxresdefault.jpg" alt="观看演示视频" width="800">
-  </a>
+<p align="left">
+  <img src="docs/tui-screenshot.png" alt="Yagent TUI — Director workspace with the THOUGHT / PLAN journal and the token dashboard" width="860">
   <br>
-  <em>▶️ 点击上方图片观看演示视频（YouTube）</em>
+  <img src="docs/otel-acp-screenshot.png" alt="Yagent traces in otel-desktop-viewer — invoke_agent director span tree with gen_ai.* attributes" width="860">
 </p>
-
-<p align="center">English: <a href="README.md">README.md</a> · 中文：<a href="README_zh.md">README_zh.md</a></p>
 
 ---
 
@@ -266,7 +262,7 @@ Provider 选择是**三级覆盖：工具 → Agent → 全局**，所以可以�
 `yagent acp` 通过 stdio 讲 **Agent Client Protocol**（协议 v1），Zed 或其它任何 ACP 客户端都能把它作为 External Agent 拉起：Director 的流式回答、工具卡片与权限弹窗，全部原生呈现在编辑器的 Agent Panel 里。（[Zed 配置指南](docs/zed-acp.md)）
 
 <p align="center">
-  <img src="docs/zed-acp-screeshot.png" alt="在 Zed 的 Agent Panel 中把 yagent 当作 ACP External Agent 使用" width="860">
+  <img src="docs/zed-acp-screenshot.png" alt="在 Zed 的 Agent Panel 中把 yagent 当作 ACP External Agent 使用" width="860">
   <br>
   <sub><b>Zed 中的 ACP</b> —— <code>yagent</code> external agent 在 Zed 的 Agent Panel 中回应线程：Director 的 Goal / Step / Reason 答案直接流进编辑器</sub>
 </p>
