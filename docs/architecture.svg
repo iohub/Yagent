@@ -1,261 +1,379 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 1230" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="1744" viewBox="0 0 1180 1744" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">Yagent — System Architecture (v3.0.0)</title>
+  <desc id="arch-desc">Eight-layer architecture of Yagent: presentation, messaging, agent, tools, knowledge and context, LLM engine, runtime and infrastructure, external services.</desc>
+  <rect width="1180" height="1744" fill="#ffffff" rx="8"/>
   <defs>
     <marker id="arrow" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto">
       <polygon points="0 0, 10 3.5, 0 7" fill="#6b7280"/>
     </marker>
-    <marker id="arrow-blue" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto">
-      <polygon points="0 0, 10 3.5, 0 7" fill="#3b82f6"/>
-    </marker>
-    <marker id="arrow-purple" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto">
-      <polygon points="0 0, 10 3.5, 0 7" fill="#7c3aed"/>
-    </marker>
     <marker id="arrow-red" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto">
       <polygon points="0 0, 10 3.5, 0 7" fill="#dc2626"/>
     </marker>
-    <linearGradient id="grad-interaction" x1="0" y1="0" x2="1" y2="1">
+    <marker id="arrow-event" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#16a34a"/>
+    </marker>
+    <linearGradient id="grad-presentation" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#eff6ff"/><stop offset="100%" stop-color="#dbeafe"/>
-    </linearGradient>
-    <linearGradient id="grad-agent" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#faf5ff"/><stop offset="100%" stop-color="#ede9fe"/>
-    </linearGradient>
-    <linearGradient id="grad-security" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#fef2f2"/><stop offset="100%" stop-color="#fee2e2"/>
     </linearGradient>
     <linearGradient id="grad-msg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#f0fdf4"/><stop offset="100%" stop-color="#dcfce7"/>
     </linearGradient>
+    <linearGradient id="grad-agent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#faf5ff"/><stop offset="100%" stop-color="#ede9fe"/>
+    </linearGradient>
     <linearGradient id="grad-tool" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#fff7ed"/><stop offset="100%" stop-color="#ffedd5"/>
     </linearGradient>
+    <linearGradient id="grad-security" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fef2f2"/><stop offset="100%" stop-color="#fee2e2"/>
+    </linearGradient>
+    <linearGradient id="grad-knowledge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f0fdfa"/><stop offset="100%" stop-color="#ccfbf1"/>
+    </linearGradient>
+    <linearGradient id="grad-llm" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#eef2ff"/><stop offset="100%" stop-color="#e0e7ff"/>
+    </linearGradient>
     <linearGradient id="grad-infra" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#f9fafb"/><stop offset="100%" stop-color="#f3f4f6"/>
+    </linearGradient>
+    <linearGradient id="grad-external" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f3f4f6"/><stop offset="100%" stop-color="#e5e7eb"/>
     </linearGradient>
     <filter id="shadow" x="-2%" y="-2%" width="104%" height="104%">
       <feDropShadow dx="0" dy="1" stdDeviation="2" flood-opacity="0.08"/>
     </filter>
   </defs>
-
-  <!-- Background -->
-  <rect width="960" height="1230" fill="#ffffff" rx="8"/>
-
-  <!-- Title -->
-  <text x="480" y="36" text-anchor="middle" font-size="20" font-weight="700" fill="#1f2937">Yagent Agent — System Architecture</text>
-  <text x="480" y="56" text-anchor="middle" font-size="11" fill="#9ca3af">Hub-and-Spoke Multi-Agent · 6 Sub-Agents · 26 Tools · Rust Codeseek Engine</text>
-
-  <!-- ============================================================ -->
-  <!-- LAYER 1: Interaction -->
-  <!-- ============================================================ -->
-  <rect x="140" y="72" width="810" height="90" rx="8" fill="url(#grad-interaction)" stroke="#bfdbfe" stroke-width="1.5" filter="url(#shadow)"/>
-  <rect x="0" y="72" width="130" height="40" rx="6" fill="#3b82f6"/>
-  <text x="65" y="97" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">INTERACTION</text>
-
-  <rect x="155" y="88" width="200" height="58" rx="6" fill="#fff" stroke="#93c5fd" stroke-width="1"/>
-  <text x="255" y="108" text-anchor="middle" font-size="13" font-weight="600" fill="#1e40af">TUI</text>
-  <text x="255" y="124" text-anchor="middle" font-size="10.5" fill="#64748b">Bubble Tea + Lipgloss</text>
-  <text x="255" y="138" text-anchor="middle" font-size="10" fill="#93c5fd">interactive auth · animation</text>
-
-  <rect x="375" y="88" width="200" height="58" rx="6" fill="#fff" stroke="#93c5fd" stroke-width="1"/>
-  <text x="475" y="108" text-anchor="middle" font-size="13" font-weight="600" fill="#1e40af">HTTP + WebSocket</text>
-  <text x="475" y="124" text-anchor="middle" font-size="10.5" fill="#64748b">Gin + Melody</text>
-  <text x="475" y="138" text-anchor="middle" font-size="10" fill="#93c5fd">REST API · WS streaming</text>
-
-  <rect x="595" y="88" width="155" height="58" rx="6" fill="#fff" stroke="#93c5fd" stroke-width="1"/>
-  <text x="672" y="108" text-anchor="middle" font-size="13" font-weight="600" fill="#1e40af">VS Code Ext</text>
-  <text x="672" y="124" text-anchor="middle" font-size="10.5" fill="#64748b">WebSocket</text>
-  <text x="672" y="138" text-anchor="middle" font-size="10" fill="#93c5fd">WS · sidebar</text>
-
-  <rect x="770" y="88" width="155" height="58" rx="6" fill="#fff" stroke="#93c5fd" stroke-width="1"/>
-  <text x="848" y="108" text-anchor="middle" font-size="13" font-weight="600" fill="#1e40af">Task Manager</text>
-  <text x="848" y="124" text-anchor="middle" font-size="10.5" fill="#64748b">lifecyle · cancel</text>
-  <text x="848" y="138" text-anchor="middle" font-size="10" fill="#93c5fd">persist · history</text>
-
-  <!-- Arrow: Interaction → Agent -->
-  <line x1="480" y1="162" x2="480" y2="185" stroke="#3b82f6" stroke-width="2" marker-end="url(#arrow-blue)"/>
-
-  <!-- ============================================================ -->
-  <!-- LAYER 2: Agent -->
-  <!-- ============================================================ -->
-  <rect x="140" y="190" width="810" height="220" rx="8" fill="url(#grad-agent)" stroke="#ddd6fe" stroke-width="1.5" filter="url(#shadow)"/>
-  <rect x="0" y="190" width="130" height="40" rx="6" fill="#7c3aed"/>
-  <text x="65" y="215" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">AGENT</text>
-
-  <!-- Yagent -->
-  <rect x="360" y="208" width="270" height="30" rx="6" fill="#ede9fe" stroke="#a78bfa" stroke-width="1"/>
-  <text x="495" y="228" text-anchor="middle" font-size="12" font-weight="600" fill="#5b21b6">Yagent · LLM-Tool Loop</text>
-
-  <line x1="495" y1="238" x2="495" y2="250" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#arrow)"/>
-
-  <!-- DirectorAgent -->
-  <rect x="260" y="253" width="470" height="52" rx="6" fill="#fff" stroke="#c4b5fd" stroke-width="1.5"/>
-  <text x="495" y="273" text-anchor="middle" font-size="14" font-weight="700" fill="#4c1d95">DirectorAgent</text>
-  <text x="495" y="294" text-anchor="middle" font-size="10.5" fill="#6b7280">orchestrate · route · delegate · review · iterate (max 30 steps)</text>
-
-  <!-- Six sub-agents (3 columns × 2 rows) -->
-  <line x1="307" y1="305" x2="212" y2="320" stroke="#8b5cf6" stroke-width="1" marker-end="url(#arrow)"/>
-  <line x1="401" y1="305" x2="380" y2="320" stroke="#8b5cf6" stroke-width="1" marker-end="url(#arrow)"/>
-  <line x1="495" y1="305" x2="548" y2="320" stroke="#8b5cf6" stroke-width="1" marker-end="url(#arrow)"/>
-  <line x1="589" y1="305" x2="716" y2="320" stroke="#8b5cf6" stroke-width="1" marker-end="url(#arrow)"/>
-  <line x1="683" y1="305" x2="844" y2="320" stroke="#8b5cf6" stroke-width="1" marker-end="url(#arrow)"/>
-
-  <rect x="155" y="320" width="115" height="40" rx="5" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1"/>
-  <text x="212" y="336" text-anchor="middle" font-size="11" font-weight="600" fill="#6d28d9">RepoAgent</text>
-  <text x="212" y="352" text-anchor="middle" font-size="9" fill="#7c3aed">read-only</text>
-
-  <rect x="280" y="320" width="115" height="40" rx="5" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1"/>
-  <text x="337" y="336" text-anchor="middle" font-size="11" font-weight="600" fill="#6d28d9">CodingAgent</text>
-  <text x="337" y="352" text-anchor="middle" font-size="9" fill="#7c3aed">read/write · 22 tools</text>
-
-  <rect x="405" y="320" width="115" height="40" rx="5" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1"/>
-  <text x="462" y="336" text-anchor="middle" font-size="11" font-weight="600" fill="#6d28d9">ChatAgent</text>
-  <text x="462" y="352" text-anchor="middle" font-size="9" fill="#7c3aed">3 tools · t=0.7</text>
-
-  <rect x="530" y="320" width="115" height="40" rx="5" fill="#dcfce7" stroke="#86efac" stroke-width="1"/>
-  <text x="587" y="336" text-anchor="middle" font-size="11" font-weight="600" fill="#166534">DevOpsAgent</text>
-  <text x="587" y="352" text-anchor="middle" font-size="9" fill="#16a34a">run_bash · 8 tools</text>
-
-  <rect x="655" y="320" width="115" height="40" rx="5" fill="#f0fdfa" stroke="#5eead4" stroke-width="1"/>
-  <text x="712" y="336" text-anchor="middle" font-size="11" font-weight="600" fill="#0f766e">BrowserAgent</text>
-  <text x="712" y="352" text-anchor="middle" font-size="9" fill="#0d9488">headless Chrome · go-rod</text>
-
-  <rect x="780" y="320" width="115" height="40" rx="5" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1"/>
-  <text x="837" y="336" text-anchor="middle" font-size="11" font-weight="600" fill="#6d28d9">MetaAgent</text>
-  <text x="837" y="352" text-anchor="middle" font-size="9" fill="#7c3aed">design → register</text>
-
-  <!-- Agent → Security -->
-  <line x1="212" y1="360" x2="212" y2="410" stroke="#dc2626" stroke-width="1.5" marker-end="url(#arrow-red)"/>
-  <line x1="837" y1="360" x2="837" y2="410" stroke="#dc2626" stroke-width="1.5" marker-end="url(#arrow-red)"/>
-
-  <!-- ============================================================ -->
-  <!-- LAYER 3: Security / Authorization -->
-  <!-- ============================================================ -->
-  <rect x="140" y="410" width="810" height="73" rx="8" fill="url(#grad-security)" stroke="#fecaca" stroke-width="1.5" filter="url(#shadow)"/>
-  <rect x="0" y="410" width="130" height="40" rx="6" fill="#dc2626"/>
-  <text x="65" y="435" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">SECURITY</text>
-
-  <rect x="210" y="425" width="260" height="38" rx="6" fill="#fff" stroke="#fca5a5" stroke-width="1"/>
-  <text x="340" y="449" text-anchor="middle" font-size="12" font-weight="600" fill="#991b1b">WorkspaceGuard</text>
-  <text x="340" y="458" text-anchor="middle" font-size="9.5" fill="#64748b">path boundary · danger detection</text>
-
-  <line x1="480" y1="444" x2="520" y2="444" stroke="#dc2626" stroke-width="1.5" marker-end="url(#arrow-red)"/>
-
-  <rect x="530" y="425" width="260" height="38" rx="6" fill="#fff" stroke="#fca5a5" stroke-width="1"/>
-  <text x="660" y="449" text-anchor="middle" font-size="12" font-weight="600" fill="#991b1b">UserConfirmManager</text>
-  <text x="660" y="458" text-anchor="middle" font-size="9.5" fill="#64748b">allow / deny / allow_session</text>
-
-  <!-- Security → Message Bus -->
-  <line x1="400" y1="483" x2="400" y2="508" stroke="#6b7280" stroke-width="2" marker-end="url(#arrow)"/>
-
-  <!-- ============================================================ -->
-  <!-- LAYER 4: Message Bus -->
-  <!-- ============================================================ -->
-  <rect x="140" y="508" width="810" height="107" rx="8" fill="url(#grad-msg)" stroke="#bbf7d0" stroke-width="1.5" filter="url(#shadow)"/>
-  <rect x="0" y="508" width="130" height="40" rx="6" fill="#16a34a"/>
-  <text x="65" y="533" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">MESSAGE BUS</text>
-
-  <rect x="300" y="528" width="390" height="34" rx="6" fill="#fff" stroke="#86efac" stroke-width="1"/>
-  <text x="495" y="550" text-anchor="middle" font-size="12" font-weight="600" fill="#166534">MessageDispatcher ⬝ Pub-Sub Event Bus (buffer: 100)</text>
-
-  <line x1="380" y1="562" x2="240" y2="587" stroke="#16a34a" stroke-width="1" marker-end="url(#arrow)"/>
-  <line x1="610" y1="562" x2="750" y2="587" stroke="#16a34a" stroke-width="1" marker-end="url(#arrow)"/>
-
-  <rect x="170" y="581" width="200" height="22" rx="5" fill="#f0fdf4" stroke="#86efac" stroke-width="1"/>
-  <text x="270" y="596" text-anchor="middle" font-size="11" font-weight="600" fill="#166534">TUIConsumer ⬝ terminal</text>
-
-  <rect x="620" y="581" width="270" height="22" rx="5" fill="#f0fdf4" stroke="#86efac" stroke-width="1"/>
-  <text x="755" y="596" text-anchor="middle" font-size="11" font-weight="600" fill="#166534">WebSocketConsumer ⬝ JSON broadcast</text>
-
-  <!-- Message Bus → Tools -->
-  <line x1="400" y1="615" x2="400" y2="640" stroke="#6b7280" stroke-width="2" marker-end="url(#arrow)"/>
-  <line x1="755" y1="615" x2="755" y2="640" stroke="#6b7280" stroke-width="2" marker-end="url(#arrow)"/>
-
-  <!-- ============================================================ -->
-  <!-- LAYER 5: Tools (22 tools in 4 columns) -->
-  <!-- ============================================================ -->
-  <rect x="140" y="640" width="810" height="175" rx="8" fill="url(#grad-tool)" stroke="#fed7aa" stroke-width="1.5" filter="url(#shadow)"/>
-  <rect x="0" y="640" width="130" height="40" rx="6" fill="#ea580c"/>
-  <text x="65" y="665" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">TOOLS 26</text>
-
-  <!-- File Ops -->
-  <rect x="155" y="657" width="190" height="140" rx="6" fill="#fff" stroke="#fdba74" stroke-width="1"/>
-  <text x="250" y="675" text-anchor="middle" font-size="11" font-weight="700" fill="#9a3412">File Operations</text>
-  <line x1="165" y1="681" x2="335" y2="681" stroke="#fed7aa" stroke-width="0.5"/>
-  <text x="165" y="696" font-size="10" fill="#4b5563">read_file</text>
-  <text x="270" y="696" font-size="10" fill="#4b5563">create_file</text>
-  <text x="165" y="713" font-size="10" fill="#4b5563">delete_file</text>
-  <text x="270" y="713" font-size="10" fill="#4b5563">rename_file</text>
-  <text x="165" y="730" font-size="10" fill="#4b5563">list_dir</text>
-  <text x="270" y="730" font-size="10" fill="#4b5563">print_dir_tree</text>
-  <text x="165" y="747" font-size="10" fill="#4b5563">search_replace_in_file</text>
-  <text x="165" y="764" font-size="9" fill="#f97316">↳ returns unified diff</text>
-
-  <!-- Search & Repo -->
-  <rect x="360" y="657" width="190" height="140" rx="6" fill="#fff" stroke="#fdba74" stroke-width="1"/>
-  <text x="455" y="675" text-anchor="middle" font-size="11" font-weight="700" fill="#9a3412">Search &amp; Repo</text>
-  <line x1="370" y1="681" x2="540" y2="681" stroke="#fed7aa" stroke-width="0.5"/>
-  <text x="370" y="696" font-size="10" fill="#4b5563">search_by_regex</text>
-  <text x="370" y="713" font-size="10" fill="#4b5563">semantic_search (vector)</text>
-  <text x="370" y="730" font-size="10" fill="#4b5563">query_code_skeleton</text>
-  <text x="370" y="747" font-size="10" fill="#4b5563">query_code_snippet</text>
-  <text x="370" y="764" font-size="9" fill="#f97316">↱ call graph · hierarchy</text>
-
-  <!-- System & Edit -->
-  <rect x="565" y="657" width="190" height="140" rx="6" fill="#fff" stroke="#fdba74" stroke-width="1"/>
-  <text x="660" y="675" text-anchor="middle" font-size="11" font-weight="700" fill="#9a3412">System &amp; Edit</text>
-  <line x1="575" y1="681" x2="745" y2="681" stroke="#fed7aa" stroke-width="0.5"/>
-  <text x="575" y="696" font-size="10" fill="#4b5563">run_bash (fg/bg)</text>
-  <text x="575" y="713" font-size="10" fill="#4b5563">finish · ask_user</text>
-  <text x="575" y="730" font-size="10" fill="#4b5563">delegate_repo</text>
-  <text x="575" y="747" font-size="10" fill="#4b5563">delegate_browser</text>
-  <text x="575" y="764" font-size="9" fill="#f97316">↳ coding/chat/devops/meta</text>
-
-  <!-- Cognitive -->
-  <rect x="770" y="657" width="155" height="140" rx="6" fill="#fff" stroke="#fdba74" stroke-width="1"/>
-  <text x="848" y="675" text-anchor="middle" font-size="11" font-weight="700" fill="#9a3412">Cognitive</text>
-  <line x1="780" y1="681" x2="915" y2="681" stroke="#fed7aa" stroke-width="0.5"/>
-  <text x="780" y="696" font-size="10" fill="#4b5563">thinking (reflect)</text>
-  <text x="780" y="713" font-size="10" fill="#4b5563">micro_agent (sub-LLM)</text>
-  <text x="780" y="730" font-size="10" fill="#4b5563">deepthinking (analysis)</text>
-  <text x="780" y="747" font-size="10" fill="#4b5563">Adapter pattern</text>
-  <text x="780" y="764" font-size="9" fill="#f97316">↳ ToolFunc → Tool · Calling</text>
-
-  <!-- Tools → Infra -->
-  <line x1="400" y1="815" x2="400" y2="840" stroke="#6b7280" stroke-width="2" marker-end="url(#arrow)"/>
-  <line x1="755" y1="815" x2="755" y2="840" stroke="#6b7280" stroke-width="2" marker-end="url(#arrow)"/>
-
-  <!-- ============================================================ -->
-  <!-- LAYER 6: Infrastructure -->
-  <!-- ============================================================ -->
-  <rect x="140" y="840" width="810" height="200" rx="8" fill="url(#grad-infra)" stroke="#d1d5db" stroke-width="1.5" filter="url(#shadow)"/>
-  <rect x="0" y="840" width="130" height="40" rx="6" fill="#4b5563"/>
-  <text x="65" y="865" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">INFRA</text>
-
-  <!-- LLM Providers -->
-  <rect x="155" y="862" width="380" height="115" rx="6" fill="#fff" stroke="#d1d5db" stroke-width="1"/>
-  <text x="345" y="882" text-anchor="middle" font-size="12" font-weight="700" fill="#374151">LLM Providers (openai-go/v3)</text>
-  <text x="345" y="899" text-anchor="middle" font-size="10.5" fill="#4b5563">Custom Engine abstraction · 13 providers</text>
-  <line x1="170" y1="906" x2="520" y2="906" stroke="#e5e7eb" stroke-width="0.5"/>
-  <text x="345" y="922" text-anchor="middle" font-size="10" fill="#6b7280">xiaomi · aliyun · siliconflow · deepseek · moonshot</text>
-  <text x="345" y="938" text-anchor="middle" font-size="10" fill="#6b7280">mistral · z.ai · openrouter · streamlake · bedrock</text>
-  <text x="345" y="954" text-anchor="middle" font-size="10" fill="#6b7280">DeepSeek reasoning_content · streaming + non-streaming</text>
-  <text x="345" y="970" text-anchor="middle" font-size="9" fill="#9ca3af">LoggingEngine → ~/.yagent/logs/llm-{date}.log</text>
-
-  <!-- Codeseek Service -->
-  <rect x="555" y="862" width="380" height="115" rx="6" fill="#fff" stroke="#d1d5db" stroke-width="1"/>
-  <text x="745" y="882" text-anchor="middle" font-size="12" font-weight="700" fill="#374151">Codeseek Service (Rust)</text>
-  <text x="745" y="899" text-anchor="middle" font-size="10.5" fill="#4b5563">auto-launch · health-check · retry ×3 · cleanup</text>
-  <line x1="570" y1="906" x2="920" y2="906" stroke="#e5e7eb" stroke-width="0.5"/>
-  <text x="745" y="922" text-anchor="middle" font-size="10" fill="#6b7280">Tree-sitter: Rust · Python · JS/TS · Java · C++ · Go</text>
-  <text x="745" y="938" text-anchor="middle" font-size="10" fill="#6b7280">Call Graph · Complexity · Hierarchy Tree</text>
-  <text x="745" y="954" text-anchor="middle" font-size="10" fill="#6b7280">LanceDB + SQLite · text-embedding-3-small (1536d)</text>
-  <text x="745" y="970" text-anchor="middle" font-size="9" fill="#9ca3af">File watcher (notify) · 20s debounce re-index</text>
-
-  <!-- Data & Memory -->
-  <rect x="155" y="997" width="780" height="28" rx="5" fill="#fef3c7" stroke="#fcd34d" stroke-width="0.8"/>
-  <text x="545" y="1016" text-anchor="middle" font-size="10.5" fill="#92400e">DataManager (task persistence: ~/.yagent/tasks/{taskID}.json) · ConversationMemory (300 msg limit) · embedbin (~/.yagent/bin/)</text>
-
-  <!-- ============================================================ -->
-  <!-- Legend -->
-  <!-- ============================================================ -->
-  <rect x="280" y="1045" width="400" height="28" rx="6" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
-  <text x="480" y="1064" text-anchor="middle" font-size="10" fill="#64748b">solid arrows = direct invocation · event publishing via MessageDispatcher · red = security gate</text>
+  <text x="590.0" y="40.0" font-size="22" fill="#1f2937" text-anchor="middle" font-weight="700">Yagent — System Architecture</text>
+  <text x="590.0" y="63.0" font-size="11.5" fill="#9ca3af" text-anchor="middle">Hub-and-Spoke multi-agent · Director + 6 built-in profiles · 57 tools (51 + 6 ptc_*) · v3.0.0 · 2026-12-31</text>
+  <rect x="140.0" y="84.0" width="1020.0" height="129.2" rx="8.0" fill="url(#grad-presentation)" stroke="#bfdbfe" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="0.0" y="84.0" width="130.0" height="40.0" rx="6.0" fill="#3b82f6"/>
+  <text x="65.0" y="109.0" font-size="11.5" fill="#ffffff" text-anchor="middle" font-weight="700">PRESENTATION</text>
+  <rect x="155.0" y="97.0" width="240.0" height="84.2" rx="6.0" fill="#ffffff" stroke="#93c5fd" stroke-width="1"/>
+  <text x="275.0" y="116.0" font-size="11.0" fill="#1e40af" text-anchor="middle" font-weight="700">TUI</text>
+  <line x1="161.0" y1="119.0" x2="389.0" y2="119.0" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="275.0" y="130.8" font-size="8.8" fill="#4b5563" text-anchor="middle">Bubble Tea v2 · tui/ 123 files</text>
+  <text x="275.0" y="143.6" font-size="8.8" fill="#4b5563" text-anchor="middle">model / update / view · steering</text>
+  <text x="275.0" y="156.4" font-size="8.8" fill="#4b5563" text-anchor="middle">resume · setup wizard</text>
+  <text x="275.0" y="169.2" font-size="8.8" fill="#4b5563" text-anchor="middle">plasma &amp; proposal panels</text>
+  <rect x="405.0" y="97.0" width="240.0" height="84.2" rx="6.0" fill="#ffffff" stroke="#93c5fd" stroke-width="1"/>
+  <text x="525.0" y="116.0" font-size="11.0" fill="#1e40af" text-anchor="middle" font-weight="700">HTTP + WebSocket</text>
+  <line x1="411.0" y1="119.0" x2="639.0" y2="119.0" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="525.0" y="130.8" font-size="8.8" fill="#4b5563" text-anchor="middle">12 REST endpoints · melody WS</text>
+  <text x="525.0" y="143.6" font-size="8.0" fill="#4b5563" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/api/start_task · load_task · task_status</text>
+  <text x="525.0" y="156.4" font-size="8.0" fill="#4b5563" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/api/cancel_task · pause_task · continue_task</text>
+  <text x="525.0" y="169.2" font-size="8.0" fill="#4b5563" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/api/steer_task · memory · history · /ws</text>
+  <rect x="655.0" y="97.0" width="240.0" height="84.2" rx="6.0" fill="#ffffff" stroke="#93c5fd" stroke-width="1"/>
+  <text x="775.0" y="116.0" font-size="11.0" fill="#1e40af" text-anchor="middle" font-weight="700">ACP stdio adapter</text>
+  <line x1="661.0" y1="119.0" x2="889.0" y2="119.0" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="775.0" y="130.8" font-size="8.8" fill="#4b5563" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">acpsdk.Agent · session/update</text>
+  <text x="775.0" y="143.6" font-size="8.8" fill="#4b5563" text-anchor="middle">Runner → app.ProcessConversation</text>
+  <text x="775.0" y="156.4" font-size="8.8" fill="#4b5563" text-anchor="middle">own permission consumer</text>
+  <text x="775.0" y="169.2" font-size="8.8" fill="#4b5563" text-anchor="middle">(not registered with TUI)</text>
+  <rect x="905.0" y="97.0" width="240.0" height="84.2" rx="6.0" fill="#ffffff" stroke="#93c5fd" stroke-width="1"/>
+  <text x="1025.0" y="116.0" font-size="11.0" fill="#1e40af" text-anchor="middle" font-weight="700">CLI</text>
+  <line x1="911.0" y1="119.0" x2="1139.0" y2="119.0" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="1025.0" y="130.8" font-size="8.8" fill="#4b5563" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">--prompt (single turn)</text>
+  <text x="1025.0" y="143.6" font-size="8.8" fill="#4b5563" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">yagent plasma …</text>
+  <text x="1025.0" y="156.4" font-size="8.8" fill="#4b5563" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">yagent setup</text>
+  <text x="1025.0" y="169.2" font-size="8.8" fill="#4b5563" text-anchor="middle">main.go · cobra rootCmd</text>
+  <text x="157.0" y="197.2" font-size="8.8" fill="#64748b">Task Manager · DataManager · shutdown.Install (OnHardExit → KillLiveProcessGroups)</text>
+  <rect x="140.0" y="241.2" width="1020.0" height="129.0" rx="8.0" fill="url(#grad-msg)" stroke="#bbf7d0" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="0.0" y="241.2" width="130.0" height="40.0" rx="6.0" fill="#16a34a"/>
+  <text x="65.0" y="266.2" font-size="11.5" fill="#ffffff" text-anchor="middle" font-weight="700">MESSAGING</text>
+  <rect x="155.0" y="254.2" width="250.0" height="56.6" rx="6.0" fill="#ffffff" stroke="#86efac" stroke-width="1"/>
+  <text x="280.0" y="272.2" font-size="11.0" fill="#166534" text-anchor="middle" font-weight="700">messaging.Publisher</text>
+  <line x1="161.0" y1="275.2" x2="399.0" y2="275.2" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="280.0" y="287.0" font-size="8.6" fill="#4b5563" text-anchor="middle">stamps DelegationID + Seq</text>
+  <text x="280.0" y="299.8" font-size="8.8" fill="#4b5563" text-anchor="middle">single publishing API for all events</text>
+  <rect x="445.0" y="254.2" width="250.0" height="56.6" rx="6.0" fill="#ffffff" stroke="#86efac" stroke-width="1"/>
+  <text x="570.0" y="272.2" font-size="11.0" fill="#166534" text-anchor="middle" font-weight="700">Dispatcher</text>
+  <line x1="451.0" y1="275.2" x2="689.0" y2="275.2" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="570.0" y="287.0" font-size="8.6" fill="#4b5563" text-anchor="middle">one queue per consumer</text>
+  <text x="570.0" y="299.8" font-size="8.8" fill="#4b5563" text-anchor="middle">critical events bypass queues</text>
+  <rect x="735.0" y="254.2" width="410.0" height="56.6" rx="6.0" fill="#ffffff" stroke="#86efac" stroke-width="1"/>
+  <text x="940.0" y="272.2" font-size="11.0" fill="#166534" text-anchor="middle" font-weight="700">consumers</text>
+  <line x1="741.0" y1="275.2" x2="1139.0" y2="275.2" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="940.0" y="287.0" font-size="8.8" fill="#4b5563" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">TUIConsumer · WebSocketConsumer</text>
+  <text x="940.0" y="299.8" font-size="8.8" fill="#4b5563" text-anchor="middle">ACP builds its own consumer (not registered with TUI)</text>
+  <line x1="409.0" y1="280.2" x2="441.0" y2="280.2" stroke="#16a34a" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="699.0" y1="280.2" x2="731.0" y2="280.2" stroke="#16a34a" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <rect x="155.0" y="318.2" width="990.0" height="24.0" rx="5.0" fill="#ffffff" stroke="#86efac" stroke-width="1"/>
+  <text x="650.0" y="334.2" font-size="9.5" fill="#166534" text-anchor="middle" font-weight="700">protocol.EventType — 22 event types (llm_call_start … task_resumed)</text>
+  <text x="157.0" y="356.2" font-size="8.6" fill="#4d7c5f">user_help_needed / user_help_response round-trip · steering.Mailbox (8000 rune) · pause.Gate step boundary</text>
+  <rect x="140.0" y="398.2" width="1020.0" height="214.8" rx="8.0" fill="url(#grad-agent)" stroke="#ddd6fe" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="0.0" y="398.2" width="130.0" height="40.0" rx="6.0" fill="#7c3aed"/>
+  <text x="65.0" y="423.2" font-size="11.5" fill="#ffffff" text-anchor="middle" font-weight="700">AGENT</text>
+  <rect x="155.0" y="411.2" width="990.0" height="24.0" rx="5.0" fill="#ffffff" stroke="#c4b5fd" stroke-width="1"/>
+  <text x="650.0" y="427.2" font-size="9.4" fill="#5b21b6" text-anchor="middle" font-weight="700">app.Yagent.Init — sync.Once assembly: llm.Client → MCP → tool Surface → WorkspaceGuard → profiles → Director</text>
+  <rect x="155.0" y="443.2" width="990.0" height="50.0" rx="6.0" fill="#ffffff" stroke="#c4b5fd" stroke-width="1"/>
+  <text x="165.0" y="460.2" font-size="11.5" fill="#5b21b6" font-weight="700">Director · Planner (26 tools)</text>
+  <text x="165.0" y="474.2" font-size="8.8" fill="#4b5563">analyze · plan · delegate · review · never edits code (deny fs_write|shell)</text>
+  <text x="165.0" y="486.2" font-size="8.2" fill="#7c6f9c">internal/agents/director · every non-test .go file ≤300 lines</text>
+  <rect x="155.0" y="503.2" width="156.0" height="57.8" rx="6.0" fill="#ffffff" stroke="#c4b5fd" stroke-width="1"/>
+  <text x="233.0" y="520.4" font-size="10.2" fill="#5b21b6" text-anchor="middle" font-weight="700">Repo (27)</text>
+  <line x1="161.0" y1="523.4" x2="305.0" y2="523.4" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="233.0" y="534.8" font-size="8.4" fill="#4b5563" text-anchor="middle">read-only analysis</text>
+  <text x="233.0" y="547.2" font-size="8.4" fill="#4b5563" text-anchor="middle">semantic + call graph</text>
+  <rect x="321.0" y="503.2" width="156.0" height="57.8" rx="6.0" fill="#ffffff" stroke="#c4b5fd" stroke-width="1"/>
+  <text x="399.0" y="520.4" font-size="10.2" fill="#5b21b6" text-anchor="middle" font-weight="700">Coding (38)</text>
+  <line x1="327.0" y1="523.4" x2="471.0" y2="523.4" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="399.0" y="534.8" font-size="8.4" fill="#4b5563" text-anchor="middle">read/write + shell + tests</text>
+  <text x="399.0" y="547.2" font-size="8.4" fill="#4b5563" text-anchor="middle">only external_write</text>
+  <rect x="487.0" y="503.2" width="156.0" height="57.8" rx="6.0" fill="#ffffff" stroke="#c4b5fd" stroke-width="1"/>
+  <text x="565.0" y="520.4" font-size="10.2" fill="#5b21b6" text-anchor="middle" font-weight="700">Chat (18)</text>
+  <line x1="493.0" y1="523.4" x2="637.0" y2="523.4" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="565.0" y="534.8" font-size="8.4" fill="#4b5563" text-anchor="middle">no filesystem · Q&amp;A</text>
+  <text x="565.0" y="547.2" font-size="8.4" fill="#4b5563" text-anchor="middle">reasoning</text>
+  <rect x="653.0" y="503.2" width="156.0" height="57.8" rx="6.0" fill="#ffffff" stroke="#c4b5fd" stroke-width="1"/>
+  <text x="731.0" y="520.4" font-size="10.2" fill="#5b21b6" text-anchor="middle" font-weight="700">DevOps (21)</text>
+  <line x1="659.0" y1="523.4" x2="803.0" y2="523.4" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="731.0" y="534.8" font-size="8.4" fill="#4b5563" text-anchor="middle">run_bash + read-only</text>
+  <text x="731.0" y="547.2" font-size="8.4" fill="#4b5563" text-anchor="middle">inspection</text>
+  <rect x="819.0" y="503.2" width="156.0" height="57.8" rx="6.0" fill="#ffffff" stroke="#c4b5fd" stroke-width="1"/>
+  <text x="897.0" y="520.4" font-size="10.2" fill="#5b21b6" text-anchor="middle" font-weight="700">Browser (28)</text>
+  <line x1="825.0" y1="523.4" x2="969.0" y2="523.4" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="897.0" y="534.8" font-size="8.4" fill="#4b5563" text-anchor="middle">real Chrome via CDP</text>
+  <text x="897.0" y="547.2" font-size="8.4" fill="#4b5563" text-anchor="middle">14 browser_* tools</text>
+  <rect x="985.0" y="503.2" width="156.0" height="57.8" rx="6.0" fill="#ffffff" stroke="#c4b5fd" stroke-width="1"/>
+  <text x="1063.0" y="520.4" font-size="10.2" fill="#5b21b6" text-anchor="middle" font-weight="700">Custom Agent</text>
+  <line x1="991.0" y1="523.4" x2="1135.0" y2="523.4" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="1063.0" y="534.8" font-size="8.4" fill="#4b5563" text-anchor="middle">delegate_&lt;name&gt; · snake_case</text>
+  <text x="1063.0" y="547.2" font-size="8.4" fill="#4b5563" text-anchor="middle">(plasma)</text>
+  <text x="157.0" y="575.0" font-size="8.4" fill="#5b5470" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">delegate_* → packDelegateTask (blueprint prose + board index + context_refs) → sub-agent RunAgentLoop → note · artifact · blueprint</text>
+  <text x="157.0" y="587.0" font-size="8.4" fill="#5b5470" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">toolbatch read-only parallel (default 4, cap 8) · activity watchdog (idle/total) · exitpolicy.Terminate · toolresult.Gate · circuit breaker (recovery)</text>
+  <text x="157.0" y="599.0" font-size="8.4" fill="#5b5470" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Stop &amp; Resume: A pause gate · B agent_checkpoint replay (zero token) · C degraded handoff (status=degraded ≠ error)</text>
+  <rect x="140.0" y="641.0" width="1020.0" height="377.4" rx="8.0" fill="url(#grad-tool)" stroke="#fed7aa" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="0.0" y="641.0" width="130.0" height="40.0" rx="6.0" fill="#ea580c"/>
+  <text x="65.0" y="666.0" font-size="11.5" fill="#ffffff" text-anchor="middle" font-weight="700">TOOLS</text>
+  <text x="157.0" y="665.0" font-size="11.5" fill="#9a3412" font-weight="700">toolspec — 57 tools (51 static + 6 ptc_*)</text>
+  <text x="157.0" y="679.0" font-size="8.4" fill="#7c4a22">derived capability tags: Effect (23 bits) · Frequency Hot/Warm/Cold · Mutates · Serial · NeedsAuth · PathParams · Trunc · Display · Brief · Build</text>
+  <text x="157.0" y="691.0" font-size="8.4" fill="#7c4a22">Surface: profiles.go + schemas.json · golden snapshot: tool_surfaces.golden</text>
+  <rect x="155.0" y="702.0" width="240.0" height="79.1" rx="6.0" fill="#ffffff" stroke="#fdba74" stroke-width="1"/>
+  <text x="275.0" y="719.5" font-size="10.5" fill="#9a3412" text-anchor="middle" font-weight="700">File &amp; dir (8)</text>
+  <line x1="161.0" y1="722.5" x2="389.0" y2="722.5" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="275.0" y="733.9" font-size="8.4" fill="#4b5563" text-anchor="middle">read_file · create_file</text>
+  <text x="275.0" y="745.8" font-size="8.4" fill="#4b5563" text-anchor="middle">search_replace_in_file · delete_file</text>
+  <text x="275.0" y="757.7" font-size="8.4" fill="#4b5563" text-anchor="middle">rename_file · list_dir</text>
+  <text x="275.0" y="769.6" font-size="8.4" fill="#4b5563" text-anchor="middle">print_dir_tree · search_by_regex</text>
+  <rect x="405.0" y="702.0" width="240.0" height="79.1" rx="6.0" fill="#ffffff" stroke="#fdba74" stroke-width="1"/>
+  <text x="525.0" y="719.5" font-size="10.5" fill="#9a3412" text-anchor="middle" font-weight="700">Codeseek (6)</text>
+  <line x1="411.0" y1="722.5" x2="639.0" y2="722.5" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="525.0" y="733.9" font-size="8.4" fill="#4b5563" text-anchor="middle">semantic_search · query_code_skeleton</text>
+  <text x="525.0" y="745.8" font-size="8.4" fill="#4b5563" text-anchor="middle">query_code_snippet · find_function_callee</text>
+  <text x="525.0" y="757.7" font-size="8.4" fill="#4b5563" text-anchor="middle">find_function_caller · query_call_graph</text>
+  <rect x="655.0" y="702.0" width="240.0" height="79.1" rx="6.0" fill="#ffffff" stroke="#fdba74" stroke-width="1"/>
+  <text x="775.0" y="719.5" font-size="10.5" fill="#9a3412" text-anchor="middle" font-weight="700">Cognitive (4)</text>
+  <line x1="661.0" y1="722.5" x2="889.0" y2="722.5" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="775.0" y="733.9" font-size="8.4" fill="#4b5563" text-anchor="middle">thinking · micro_agent</text>
+  <text x="775.0" y="745.8" font-size="8.4" fill="#4b5563" text-anchor="middle">deepthinking · design</text>
+  <rect x="905.0" y="702.0" width="240.0" height="79.1" rx="6.0" fill="#ffffff" stroke="#fdba74" stroke-width="1"/>
+  <text x="1025.0" y="719.5" font-size="10.5" fill="#9a3412" text-anchor="middle" font-weight="700">Shell (1)</text>
+  <line x1="911.0" y1="722.5" x2="1139.0" y2="722.5" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="1025.0" y="733.9" font-size="8.4" fill="#4b5563" text-anchor="middle">run_bash</text>
+  <rect x="155.0" y="790.1" width="240.0" height="67.2" rx="6.0" fill="#ffffff" stroke="#fdba74" stroke-width="1"/>
+  <text x="275.0" y="807.6" font-size="10.5" fill="#9a3412" text-anchor="middle" font-weight="700">Flow (2)</text>
+  <line x1="161.0" y1="810.6" x2="389.0" y2="810.6" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="275.0" y="822.0" font-size="8.4" fill="#4b5563" text-anchor="middle">agent_exit · ask_user_for_help</text>
+  <rect x="405.0" y="790.1" width="240.0" height="67.2" rx="6.0" fill="#ffffff" stroke="#fdba74" stroke-width="1"/>
+  <text x="525.0" y="807.6" font-size="10.5" fill="#9a3412" text-anchor="middle" font-weight="700">Delegate (6)</text>
+  <line x1="411.0" y1="810.6" x2="639.0" y2="810.6" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="525.0" y="822.0" font-size="8.4" fill="#4b5563" text-anchor="middle">delegate_repo · delegate_coding</text>
+  <text x="525.0" y="833.9" font-size="8.4" fill="#4b5563" text-anchor="middle">delegate_chat · delegate_devops</text>
+  <text x="525.0" y="845.8" font-size="8.4" fill="#4b5563" text-anchor="middle">delegate_browser · delegate_meta</text>
+  <rect x="655.0" y="790.1" width="240.0" height="67.2" rx="6.0" fill="#ffffff" stroke="#fdba74" stroke-width="1"/>
+  <text x="775.0" y="807.6" font-size="10.5" fill="#9a3412" text-anchor="middle" font-weight="700">Git checkpoint (3)</text>
+  <line x1="661.0" y1="810.6" x2="889.0" y2="810.6" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="775.0" y="822.0" font-size="8.4" fill="#4b5563" text-anchor="middle">git_checkpoint_create</text>
+  <text x="775.0" y="833.9" font-size="8.4" fill="#4b5563" text-anchor="middle">git_checkpoint_list</text>
+  <text x="775.0" y="845.8" font-size="8.4" fill="#4b5563" text-anchor="middle">git_checkpoint_rollback</text>
+  <rect x="905.0" y="790.1" width="240.0" height="67.2" rx="6.0" fill="#ffffff" stroke="#fdba74" stroke-width="1"/>
+  <text x="1025.0" y="807.6" font-size="10.5" fill="#9a3412" text-anchor="middle" font-weight="700">Meta &amp; skill (2)</text>
+  <line x1="911.0" y1="810.6" x2="1139.0" y2="810.6" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="1025.0" y="822.0" font-size="8.4" fill="#4b5563" text-anchor="middle">load_tool · use_skill</text>
+  <rect x="155.0" y="866.3" width="490.0" height="79.1" rx="6.0" fill="#ffffff" stroke="#fdba74" stroke-width="1"/>
+  <text x="400.0" y="883.8" font-size="10.5" fill="#9a3412" text-anchor="middle" font-weight="700">Browser (14)</text>
+  <line x1="161.0" y1="886.8" x2="639.0" y2="886.8" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="400.0" y="898.2" font-size="8.4" fill="#4b5563" text-anchor="middle">browser_status · browser_open · browser_inspect · browser_snapshot</text>
+  <text x="400.0" y="910.1" font-size="8.4" fill="#4b5563" text-anchor="middle">browser_click · browser_fill · browser_type · browser_press</text>
+  <text x="400.0" y="922.0" font-size="8.4" fill="#4b5563" text-anchor="middle">browser_scroll · browser_select · browser_tabs · browser_wait</text>
+  <text x="400.0" y="933.9" font-size="8.4" fill="#4b5563" text-anchor="middle">browser_screenshot · browser_eval</text>
+  <rect x="655.0" y="866.3" width="240.0" height="79.1" rx="6.0" fill="#ffffff" stroke="#fdba74" stroke-width="1"/>
+  <text x="775.0" y="883.8" font-size="10.5" fill="#9a3412" text-anchor="middle" font-weight="700">Context (5)</text>
+  <line x1="661.0" y1="886.8" x2="889.0" y2="886.8" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="775.0" y="898.2" font-size="8.4" fill="#4b5563" text-anchor="middle">read_note · list_notes</text>
+  <text x="775.0" y="910.1" font-size="8.4" fill="#4b5563" text-anchor="middle">read_artifact · search_artifact</text>
+  <text x="775.0" y="922.0" font-size="8.4" fill="#4b5563" text-anchor="middle">read_blueprint</text>
+  <rect x="905.0" y="866.3" width="240.0" height="79.1" rx="6.0" fill="#ffffff" stroke="#fdba74" stroke-width="1"/>
+  <text x="1025.0" y="883.8" font-size="10.5" fill="#9a3412" text-anchor="middle" font-weight="700">PTC (6)</text>
+  <line x1="911.0" y1="886.8" x2="1139.0" y2="886.8" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="1025.0" y="898.2" font-size="8.4" fill="#4b5563" text-anchor="middle">ptc_help · ptc_write · ptc_edit</text>
+  <text x="1025.0" y="910.1" font-size="8.4" fill="#4b5563" text-anchor="middle">ptc_read · ptc_check · ptc_run</text>
+  <rect x="155.0" y="956.4" width="990.0" height="34.0" rx="6.0" fill="url(#grad-security)" stroke="#fca5a5" stroke-width="1.2"/>
+  <text x="165.0" y="977.4" font-size="9.6" fill="#b91c1c" font-weight="700">SECURITY GATE</text>
+  <rect x="263.3" y="963.4" width="145.8" height="20.0" rx="4.0" fill="#ffffff" stroke="#fca5a5" stroke-width="1"/>
+  <text x="336.2" y="976.9" font-size="8.5" fill="#b91c1c" text-anchor="middle">WorkspaceGuard (path boundary)</text>
+  <line x1="412.1" y1="973.4" x2="430.1" y2="973.4" stroke="#dc2626" stroke-width="1.4" marker-end="url(#arrow-red)"/>
+  <rect x="433.1" y="963.4" width="233.3" height="20.0" rx="4.0" fill="#ffffff" stroke="#fca5a5" stroke-width="1"/>
+  <text x="549.8" y="976.9" font-size="8.5" fill="#b91c1c" text-anchor="middle">UserConfirm (allow / deny / allow_session, yolo_mode)</text>
+  <line x1="669.5" y1="973.4" x2="687.5" y2="973.4" stroke="#dc2626" stroke-width="1.4" marker-end="url(#arrow-red)"/>
+  <rect x="690.5" y="963.4" width="45.8" height="20.0" rx="4.0" fill="#ffffff" stroke="#fca5a5" stroke-width="1"/>
+  <text x="713.4" y="976.9" font-size="8.5" fill="#b91c1c" text-anchor="middle">execute</text>
+  <line x1="739.3" y1="973.4" x2="757.3" y2="973.4" stroke="#dc2626" stroke-width="1.4" marker-end="url(#arrow-red)"/>
+  <rect x="760.3" y="963.4" width="74.7" height="20.0" rx="4.0" fill="#ffffff" stroke="#fca5a5" stroke-width="1"/>
+  <text x="797.6" y="976.9" font-size="8.5" fill="#b91c1c" text-anchor="middle">toolresult.Gate</text>
+  <text x="157.0" y="1004.4" font-size="8.2" fill="#8a5a33">Adapter.Call: JSON parse → workspace_guard → user_confirm → execute → toolresult.Gate · MCP external tools: mcp__&lt;server&gt;__&lt;tool&gt; (Cold · TruncFirst · fail-safe EffectExternalWrite; not in schemas.json)</text>
+  <rect x="140.0" y="1046.4" width="1020.0" height="175.6" rx="8.0" fill="url(#grad-knowledge)" stroke="#99f6e4" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="0.0" y="1046.4" width="130.0" height="40.0" rx="6.0" fill="#0d9488"/>
+  <text x="65.0" y="1064.4" font-size="11.5" fill="#ffffff" text-anchor="middle" font-weight="700">KNOWLEDGE</text>
+  <text x="65.0" y="1077.4" font-size="11.5" fill="#ffffff" text-anchor="middle" font-weight="700">&amp; CONTEXT</text>
+  <rect x="155.0" y="1059.4" width="323.0" height="70.8" rx="6.0" fill="#ffffff" stroke="#5eead4" stroke-width="1"/>
+  <text x="316.5" y="1078.4" font-size="11.0" fill="#0f766e" text-anchor="middle" font-weight="700">Blackboard</text>
+  <line x1="161.0" y1="1081.4" x2="472.0" y2="1081.4" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="316.5" y="1093.0" font-size="8.6" fill="#4b5563" text-anchor="middle">1 note per delegation · body = deliverable</text>
+  <text x="316.5" y="1105.6" font-size="8.6" fill="#4b5563" text-anchor="middle">index derived from disk (max 12 notes × 160 chars)</text>
+  <text x="316.5" y="1118.2" font-size="8.6" fill="#4b5563" text-anchor="middle">never in memory / rollout</text>
+  <rect x="488.5" y="1059.4" width="323.0" height="70.8" rx="6.0" fill="#ffffff" stroke="#5eead4" stroke-width="1"/>
+  <text x="650.0" y="1078.4" font-size="11.0" fill="#0f766e" text-anchor="middle" font-weight="700">Artifact</text>
+  <line x1="494.5" y1="1081.4" x2="805.5" y2="1081.4" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="650.0" y="1093.0" font-size="8.6" fill="#4b5563" text-anchor="middle">&gt;500-token outputs offloaded</text>
+  <text x="650.0" y="1105.6" font-size="8.6" fill="#4b5563" text-anchor="middle">v2 front-matter + body</text>
+  <text x="650.0" y="1118.2" font-size="8.6" fill="#4b5563" text-anchor="middle">read_artifact (2000 tok) / search_artifact (2500 tok)</text>
+  <rect x="822.0" y="1059.4" width="323.0" height="70.8" rx="6.0" fill="#ffffff" stroke="#5eead4" stroke-width="1"/>
+  <text x="983.5" y="1078.4" font-size="11.0" fill="#0f766e" text-anchor="middle" font-weight="700">Blueprint</text>
+  <line x1="828.0" y1="1081.4" x2="1139.0" y2="1081.4" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="983.5" y="1093.0" font-size="8.6" fill="#4b5563" text-anchor="middle">only durable repo-level knowledge</text>
+  <text x="983.5" y="1105.6" font-size="8.6" fill="#4b5563" text-anchor="middle">write via agent_exit.blueprint[]</text>
+  <text x="983.5" y="1118.2" font-size="8.6" fill="#4b5563" text-anchor="middle">revisions keep 5</text>
+  <rect x="155.0" y="1139.2" width="323.0" height="70.8" rx="6.0" fill="#ffffff" stroke="#5eead4" stroke-width="1"/>
+  <text x="316.5" y="1158.2" font-size="11.0" fill="#0f766e" text-anchor="middle" font-weight="700">Thinklink</text>
+  <line x1="161.0" y1="1161.2" x2="472.0" y2="1161.2" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="316.5" y="1172.8" font-size="8.6" fill="#4b5563" text-anchor="middle">Thought &amp; Plan journal</text>
+  <text x="316.5" y="1185.4" font-size="8.6" fill="#4b5563" text-anchor="middle">rebuilt for ultimate compression</text>
+  <rect x="488.5" y="1139.2" width="323.0" height="70.8" rx="6.0" fill="#ffffff" stroke="#5eead4" stroke-width="1"/>
+  <text x="650.0" y="1158.2" font-size="11.0" fill="#0f766e" text-anchor="middle" font-weight="700">Compression</text>
+  <line x1="494.5" y1="1161.2" x2="805.5" y2="1161.2" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="650.0" y="1172.8" font-size="8.6" fill="#4b5563" text-anchor="middle">3 tiers: rule truncate → emergency → ultimate</text>
+  <text x="650.0" y="1185.4" font-size="8.6" fill="#4b5563" text-anchor="middle">OverThreshold (0.75 / 0.90 window;</text>
+  <text x="650.0" y="1198.0" font-size="8.6" fill="#4b5563" text-anchor="middle">120000 / 180000 fallback)</text>
+  <rect x="822.0" y="1139.2" width="323.0" height="70.8" rx="6.0" fill="#ffffff" stroke="#5eead4" stroke-width="1"/>
+  <text x="983.5" y="1158.2" font-size="11.0" fill="#0f766e" text-anchor="middle" font-weight="700">Memory &amp; Rollout</text>
+  <line x1="828.0" y1="1161.2" x2="1139.0" y2="1161.2" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="983.5" y="1172.8" font-size="8.6" fill="#4b5563" text-anchor="middle">ConversationMemory · Codex-compatible JSONL</text>
+  <text x="983.5" y="1185.4" font-size="8.6" fill="#4b5563" text-anchor="middle">ReadRolloutForReplay · resume scan</text>
+  <text x="983.5" y="1198.0" font-size="8.6" fill="#4b5563" text-anchor="middle">(agents/resume.go)</text>
+  <rect x="140.0" y="1250.0" width="1020.0" height="157.4" rx="8.0" fill="url(#grad-llm)" stroke="#c7d2fe" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="0.0" y="1250.0" width="130.0" height="40.0" rx="6.0" fill="#4f46e5"/>
+  <text x="65.0" y="1275.0" font-size="11.5" fill="#ffffff" text-anchor="middle" font-weight="700">LLM ENGINE</text>
+  <rect x="155.0" y="1263.0" width="990.0" height="24.0" rx="5.0" fill="#ffffff" stroke="#a5b4fc" stroke-width="1"/>
+  <text x="650.0" y="1279.0" font-size="9.6" fill="#3730a3" text-anchor="middle" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Engine.GenerateContent(ctx, messages, tools, opts) — decorators: Logging → Routing → Fallback</text>
+  <rect x="155.0" y="1296.0" width="323.0" height="83.4" rx="6.0" fill="#ffffff" stroke="#a5b4fc" stroke-width="1"/>
+  <text x="316.5" y="1315.0" font-size="11.0" fill="#3730a3" text-anchor="middle" font-weight="700">RoutingEngine</text>
+  <line x1="161.0" y1="1318.0" x2="472.0" y2="1318.0" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="316.5" y="1329.6" font-size="8.6" fill="#4b5563" text-anchor="middle">fast / balanced / high</text>
+  <text x="316.5" y="1342.2" font-size="8.6" fill="#4b5563" text-anchor="middle">devops = fast</text>
+  <text x="316.5" y="1354.8" font-size="8.6" fill="#4b5563" text-anchor="middle">repo, chat, coding, browser = balanced</text>
+  <text x="316.5" y="1367.4" font-size="8.6" fill="#4b5563" text-anchor="middle">meta, director = high</text>
+  <rect x="488.5" y="1296.0" width="323.0" height="83.4" rx="6.0" fill="#ffffff" stroke="#a5b4fc" stroke-width="1"/>
+  <text x="650.0" y="1315.0" font-size="11.0" fill="#3730a3" text-anchor="middle" font-weight="700">api_format &amp; resilience</text>
+  <line x1="494.5" y1="1318.0" x2="805.5" y2="1318.0" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="650.0" y="1329.6" font-size="8.6" fill="#4b5563" text-anchor="middle">openai | anthropic (own Messages engine)</text>
+  <text x="650.0" y="1342.2" font-size="8.6" fill="#4b5563" text-anchor="middle">netretry (≤30s backoff) · call timeout</text>
+  <text x="650.0" y="1354.8" font-size="8.6" fill="#4b5563" text-anchor="middle">stream watchdog · provider_error</text>
+  <rect x="822.0" y="1296.0" width="323.0" height="83.4" rx="6.0" fill="#ffffff" stroke="#a5b4fc" stroke-width="1"/>
+  <text x="983.5" y="1315.0" font-size="11.0" fill="#3730a3" text-anchor="middle" font-weight="700">Models &amp; provider override</text>
+  <line x1="828.0" y1="1318.0" x2="1139.0" y2="1318.0" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="983.5" y="1329.6" font-size="8.6" fill="#4b5563" text-anchor="middle">models.json catalog: context window lookup</text>
+  <text x="983.5" y="1342.2" font-size="8.6" fill="#4b5563" text-anchor="middle">+ weekly auto-update</text>
+  <text x="983.5" y="1354.8" font-size="8.6" fill="#4b5563" text-anchor="middle">Provider override: tool → agent → global</text>
+  <text x="983.5" y="1367.4" font-size="8.6" fill="#4b5563" text-anchor="middle">(ResolveProvider)</text>
+  <text x="157.0" y="1393.4" font-size="8.6" fill="#4338ca">llm/scripted — deterministic engine shared by tests and plasma fixtures</text>
+  <rect x="140.0" y="1435.4" width="1020.0" height="89.0" rx="8.0" fill="url(#grad-infra)" stroke="#d1d5db" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="0.0" y="1435.4" width="130.0" height="40.0" rx="6.0" fill="#4b5563"/>
+  <text x="65.0" y="1453.4" font-size="11.5" fill="#ffffff" text-anchor="middle" font-weight="700">RUNTIME &amp;</text>
+  <text x="65.0" y="1466.4" font-size="11.5" fill="#ffffff" text-anchor="middle" font-weight="700">INFRA</text>
+  <rect x="155.0" y="1448.4" width="57.3" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="183.7" y="1461.9" font-size="8.6" fill="#374151" text-anchor="middle">supervise</text>
+  <rect x="219.3" y="1448.4" width="55.5" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="247.0" y="1461.9" font-size="8.6" fill="#374151" text-anchor="middle">shutdown</text>
+  <rect x="281.8" y="1448.4" width="40.8" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="302.2" y="1461.9" font-size="8.6" fill="#374151" text-anchor="middle">pause</text>
+  <rect x="329.6" y="1448.4" width="51.0" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="355.1" y="1461.9" font-size="8.6" fill="#374151" text-anchor="middle">steering</text>
+  <rect x="387.6" y="1448.4" width="123.6" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="449.4" y="1461.9" font-size="8.6" fill="#374151" text-anchor="middle">recovery (circuit breaker)</text>
+  <rect x="518.2" y="1448.4" width="88.1" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="562.3" y="1461.9" font-size="8.6" fill="#374151" text-anchor="middle">telemetry (OTLP)</text>
+  <rect x="613.3" y="1448.4" width="46.5" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="636.5" y="1461.9" font-size="8.6" fill="#374151" text-anchor="middle">logging</text>
+  <rect x="666.8" y="1448.4" width="109.4" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="721.5" y="1461.9" font-size="8.6" fill="#374151" text-anchor="middle">tokenutil (cl100k_base)</text>
+  <rect x="783.2" y="1448.4" width="84.0" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="825.2" y="1461.9" font-size="8.6" fill="#374151" text-anchor="middle">util.AtomicWrite</text>
+  <rect x="874.2" y="1448.4" width="173.3" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="960.8" y="1461.9" font-size="8.6" fill="#374151" text-anchor="middle">config (SetKeyInSection · NeedsSetup)</text>
+  <rect x="155.0" y="1475.4" width="114.2" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="212.1" y="1488.9" font-size="8.6" fill="#374151" text-anchor="middle">embedbin (~/.yagent/bin)</text>
+  <rect x="276.2" y="1475.4" width="69.2" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="310.8" y="1488.9" font-size="8.6" fill="#374151" text-anchor="middle">datamanager</text>
+  <rect x="352.4" y="1475.4" width="40.2" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="372.5" y="1488.9" font-size="8.6" fill="#374151" text-anchor="middle">skills</text>
+  <rect x="399.6" y="1475.4" width="53.9" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="426.5" y="1488.9" font-size="8.6" fill="#374151" text-anchor="middle">globalctx</text>
+  <rect x="460.5" y="1475.4" width="53.9" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="487.4" y="1488.9" font-size="8.6" fill="#374151" text-anchor="middle">projectid</text>
+  <rect x="521.3" y="1475.4" width="43.0" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="542.8" y="1488.9" font-size="8.6" fill="#374151" text-anchor="middle">gitinfo</text>
+  <rect x="571.3" y="1475.4" width="31.1" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="586.9" y="1488.9" font-size="8.6" fill="#374151" text-anchor="middle">diff</text>
+  <rect x="609.4" y="1475.4" width="172.6" height="20.0" rx="4.0" fill="#ffffff" stroke="#d1d5db" stroke-width="1"/>
+  <text x="695.7" y="1488.9" font-size="8.6" fill="#374151" text-anchor="middle">14 guard scripts (scripts/check_all.sh)</text>
+  <text x="157.0" y="1510.4" font-size="8.6" fill="#4b5563">supervise.From(ctx).Go is the only way to spawn a goroutine · atomic write only in internal/util/atomic.go · no bare go func()</text>
+  <rect x="140.0" y="1552.4" width="1020.0" height="108.4" rx="8.0" fill="url(#grad-external)" stroke="#9ca3af" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="0.0" y="1552.4" width="130.0" height="40.0" rx="6.0" fill="#374151"/>
+  <text x="65.0" y="1570.4" font-size="11.5" fill="#ffffff" text-anchor="middle" font-weight="700">EXTERNAL</text>
+  <text x="65.0" y="1583.4" font-size="11.5" fill="#ffffff" text-anchor="middle" font-weight="700">SERVICES</text>
+  <rect x="155.0" y="1565.4" width="240.0" height="83.4" rx="6.0" fill="#ffffff" stroke="#9ca3af" stroke-width="1"/>
+  <text x="275.0" y="1584.4" font-size="11.0" fill="#1f2937" text-anchor="middle" font-weight="700">codeseek</text>
+  <line x1="161.0" y1="1587.4" x2="389.0" y2="1587.4" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="275.0" y="1599.0" font-size="8.6" fill="#4b5563" text-anchor="middle">Rust submodule · MCP stdio</text>
+  <text x="275.0" y="1611.6" font-size="8.6" fill="#4b5563" text-anchor="middle">index / semantic search / call graph</text>
+  <text x="275.0" y="1624.2" font-size="8.6" fill="#4b5563" text-anchor="middle">embedded binary</text>
+  <rect x="405.0" y="1565.4" width="240.0" height="83.4" rx="6.0" fill="#ffffff" stroke="#9ca3af" stroke-width="1"/>
+  <text x="525.0" y="1584.4" font-size="11.0" fill="#1f2937" text-anchor="middle" font-weight="700">browser-control</text>
+  <line x1="411.0" y1="1587.4" x2="639.0" y2="1587.4" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="525.0" y="1599.0" font-size="8.6" fill="#4b5563" text-anchor="middle">real Chrome via CDP</text>
+  <text x="525.0" y="1611.6" font-size="8.6" fill="#4b5563" text-anchor="middle">embedded binary</text>
+  <text x="525.0" y="1624.2" font-size="8.6" fill="#4b5563" text-anchor="middle">14 browser_* tools</text>
+  <rect x="655.0" y="1565.4" width="240.0" height="83.4" rx="6.0" fill="#ffffff" stroke="#9ca3af" stroke-width="1"/>
+  <text x="775.0" y="1584.4" font-size="11.0" fill="#1f2937" text-anchor="middle" font-weight="700">LLM providers</text>
+  <line x1="661.0" y1="1587.4" x2="889.0" y2="1587.4" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="775.0" y="1599.0" font-size="8.6" fill="#4b5563" text-anchor="middle">OpenAI / Anthropic</text>
+  <text x="775.0" y="1611.6" font-size="8.6" fill="#4b5563" text-anchor="middle">compatible endpoints</text>
+  <rect x="905.0" y="1565.4" width="240.0" height="83.4" rx="6.0" fill="#ffffff" stroke="#9ca3af" stroke-width="1"/>
+  <text x="1025.0" y="1584.4" font-size="11.0" fill="#1f2937" text-anchor="middle" font-weight="700">python3</text>
+  <line x1="911.0" y1="1587.4" x2="1139.0" y2="1587.4" stroke="#e5e7eb" stroke-width="0.6"/>
+  <text x="1025.0" y="1599.0" font-size="8.6" fill="#4b5563" text-anchor="middle">ptc_runner.py (PTC in /tmp/ptc ·</text>
+  <text x="1025.0" y="1611.6" font-size="8.6" fill="#4b5563" text-anchor="middle">L0–L5 diagnostics)</text>
+  <text x="1025.0" y="1624.2" font-size="8.6" fill="#4b5563" text-anchor="middle">plasma.pyz (policy layer ·</text>
+  <text x="1025.0" y="1636.8" font-size="8.6" fill="#4b5563" text-anchor="middle">exit 4 = request one LLM sample)</text>
+  <line x1="380.0" y1="215.2" x2="380.0" y2="239.2" stroke="#6b7280" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="760.0" y1="215.2" x2="760.0" y2="239.2" stroke="#6b7280" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="1020.0" y1="239.2" x2="1020.0" y2="215.2" stroke="#16a34a" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrow-event)"/>
+  <text x="1008.0" y="230.2" font-size="7.6" fill="#16a34a" text-anchor="end">events</text>
+  <line x1="380.0" y1="372.2" x2="380.0" y2="396.2" stroke="#6b7280" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="760.0" y1="372.2" x2="760.0" y2="396.2" stroke="#6b7280" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="1020.0" y1="396.2" x2="1020.0" y2="372.2" stroke="#16a34a" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrow-event)"/>
+  <text x="1008.0" y="387.2" font-size="7.6" fill="#16a34a" text-anchor="end">events</text>
+  <line x1="380.0" y1="615.0" x2="380.0" y2="639.0" stroke="#6b7280" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="760.0" y1="615.0" x2="760.0" y2="639.0" stroke="#6b7280" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="380.0" y1="1020.4" x2="380.0" y2="1044.4" stroke="#6b7280" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="760.0" y1="1020.4" x2="760.0" y2="1044.4" stroke="#6b7280" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="380.0" y1="1224.0" x2="380.0" y2="1248.0" stroke="#6b7280" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="760.0" y1="1224.0" x2="760.0" y2="1248.0" stroke="#6b7280" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="380.0" y1="1409.4" x2="380.0" y2="1433.4" stroke="#6b7280" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="760.0" y1="1409.4" x2="760.0" y2="1433.4" stroke="#6b7280" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="380.0" y1="1526.4" x2="380.0" y2="1550.4" stroke="#6b7280" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="760.0" y1="1526.4" x2="760.0" y2="1550.4" stroke="#6b7280" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="336.5" y="1692.8" width="506.9" height="28.0" rx="6.0" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="590.0" y="1710.8" font-size="9.4" fill="#64748b" text-anchor="middle">solid arrow = direct call / delegation · dashed = event publishing (messaging) · red = security gate · v3.0.0</text>
 </svg>
