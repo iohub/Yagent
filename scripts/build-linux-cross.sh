@@ -7,7 +7,7 @@
 #   dist/release/yagent-linux-x86_64   (GOARCH=amd64)
 #   dist/release/yagent-linux-aarch64  (GOARCH=arm64)
 # 二者都是静态链接的 ELF，内嵌该平台的 codeseek / fzf / rg / browser-control /
-# plasma.pyz / 占位文件 1。
+# plasma.pyz / ptc_runner.py / 占位文件 1。
 #
 # -----------------------------------------------------------------------------
 # 为什么走 zig 路线（cargo-zigbuild）
@@ -536,7 +536,7 @@ extract_bin_from_tar() {
 # =============================================================================
 
 # 组装某 arch 的 dist/bin staging：
-#   codeseek + fzf + rg + browser-control + plasma.pyz + 0 字节占位文件 1
+#   codeseek + fzf + rg + browser-control + plasma.pyz + ptc_runner.py + 0 字节占位文件 1
 stage_arch_bin() {
     local arch="$1"
     local triple
@@ -582,7 +582,21 @@ stage_arch_bin() {
     fi
     chmod +x "$stage_bin/plasma.pyz"
 
-    # 6) go:embed 占位文件 1（0 字节，保证 dist/bin 永不为空）
+    # 6) ptc_runner.py（平台无关的 Python 执行器，宿主侧 internal/ptc 按需 spawn 它）；
+    #    工作树没有时同样从 git HEAD 兜底。dist/ 被 .gitignore 忽略，这文件靠强制入库才能
+    #    被 git show 取到，与 plasma.pyz 同理。
+    if [[ -f "$EMBED_BIN/ptc_runner.py" ]]; then
+        cp "$EMBED_BIN/ptc_runner.py" "$stage_bin/ptc_runner.py"
+    else
+        log_warn "dist/bin/ptc_runner.py 不存在，从 git HEAD 兜底取出"
+        if ! git -C "$ROOT" show HEAD:dist/bin/ptc_runner.py > "$stage_bin/ptc_runner.py" 2>/dev/null || [[ ! -s "$stage_bin/ptc_runner.py" ]]; then
+            log_error "无法取得 dist/bin/ptc_runner.py（工作树与 git HEAD 都没有）"
+            return 1
+        fi
+    fi
+    chmod +x "$stage_bin/ptc_runner.py"
+
+    # 7) go:embed 占位文件 1（0 字节，保证 dist/bin 永不为空）
     : > "$stage_bin/1"
 
     log_ok "staging 就绪: $stage_bin"

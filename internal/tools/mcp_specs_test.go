@@ -370,6 +370,20 @@ func TestSurface_ExternalSpecsFollowProfileMatrix(t *testing.T) {
 	}
 }
 
+// nonPTCSkipped 剔除 PTC 默认关闭（[tools.ptc] enabled = false）时六个 ptc_* 工具
+// 必然留下的落选记录（设计稿 §13：不可用即写 Surface.Skipped）。断言这类"某条落选原因"
+// 的测试要的是别的东西，不被这六条固定噪音绊住。
+func nonPTCSkipped(items []toolspec.SkippedTool) []toolspec.SkippedTool {
+	out := make([]toolspec.SkippedTool, 0, len(items))
+	for _, it := range items {
+		if strings.HasPrefix(it.Name, "ptc_") {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
 func TestSurface_StaticWinsOnNameCollision(t *testing.T) {
 	colliding := &toolspec.Spec{
 		Name:      "read_file",
@@ -383,7 +397,7 @@ func TestSurface_StaticWinsOnNameCollision(t *testing.T) {
 	}
 	s := externalSurface(t, toolspec.ProfileCoding, []*toolspec.Spec{colliding})
 
-	skipped := s.Skipped()
+	skipped := nonPTCSkipped(s.Skipped())
 	if len(skipped) != 1 || skipped[0].Name != "read_file" || !strings.Contains(skipped[0].Reason, "同名") {
 		t.Fatalf("Skipped = %+v, want 一条可读的同名记录", skipped)
 	}

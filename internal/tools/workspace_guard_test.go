@@ -3,7 +3,10 @@ package tools
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"yagent/internal/config"
 )
 
 // TestWorkspaceGuard_Check_RunBash 是 run_bash 授权判据的唯一一张表：
@@ -140,5 +143,56 @@ func TestWorkspaceGuard_Check_RunBash(t *testing.T) {
 				t.Errorf("Check with nil confirmMgr = (%v, %q), want (false, \"\")", needsAuth, reason)
 			}
 		})
+	}
+}
+
+// TestWorkspaceGuard_Check_PtcRun 钉住 EffectPtc 授权分支（docs/ptc-design.md §3 D8）：
+//   - 六个 ptc_* 里只有 ptc_run 声明了 NeedsAuth，其余五个在 NeedsAuth 短路处放行；
+//   - 缺省 require_auth=true：第一次 Check 必须要求授权且给出可读理由（含脚本名）；
+//   - 会话级授权缓存（sessionAllowed）命中的第二次 Check 放行；
+//   - 显式 require_auth=false 时整体放行（presence 语义：只有键真的写过 false 才生效）。
+func TestWorkspaceGuard_Check_PtcRun(t *testing.T) {
+	// loadProjectAuth 读 $HOME/.yagent/settings.json：开发机上本项目若已永久授权，
+	// Check 会一直 (false, "")，用例就退化成恒真。换到临时目录。
+	t.Setenv("HOME", t.TempDir())
+
+	// 全局配置是进程级单例：先存旧值，Cleanup 原样还原（用例内会切 require_auth）。
+	orig := config.GlobalPTC()
+	t.Cleanup(func() {
+		config.SetGlobalPTC(orig, config.PTCPresence{RequireAuth: true})
+	})
+	config.SetGlobalPTC(config.DefaultPTCConfig(), config.PTCPresence{RequireAuth: true})
+
+	guard := NewWorkspaceGuard(t.TempDir(), NewUserConfirmManager())
+	params := map[string]interface{}{"name": "inventory"}
+
+	needsAuth, reason := guard.Check("ptc_run", params)
+	if !needsAuth {
+		t.Fatal("ptc_run 缺省应要求用户授权（[tools.ptc].require_auth 缺省 true）")
+	}
+	if !strings.Contains(reason, "inventory") {
+		t.Errorf("授权理由应带上脚本名，得到 %q", reason)
+	}
+
+	// 会话级缓存：同一工具授权过一次之后，后续 Check 不再打扰用户。
+	guard.mu.Lock()
+	guard.sessionAllowed["ptc_run"] = true
+	guard.mu.Unlock()
+	if needsAuth, reason := guard.Check("ptc_run", params); needsAuth || reason != "" {
+		t.Errorf("会话已授权后 Check = (%v, %q), want (false, \"\")", needsAuth, reason)
+	}
+
+	// 其余五个 ptc_* 工具没有声明 NeedsAuth：授权要求再严也轮不到它们。
+	for _, name := range []string{"ptc_help", "ptc_write", "ptc_edit", "ptc_read", "ptc_check"} {
+		if needsAuth, reason := guard.Check(name, params); needsAuth {
+			t.Errorf("%s 未声明 NeedsAuth，Check 却要求授权（%q）", name, reason)
+		}
+	}
+
+	// 显式 require_auth = false：presence 位必须为真（TOML 里确实写了 false 这个键）。
+	config.SetGlobalPTC(config.PTCConfig{RequireAuth: false}, config.PTCPresence{RequireAuth: true})
+	fresh := NewWorkspaceGuard(t.TempDir(), NewUserConfirmManager())
+	if needsAuth, reason := fresh.Check("ptc_run", params); needsAuth || reason != "" {
+		t.Errorf("require_auth=false 时 Check = (%v, %q), want (false, \"\")", needsAuth, reason)
 	}
 }

@@ -1,7 +1,7 @@
 # 各 Agent 的工具面（由 toolspec 画像解析得出，-update 重写）
 # tier: hot|warm|cold  ro: 可并发  auth: 需用户授权  serial: 必须串行
 
-[director] 20 tools  grant=[fs_read,search_regex,context,tool_load,cog_deep,flow,delegate,external_read,skill,ptc] deny=[fs_write,shell]
+[director] 26 tools  grant=[fs_read,search_regex,context,tool_load,cog_deep,flow,delegate,external_read,skill,ptc] deny=[fs_write,shell]
   agent_exit               tier=hot  serial
   ask_user_for_help        tier=hot  serial,blocks
   deepthinking             tier=hot  ro
@@ -15,6 +15,12 @@
   list_notes               tier=warm ro
   load_tool                tier=hot  serial
   print_dir_tree           tier=hot  ro
+  ptc_check                tier=hot  ro
+  ptc_edit                 tier=hot  serial
+  ptc_help                 tier=hot  ro
+  ptc_read                 tier=hot  ro
+  ptc_run                  tier=hot  serial,auth
+  ptc_write                tier=hot  serial
   read_artifact            tier=warm ro
   read_blueprint           tier=warm ro
   read_file                tier=hot  ro
@@ -23,7 +29,7 @@
   search_by_regex          tier=hot  ro
   use_skill                tier=hot  ro
 
-[coding] 32 tools  grant=[fs_read,search_regex,code_semantic,code_graph,context,tool_load,cog_reflect,cog_subllm,cog_deep,cog_design,fs_write,shell,checkpoint,flow,delegate,external_read,external_write,skill,ptc] deny=[]
+[coding] 38 tools  grant=[fs_read,search_regex,code_semantic,code_graph,context,tool_load,cog_reflect,cog_subllm,cog_deep,cog_design,fs_write,shell,checkpoint,flow,delegate,external_read,external_write,skill,ptc] deny=[]
   agent_exit               tier=hot  serial
   ask_user_for_help        tier=hot  serial,blocks
   create_file              tier=hot  auth
@@ -41,6 +47,12 @@
   load_tool                tier=hot  serial
   micro_agent              tier=warm ro
   print_dir_tree           tier=cold ro
+  ptc_check                tier=hot  ro
+  ptc_edit                 tier=hot  serial
+  ptc_help                 tier=hot  ro
+  ptc_read                 tier=hot  ro
+  ptc_run                  tier=hot  serial,auth
+  ptc_write                tier=hot  serial
   query_call_graph         tier=cold ro
   query_code_skeleton      tier=cold ro
   query_code_snippet       tier=hot  ro
@@ -57,7 +69,7 @@
   thinking                 tier=warm ro
   use_skill                tier=hot  ro
 
-[repo] 21 tools  grant=[fs_read,search_regex,code_semantic,code_graph,context,tool_load,cog_deep,flow,delegate,external_read,skill,ptc] deny=[cog_reflect,cog_subllm,cog_design]
+[repo] 27 tools  grant=[fs_read,search_regex,code_semantic,code_graph,context,tool_load,cog_deep,flow,delegate,external_read,skill,ptc] deny=[cog_reflect,cog_subllm,cog_design]
   agent_exit               tier=hot  serial
   ask_user_for_help        tier=hot  serial,blocks
   deepthinking             tier=cold ro
@@ -68,6 +80,12 @@
   list_notes               tier=warm ro
   load_tool                tier=hot  serial
   print_dir_tree           tier=hot  ro
+  ptc_check                tier=hot  ro
+  ptc_edit                 tier=hot  serial
+  ptc_help                 tier=hot  ro
+  ptc_read                 tier=hot  ro
+  ptc_run                  tier=hot  serial,auth
+  ptc_write                tier=hot  serial
   query_call_graph         tier=hot  ro
   query_code_skeleton      tier=cold ro
   query_code_snippet       tier=hot  ro
@@ -80,13 +98,19 @@
   semantic_search          tier=hot  ro
   use_skill                tier=hot  ro
 
-[chat] 12 tools  grant=[context,tool_load,cog_reflect,cog_subllm,cog_deep,flow,skill,ptc] deny=[]
+[chat] 18 tools  grant=[context,tool_load,cog_reflect,cog_subllm,cog_deep,flow,skill,ptc] deny=[]
   agent_exit               tier=hot  serial
   ask_user_for_help        tier=hot  serial,blocks
   deepthinking             tier=cold ro
   list_notes               tier=warm ro
   load_tool                tier=hot  serial
   micro_agent              tier=warm ro
+  ptc_check                tier=hot  ro
+  ptc_edit                 tier=hot  serial
+  ptc_help                 tier=hot  ro
+  ptc_read                 tier=hot  ro
+  ptc_run                  tier=hot  serial,auth
+  ptc_write                tier=hot  serial
   read_artifact            tier=warm ro
   read_blueprint           tier=warm ro
   read_note                tier=warm ro
@@ -94,7 +118,7 @@
   thinking                 tier=warm ro
   use_skill                tier=hot  ro
 
-[devops] 15 tools  grant=[fs_read,search_regex,context,tool_load,cog_reflect,cog_subllm,shell,flow,external_read,ptc] deny=[]
+[devops] 21 tools  grant=[fs_read,search_regex,context,tool_load,cog_reflect,cog_subllm,shell,flow,external_read,ptc] deny=[]
   agent_exit               tier=hot  serial
   ask_user_for_help        tier=hot  serial,blocks
   list_dir                 tier=hot  ro
@@ -102,6 +126,12 @@
   load_tool                tier=hot  serial
   micro_agent              tier=warm ro
   print_dir_tree           tier=cold ro
+  ptc_check                tier=hot  ro
+  ptc_edit                 tier=hot  serial
+  ptc_help                 tier=hot  ro
+  ptc_read                 tier=hot  ro
+  ptc_run                  tier=hot  serial,auth
+  ptc_write                tier=hot  serial
   read_artifact            tier=warm ro
   read_blueprint           tier=warm ro
   read_file                tier=hot  ro
@@ -111,7 +141,7 @@
   search_by_regex          tier=hot  ro
   thinking                 tier=warm ro
 
-[browser] 22 tools  grant=[context,tool_load,browser_observe,browser_act,browser_eval,browser_artifact,flow,ptc] deny=[]
+[browser] 28 tools  grant=[context,tool_load,browser_observe,browser_act,browser_eval,browser_artifact,flow,ptc] deny=[]
   agent_exit               tier=hot  serial
   ask_user_for_help        tier=hot  serial,blocks
   browser_click            tier=hot  serial
@@ -130,6 +160,12 @@
   browser_wait             tier=hot  serial
   list_notes               tier=warm ro
   load_tool                tier=hot  serial
+  ptc_check                tier=hot  ro
+  ptc_edit                 tier=hot  serial
+  ptc_help                 tier=hot  ro
+  ptc_read                 tier=hot  ro
+  ptc_run                  tier=hot  serial,auth
+  ptc_write                tier=hot  serial
   read_artifact            tier=warm ro
   read_blueprint           tier=warm ro
   read_note                tier=warm ro

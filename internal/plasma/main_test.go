@@ -12,8 +12,11 @@ import (
 )
 
 func TestRegistryIsProductionShaped(t *testing.T) {
-	if n := len(toolspec.Specs()); n != 51 {
-		t.Fatalf("注册表 %d 条，生产基线是 51 —— 测试与生产不同形，did-you-mean 与能力派生都会失真", n)
+	// 51 → 57：PTC Phase 1 的六个工具（ptc_help / ptc_write / ptc_edit / ptc_read /
+	// ptc_check / ptc_run）由 internal/tools 的 specs_ptc.go 注册。plasma 的 did-you-mean
+	// 与能力派生直接读这份注册表，所以基线必须与生产同形。
+	if n := len(toolspec.Specs()); n != 57 {
+		t.Fatalf("注册表 %d 条，生产基线是 57 —— 测试与生产不同形，did-you-mean 与能力派生都会失真", n)
 	}
 	if problems := toolspec.Validate(); len(problems) > 0 {
 		t.Fatalf("注册表自检不干净，编译阶段的判据建立在坏注册表上: %v", problems)

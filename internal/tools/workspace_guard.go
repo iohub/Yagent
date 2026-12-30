@@ -11,6 +11,7 @@ import (
 	"yagent/internal/toolspec"
 
 	"yagent/internal/browserctl"
+	"yagent/internal/config"
 
 	"yagent/internal/util"
 )
@@ -84,6 +85,9 @@ func (g *WorkspaceGuard) Check(toolName string, params map[string]interface{}) (
 
 	case effect.Has(toolspec.EffectBrowserEval):
 		return g.checkBrowserEval(params)
+
+	case effect.Has(toolspec.EffectPtc):
+		return g.checkPtc(params)
 	}
 
 	return false, ""
@@ -101,6 +105,22 @@ func (g *WorkspaceGuard) checkBrowserEval(params map[string]interface{}) (bool, 
 		return false, ""
 	}
 	return true, fmt.Sprintf("这段 JS 会在浏览器当前页面执行，且会%s:\n```js\n%s\n```", reason, js)
+}
+
+// checkPtc 是 ptc_run 的授权判据（docs/ptc-design.md §3 D8）。
+//
+// [tools.ptc].require_auth = false 时整体放行 —— 用户显式关掉了这道闸，配置里写明了；
+// 否则一律要授权：PTC 脚本就是任意本地 Python，它能通过工具回调与本地代码做任何事，
+// "看起来只读"不是放行的理由。
+//
+// 只有 ptc_run 声明了 NeedsAuth=true，所以这里必然只被它走到；"本 session 允许过"
+// 的缓存（sessionAllowed）与项目级授权沿用 Check 的既有语义，不在这里另开一条。
+func (g *WorkspaceGuard) checkPtc(params map[string]interface{}) (bool, string) {
+	if !config.GlobalPTC().RequireAuth {
+		return false, ""
+	}
+	name, _ := params["name"].(string)
+	return true, fmt.Sprintf("执行 PTC 脚本 %s：脚本可通过工具调用与本地代码执行操作本机，请确认是否允许", name)
 }
 
 // RequestAuth blocks until the user approves or denies the operation.

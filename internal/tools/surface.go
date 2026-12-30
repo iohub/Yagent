@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
 
+	"yagent/internal/config"
 	"yagent/internal/llm"
 	"yagent/internal/toolspec"
 )
@@ -34,6 +36,9 @@ type Surface struct {
 	// materialized 记录已取回完整 schema 的 Cold 工具。
 	materialized map[string]bool
 	skipped      []toolspec.SkippedTool
+	// ptcCatalog 是"允许被 PTC 脚本回调"的规格目录（Callers 含 CallerProgrammatic），
+	// manifest 的唯一来源。只登记资格，可见性（冷工具是否已取回）在 PTCManifest 里判。
+	ptcCatalog map[string]toolspec.PTCatalogEntry
 }
 
 // SurfaceOptions 控制 deferred 行为。Deferred=false 时所有工具一律带完整声明，
@@ -56,6 +61,7 @@ func NewSurface(profile toolspec.Profile, deps *toolspec.Deps, opts SurfaceOptio
 		adapters:     make(map[string]*Adapter),
 		tiers:        make(map[string]toolspec.Frequency),
 		materialized: make(map[string]bool),
+		ptcCatalog:   make(map[string]toolspec.PTCatalogEntry),
 	}
 	// deferred 的开关归 Surface 所有：调用方（或测试探针）预填的这两个字段不能被
 	// 当成"已开启"，否则 opts.Deferred=false 也关不干净。
@@ -67,6 +73,14 @@ func NewSurface(profile toolspec.Profile, deps *toolspec.Deps, opts SurfaceOptio
 	} else {
 		deps.LoadTool = nil
 		deps.DeferSchemas = false
+	}
+	// PTC 端口也是 Surface 自己（与 deps.LoadTool 同形）：必须在 rebuild() 之前挂上，
+	// 否则六个 ptc_* 工具的 Available（ptcAvailable 先看 d.PTC 是否 nil）会把它们全判否。
+	// [tools.ptc] 没开时明确置 nil —— 调用方预填的端口不能越权打开 PTC。
+	if config.GlobalPTC().Enabled {
+		deps.PTC = s
+	} else {
+		deps.PTC = nil
 	}
 	s.rebuild()
 	return s
@@ -119,6 +133,7 @@ func (s *Surface) rebuild() {
 			WithBrief(spec.Brief)
 		s.adapters[spec.Name] = ad
 		s.tiers[spec.Name] = s.profile.Tier(spec)
+		s.recordPTC(spec)
 		ordered = append(ordered, spec.Name)
 	}
 
@@ -151,6 +166,7 @@ func (s *Surface) rebuild() {
 			WithBrief(spec.Brief)
 		s.adapters[spec.Name] = ad
 		s.tiers[spec.Name] = spec.Frequency
+		s.recordPTC(spec)
 		ordered = append(ordered, spec.Name)
 	}
 	// 统一挂 guard：历史上三处 appender 各自记得再调一次，漏一处就是一个不受
@@ -442,6 +458,7 @@ func (s *Surface) Add(specs ...*toolspec.Spec) []toolspec.SkippedTool {
 			WithBrief(spec.Brief)
 		s.adapters[spec.Name] = ad
 		s.tiers[spec.Name] = spec.Frequency
+		s.recordPTC(spec)
 		added = append(added, ad)
 	}
 	if len(added) > 0 {
@@ -587,6 +604,243 @@ func catalogBrief(ad *Adapter, name string) string {
 		return name
 	}
 	return truncateRunes(toolspec.FirstSentence(ad.Description()), 60)
+}
+
+// ---------- PTC 端口（toolspec.PTCPort） ----------
+
+// recordPTC 把"允许被 PTC 脚本回调"的规格登记进 ptcCatalog —— manifest 的唯一来源。
+// 调用方必须已持锁（rebuild 在构造期调用，Add 全程持锁）。
+//
+// 只收 Programmatic() 为真的：direct-only 的工具连条目都不该存在，否则 PTCCall 就得在
+// 一张更宽的 map 上再判一次资格，而漏判一次就是脚本能调 run_bash。Output 取 Inline.Output
+// 优先（动态规格自带），否则回落 schemas.json 的 output（静态规格）。
+func (s *Surface) recordPTC(spec *toolspec.Spec) {
+	if !spec.Programmatic() {
+		return
+	}
+	out := ptcOutputSchema(spec)
+	if len(out) == 0 {
+		// Validate 已经保证 programmatic 工具必须有 output；这里再挡一次是为了不把
+		// "没有输出声明"的条目放进 manifest —— 脚本会照着空 schema 猜字段名。
+		return
+	}
+	if s.ptcCatalog == nil {
+		s.ptcCatalog = make(map[string]toolspec.PTCatalogEntry)
+	}
+	s.ptcCatalog[spec.Name] = toolspec.PTCatalogEntry{
+		Name:        spec.Name,
+		Description: spec.Description(s.deps),
+		Parameters:  spec.Parameters(),
+		Output:      out,
+	}
+}
+
+func ptcOutputSchema(spec *toolspec.Spec) map[string]interface{} {
+	if spec.Inline != nil && len(spec.Inline.Output) > 0 {
+		return spec.Inline.Output
+	}
+	out, _ := toolspec.GetOutputSchema(spec.Name)
+	return out
+}
+
+// PTCManifest 返回此刻允许被 PTC 脚本调用的工具声明（按名排序）。
+//
+// 只收 hidden(name)==false（= StateReady）的条目：冷工具还没取回 schema 就进 manifest，
+// 等于让脚本调用一个连参数都不知道的工具；而 PTC 脚本自己无权把冷工具"变热"
+// （那是模型 direct 调 load_tool 的事，PTCCall 里也不做 Materialize）。
+func (s *Surface) PTCManifest() []toolspec.PTCatalogEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := make([]toolspec.PTCatalogEntry, 0, len(s.ptcCatalog))
+	for name, entry := range s.ptcCatalog {
+		if _, ok := s.adapters[name]; !ok {
+			continue
+		}
+		if s.hidden(name) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// PTCCall 按名调用一个允许被脚本回调的工具。
+//
+// 四道关，缺一不可：
+//  1. Lookup → 必须 StateReady：未知工具、以及 deferred 下还没取回 schema 的冷工具都拒；
+//  2. ptcCatalog 里有条目：Programmatic 资格的运行期复核（画像与外部规格都可能变）；
+//  3. 参数二次校验：required 齐全、未知键拒绝、基本类型匹配 schema —— 脚本是生成出来的，
+//     "拼错一个字段名被静默忽略"会得到一个拿着默认值跑出来的错误结论；
+//  4. Adapter.Call：guard.Check / RequestAuth → fn → json.Marshal。
+//
+// 返回的是工具结果本身；纯字符串结果包成 {"text": ...}（toolspec.Schema.Output 的
+// object 约定）—— 所有工具对生成代码都是同一种形状，不用猜"读出来的到底是不是 dict"。
+func (s *Surface) PTCCall(ctx context.Context, name, argsJSON string) (interface{}, error) {
+	ad, state := s.Lookup(name)
+	if state != StateReady || ad == nil {
+		return nil, fmt.Errorf("工具 %s 不允许被 PTC 脚本调用（此刻不在工具面上）", name)
+	}
+	entry, ok := s.ptcEntry(name)
+	if !ok {
+		return nil, fmt.Errorf("工具 %s 不允许被 PTC 脚本调用（未声明 CallerProgrammatic）", name)
+	}
+	args, err := decodePTCArgs(argsJSON, entry.Parameters)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	payload, err := json.Marshal(args)
+	if err != nil {
+		return nil, fmt.Errorf("%s: 参数无法序列化: %w", name, err)
+	}
+	raw, err := ad.Call(ctx, string(payload))
+	if err != nil {
+		return nil, err
+	}
+	var result interface{}
+	if err := json.Unmarshal([]byte(raw), &result); err != nil {
+		return nil, fmt.Errorf("%s: 工具结果不是合法 JSON: %w", name, err)
+	}
+	if str, ok := result.(string); ok {
+		return map[string]interface{}{"text": str}, nil
+	}
+	return result, nil
+}
+
+func (s *Surface) ptcEntry(name string) (toolspec.PTCatalogEntry, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.ptcCatalog[name]
+	return e, ok
+}
+
+// decodePTCArgs 解析并校验脚本传来的参数对象，返回归一化后的 map。
+//
+// 用 json.Decoder + UseNumber：数字保持 json.Number，不经 float64 兜一圈
+// （大整数在 float64 里会失真，而 start_line 这类参数一旦变成 1.0000000000000002
+// 就会被类型校验拒掉）。required 齐全、未知键拒绝、基本类型匹配 schema。
+func decodePTCArgs(argsJSON string, schema map[string]interface{}) (map[string]interface{}, error) {
+	trimmed := strings.TrimSpace(argsJSON)
+	if trimmed == "" {
+		trimmed = "{}"
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var raw interface{}
+	if err := dec.Decode(&raw); err != nil {
+		return nil, fmt.Errorf("参数不是合法 JSON: %v", err)
+	}
+	if dec.More() {
+		return nil, fmt.Errorf("参数不是单个 JSON 对象（后面还有多余内容）")
+	}
+	obj, ok := raw.(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("参数必须是 JSON 对象，收到 %T", raw)
+	}
+
+	props, _ := schema["properties"].(map[string]interface{})
+	for _, req := range schemaRequired(schema) {
+		if _, present := obj[req]; !present {
+			return nil, fmt.Errorf("缺少必填参数 %s（可用：%s）", req, ptcArgNames(props))
+		}
+	}
+	for key, val := range obj {
+		prop, known := props[key]
+		if !known {
+			return nil, fmt.Errorf("未知参数 %s（可用：%s）", key, ptcArgNames(props))
+		}
+		if err := checkPTCArgType(key, val, prop); err != nil {
+			return nil, err
+		}
+	}
+	return obj, nil
+}
+
+// schemaRequired 取 parameters.required（缺失时为空）。
+func schemaRequired(schema map[string]interface{}) []string {
+	raw, ok := schema["required"].([]interface{})
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, v := range raw {
+		if s, ok := v.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func ptcArgNames(props map[string]interface{}) string {
+	names := make([]string, 0, len(props))
+	for name := range props {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return "（无）"
+	}
+	return strings.Join(names, ", ")
+}
+
+// checkPTCArgType 做"基本类型匹配"这一层：string / integer / number / boolean /
+// array / object。不深挖 items 与嵌套 required —— 那是被调工具自己的事，这里只拦
+// 住"明显传错了类型"（字符串当数字、数组当对象）。
+func checkPTCArgType(key string, val, prop interface{}) error {
+	spec, ok := prop.(map[string]interface{})
+	if !ok {
+		return nil // schema 没给对象形状：不猜
+	}
+	want, _ := spec["type"].(string)
+	if want == "" {
+		return nil
+	}
+	if val == nil {
+		return fmt.Errorf("参数 %s 不能是 null", key)
+	}
+	switch want {
+	case "string":
+		if _, ok := val.(string); !ok {
+			return fmt.Errorf("参数 %s 必须是字符串，收到 %T", key, val)
+		}
+	case "boolean":
+		if _, ok := val.(bool); !ok {
+			return fmt.Errorf("参数 %s 必须是布尔值，收到 %T", key, val)
+		}
+	case "integer":
+		if !isIntegralPTCArg(val) {
+			return fmt.Errorf("参数 %s 必须是整数，收到 %v", key, val)
+		}
+	case "number":
+		switch val.(type) {
+		case json.Number, int, int64, float64:
+		default:
+			return fmt.Errorf("参数 %s 必须是数字，收到 %T", key, val)
+		}
+	case "array":
+		if _, ok := val.([]interface{}); !ok {
+			return fmt.Errorf("参数 %s 必须是数组，收到 %T", key, val)
+		}
+	case "object":
+		if _, ok := val.(map[string]interface{}); !ok {
+			return fmt.Errorf("参数 %s 必须是对象，收到 %T", key, val)
+		}
+	}
+	return nil
+}
+
+func isIntegralPTCArg(val interface{}) bool {
+	switch n := val.(type) {
+	case int, int64:
+		return true
+	case json.Number:
+		_, err := n.Int64()
+		return err == nil
+	case float64:
+		return n == math.Trunc(n)
+	}
+	return false
 }
 
 func stringSliceParam(params map[string]interface{}, key string) []string {

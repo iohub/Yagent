@@ -109,7 +109,9 @@ func renderSurfaces() string {
 // docs/tool-registry-design.md §9.7 签字过的"并发面扩大"，这里把它枚举出来，
 // 免得变成一条没人 notice 的静默行为变更。
 func TestDerivedMetadataMatchesLegacyTables(t *testing.T) {
-	legacyNeedsAuth := []string{"create_file", "search_replace_in_file", "delete_file", "rename_file", "run_bash", "browser_eval"}
+	// ptc_run 是 PTC 唯一声明 NeedsAuth 的工具：执行任意本地 Python，授权判据在
+	// WorkspaceGuard.checkPtc（受 [tools.ptc].require_auth 控制，docs/ptc-design.md §3 D8）。
+	legacyNeedsAuth := []string{"create_file", "search_replace_in_file", "delete_file", "rename_file", "run_bash", "browser_eval", "ptc_run"}
 	legacyPathParams := map[string][]string{
 		"create_file":            {"target_file"},
 		"search_replace_in_file": {"file_path"},
@@ -144,6 +146,9 @@ func TestDerivedMetadataMatchesLegacyTables(t *testing.T) {
 		"read_blueprint": true,
 		// use_skill 只读本地技能文件：没有共享写端，也不碰 MCP 的 stdin。
 		"use_skill": true,
+		// ptc_help / ptc_read / ptc_check 只读（存根渲染 / 读 /tmp/ptc 下的脚本 / 起 runner
+		// 做静态校验），无共享写端；同族的 ptc_write / ptc_edit / ptc_run 标了 Mutates+Serial。
+		"ptc_help": true, "ptc_read": true, "ptc_check": true,
 	}
 
 	// NeedsAuth 必须与历史 dangerousTools 完全一致。
@@ -186,7 +191,13 @@ func TestDerivedMetadataMatchesLegacyTables(t *testing.T) {
 	// newTools 是本次重构引入的工具，没有历史基线可比，只需确认它们没被误标。
 	// list_notes：只读枚举本地便签板的 front-matter，无共享写端（不像 codeseek 桥接
 	// 那批要抢 MCP 的 stdin），也无外部进程 —— 并行安全不依赖任何前置修复。
-	newTools := map[string]bool{"load_tool": true, "list_notes": true}
+	// ptc_* 六个是 PTC Phase 1 的工具族（EffectPtc，只读/写分界见 specs_ptc.go）：
+	// 只读三件另在 signedReadOnlyAdditions 签字，写三件标了 Mutates+Serial 不进并发面。
+	newTools := map[string]bool{
+		"load_tool": true, "list_notes": true,
+		"ptc_help": true, "ptc_write": true, "ptc_edit": true,
+		"ptc_read": true, "ptc_check": true, "ptc_run": true,
+	}
 
 	for _, name := range legacyCompactDisplay {
 		if !toolspec.IsCompactDisplay(name) {

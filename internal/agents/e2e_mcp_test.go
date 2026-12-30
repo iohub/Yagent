@@ -219,6 +219,20 @@ func TestE2EExternalToolReachesModel(t *testing.T) {
 	}
 }
 
+// nonPTCSkipped 剔除 PTC 默认关闭（[tools.ptc] enabled = false）时六个 ptc_* 工具
+// 必然留下的落选记录（设计稿 §13：不可用即写 Surface.Skipped）。本文件关心的是 MCP
+// 那条落选原因，不该被这六条固定噪音绊住。
+func nonPTCSkipped(items []toolspec.SkippedTool) []toolspec.SkippedTool {
+	out := make([]toolspec.SkippedTool, 0, len(items))
+	for _, it := range items {
+		if strings.HasPrefix(it.Name, "ptc_") {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
 // 反向臂：server 离线时同一个工具不在工具面上，且 Skipped 记下可读原因。
 // 这条守的是"宁缺毋滥"——离线时注册一个必然失败的工具，模型会反复重试。
 func TestExternalToolsDisappearWhenServerOffline(t *testing.T) {
@@ -248,7 +262,7 @@ func TestExternalToolsDisappearWhenServerOffline(t *testing.T) {
 			t.Fatal("离线 server 的工具仍然出现在工具面上")
 		}
 	}
-	skipped := surface.Skipped()
+	skipped := nonPTCSkipped(surface.Skipped())
 	if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "offline") {
 		t.Fatalf("Skipped = %+v, want 一条含 offline 的记录", skipped)
 	}

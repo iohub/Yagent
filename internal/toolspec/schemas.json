@@ -1356,5 +1356,151 @@
         "name"
       ]
     }
+  },
+  {
+    "name": "ptc_help",
+    "description": "Read the PTC type stub (ptc.pyi) that tells you which tools a script may call back and which fields their results have, or the input/output schema of one tool, or the scripts that already exist in this project. No topic returns the whole ptc.pyi stub plus the callable tool names — keep it in context, it is what tells you whether read_file returns `content` or `text`. topic=\"<tool name>\" returns that tool's parameters and output schema. topic=\"scripts\" returns the existing scripts with line count, sha256 and last check/run status.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "topic": {
+          "type": "string",
+          "description": "Omit → ptc.pyi stub + callable tool names; a tool name (e.g. read_file) → that tool's input/output schema; \"scripts\" → existing scripts."
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "ptc_write",
+    "description": "Create a PTC script in this project's script directory. Refused when a script of that name already exists unless overwrite=true — to change an existing script use ptc_edit instead (it takes base_sha256 and edits by unique find/replace). The script is statically checked on write, so the response is {ok, name, path, sha256, lines, check:{ok, diagnostics[], elided}}. Fix every diagnostic before calling ptc_run.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Script name: lowercase letters, digits and underscores, 1-40 chars (e.g. inventory). \"ptc\" is reserved."
+        },
+        "code": {
+          "type": "string",
+          "description": "Full Python source. Define main() (or the entry function you will name in ptc_run) and call emit(value) to hand results back."
+        },
+        "overwrite": {
+          "type": "boolean",
+          "description": "Replace an existing script (default false). Prefer ptc_edit for changes to a script you already wrote."
+        }
+      },
+      "required": [
+        "name",
+        "code"
+      ]
+    }
+  },
+  {
+    "name": "ptc_edit",
+    "description": "Rewrite an existing PTC script with a batch of unique find/replace edits. Each find must match exactly once in the script or the whole batch is rejected and nothing is written. base_sha256 is the sha256 returned by ptc_read / ptc_write / ptc_edit: if it no longer matches the file the edit is refused as stale — re-read the script and redo the edit against the current text. Returns {ok, applied, diff, sha256, lines, check}.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Script name exactly as created with ptc_write."
+        },
+        "base_sha256": {
+          "type": "string",
+          "description": "sha256 of the version you are editing (from ptc_read, or the previous ptc_write / ptc_edit result)."
+        },
+        "edits": {
+          "type": "array",
+          "description": "Edits applied in order; every find must match exactly once.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "find": {
+                "type": "string",
+                "description": "Exact text to locate (must be unique in the script)."
+              },
+              "replace": {
+                "type": "string",
+                "description": "Text to put in its place."
+              }
+            },
+            "required": [
+              "find",
+              "replace"
+            ]
+          }
+        }
+      },
+      "required": [
+        "name",
+        "base_sha256",
+        "edits"
+      ]
+    }
+  },
+  {
+    "name": "ptc_read",
+    "description": "Read a PTC script back with line numbers (\"<n>\\t<line>\") plus the sha256 to pass as base_sha256 to ptc_edit and the total_lines. Use it after an edit was refused or whenever you need the current text of a script.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Script name."
+        },
+        "start_line": {
+          "type": "integer",
+          "description": "1-based first line to return (default 1)."
+        },
+        "max_lines": {
+          "type": "integer",
+          "description": "Lines to return; omit or 0 reads to the end of the script."
+        }
+      },
+      "required": [
+        "name"
+      ]
+    }
+  },
+  {
+    "name": "ptc_check",
+    "description": "Statically check a PTC script without running it. Returns {ok, sha256, diagnostics[], elided}; each diagnostic carries kind, message, line, col and hint. Results are cached by script content, manifest hash and validator version, so re-checking an unchanged script costs nothing. Fix every diagnostic before calling ptc_run.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Script name."
+        }
+      },
+      "required": [
+        "name"
+      ]
+    }
+  },
+  {
+    "name": "ptc_run",
+    "description": "Run a PTC script in a child process after checking it (the check is skipped when the cache is fresh). entry names the zero-argument function to call (default main); args is exposed to the script as the read-only ARGS mapping. The script reports results with emit(value): only emitted values come back to you, intermediate tool results stay out of your context. Returns {ok, emitted, stats:{tool_calls, distinct_tools, wall_ms}, truncated}, plus error and diagnostics on failure. Requires user authorization.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Script name."
+        },
+        "entry": {
+          "type": "string",
+          "description": "Zero-argument function to run (default \"main\")."
+        },
+        "args": {
+          "type": "object",
+          "description": "Read-only ARGS mapping available to the script (default {})."
+        }
+      },
+      "required": [
+        "name"
+      ]
+    }
   }
 ]

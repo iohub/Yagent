@@ -191,6 +191,9 @@ type AgentsConfig struct {
 type ToolsConfig struct {
 	LLM      ToolsLLMConfig      `toml:"llm"`
 	Deferred DeferredToolsConfig `toml:"deferred"`
+	// PTC 是程序化工具调用（docs/ptc-design.md §14）的开关与预算。
+	// 放在 [tools] 下面而不是顶层：它是工具面的属性，与 [tools.deferred] 同族。
+	PTC PTCConfig `toml:"ptc"`
 }
 
 type LLMConfig struct {
@@ -612,6 +615,13 @@ func LoadFromFile(path string) (*Config, error) {
 	}); err != nil {
 		return nil, fmt.Errorf("config validation failed: %w", err)
 	}
+	// [tools.ptc] 必须在**这里**灌：deferred 那份配置只在 internal/llm 的加载路径里
+	// SetGlobalDeferredTools，schematic/工具面装配（internal/tools 的 NewSurface 与
+	// WorkspaceGuard）并不经过 llm，只靠那条路径会让 enabled 恒为 false。
+	// 唯一需要 presence 的键是 require_auth（缺省 true，零值 false 分不出"没写"）。
+	SetGlobalPTC(cfg.Tools.PTC, PTCPresence{
+		RequireAuth: md.IsDefined("tools", "ptc", "require_auth"),
+	})
 	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("config validation failed: %w", err)
 	}

@@ -90,6 +90,26 @@ max_tokens = 3000
 # disable = false            # true = full schema on every step: no catalog, no load_tool
 # budget_tokens = 2500       # omitted or 0 → 2500; negative = no budget (registry tiers only)
 
+# ── Programmatic Tool Calling (PTC) ──
+# The model writes a Python script (ptc_write), checks it statically (ptc_check) and runs
+# it in a sandboxed child process (ptc_run); the script calls the whitelisted read-only
+# tools back through a host-injected `ptc` module. Off by default — enabled = true puts
+# the six ptc_* tools on the surface.
+# [tools.ptc]
+# enabled = false            # master switch; false = no ptc_* tool on any surface
+# require_auth = true        # ptc_run asks the user before executing (omitted → true)
+# timeout = "60s"            # per ptc_check / ptc_run wall clock
+# max_script_bytes = 8192    # per script file, on ptc_write / ptc_edit
+# max_lines = 300            # per script file
+# max_tool_calls = 32        # tool callbacks a single ptc_run may make
+# max_emit_bytes = 16384     # total bytes a script may emit()
+# max_result_bytes = 262144  # result bytes handed back to the model
+# max_diagnostics = 20       # diagnostics kept; the rest are counted as elided
+# max_diag_bytes = 4096      # total diagnostic text
+# max_check_failures = 5     # consecutive failing checks before the "try another shape" hint
+# memory_limit_mb = 0        # RLIMIT_AS for the child process; 0 = unlimited
+# python = "python3"         # interpreter used to run ptc_check / ptc_run
+
 # ── Automatic model routing ──
 # auto (default; empty also means auto): startup scores every configured model against
 # the embedded benchmark catalog and picks fast / balanced / high. Each delegation
