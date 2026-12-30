@@ -346,17 +346,10 @@ go test ./internal/... -count=1      # ~2,450 tests across 390 files, seconds no
 | Document | Description |
 |----------|-------------|
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md) · [architecture.svg](docs/architecture.svg) | System architecture, layers, modules, data flow — plus the one-page layer diagram |
-| [AGENTS.md](AGENTS.md) | The knowledge base agents themselves read before contributing — module map, invariants, known pitfalls |
 | [plasma-architecture.md](docs/plasma-architecture.md) | The Go-mechanism / Python-policy split: six-phase compiler, fixtures, grades, evolution |
-| [ptc-design.md](docs/ptc-design.md) · [PTC.md](docs/PTC.md) | Programmatic Tool Calling — the design, and the paradigm behind it |
-| [steering-design.md](docs/steering-design.md) | Steering mid-run: the mailbox on the task ctx, injection at step boundaries |
 | [deferred-tools-design.md](docs/deferred-tools-design.md) | Deferred tool schemas: tiers, declaration budget, `load_tool` lifecycle |
-| [agent-observability-design.md](docs/agent-observability-design.md) · [otel-remote-export-design.md](docs/otel-remote-export-design.md) | OTel GenAI-shaped spans and metrics, and the OTLP/HTTP remote exporter |
-| [thinking-collapse-design.md](docs/thinking-collapse-design.md) | How thinking blocks collapse in the transcript |
-| [acp-adapter-research.md](docs/acp-adapter-research.md) · [zed-acp.md](docs/zed-acp.md) | ACP protocol and adapter research; using yagent as an ACP agent in Zed |
 | [rea-mcp-config.md](docs/rea-mcp-config.md) | Wiring a third-party MCP server (recipe + probe scripts) |
 | [config-guide.md](docs/config-guide.md) | Configuration guide |
-| [anthropic-config.md](docs/anthropic-config.md) | Anthropic provider configuration |
 | [llm-fallback-config.md](docs/llm-fallback-config.md) | Fallback and circuit-breaker configuration |
 
 > **Repository knowledge, one channel:** the blueprint (`internal/blueprint`, `[blueprint]` config,
