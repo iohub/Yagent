@@ -21,8 +21,8 @@ Most AI coding tools share a fundamental flaw: **they treat code as text, not st
 | Traditional Tools | Yagent |
 |-------------------|-----------|
 | Flat text pattern matching | 🧠 **Structural code understanding** — AST + call graphs + hybrid retrieval |
-| Single agent, working alone | 🤖 **Hub-and-Spoke multi-agent**: Director orchestrates, six specialists execute |
-| Static capabilities | 🧬 **Meta-Agent**: designs & registers new agents at runtime — the system evolves |
+| Single agent, working alone | 🤖 **Hub-and-Spoke multi-agent**: Director orchestrates, five specialists execute — and plasma compiles a sixth when the job needs one |
+| Static capabilities | 🧬 **plasma** — a real agent compiler: designs, verifies, grades and registers new agents at runtime, so the system evolves |
 | Keyword-only search | 🔍 Natural-language semantic search — "find where auth logic is implemented" |
 | Every tool schema sent on every step | 🗂️ **Deferred tool schemas**: cold tools ship as name + one-line brief; the model fetches the schema when it actually needs it |
 | Long sessions silently degrade | 🗜️ **Three-tier context compression** + a cross-agent note board, so conclusions stay *addressable* instead of being re-derived |
@@ -35,16 +35,15 @@ Most AI coding tools share a fundamental flaw: **they treat code as text, not st
 
 | Agent | Role | Permissions | Default Max Steps |
 |-------|------|-------------|-------------------|
-| 🎼 **Director** | Orchestrator — the only agent that talks to you. Decomposes, delegates, reviews | Read-only + delegation | 100 |
-| 🔬 **Repo-Agent** | Code archaeologist / auditor — AST, semantic search, call graphs, impact analysis | Read-only, may delegate DevOps | 50 |
-| ✏️ **Coding-Agent** | Staff engineer — edits, shell, design & reflection tools, self-correction | Full read/write + shell | 150 |
-| 🌐 **Browser-Agent** | Drives real Chrome for docs, issues, Stack Overflow, and live web verification | 14 browser tools + its own workspace (no shell, no file writes) | 200 |
-| 🔧 **DevOps-Agent** | SRE — shell execution, environment diagnostics, process management | Read-only + shell | 50 |
-| 💬 **Chat-Agent** | Technical advisor — Q&A and explanations with no filesystem access at all | None | 50 |
-| 🧬 **Meta-Agent** | Agent factory — designs a new agent as JSON, it is registered and runs immediately | Single-shot, tool-less | 50 |
-| 🎛️ **Custom Agents** | Runtime products of the Meta-Agent (e.g. `delegate_security_auditor`) | Capability subset chosen by the LLM | 15 |
+| 🎼 **Director** | Orchestrator — the only agent that talks to you. Decomposes, delegates, reviews | Read-only + delegation · 26 tools | 100 |
+| 🔬 **Repo-Agent** | Code archaeologist / auditor — AST, semantic search, call graphs, impact analysis | Read-only, may delegate DevOps · 27 tools | 50 |
+| ✏️ **Coding-Agent** | Staff engineer — edits, shell, design & reflection tools, self-correction | Full read/write + shell · 38 tools | 150 |
+| 🌐 **Browser-Agent** | Drives real Chrome for docs, issues, Stack Overflow, and live web verification | 14 browser tools + its own workspace (no shell, no file writes) · 28 tools total | 200 |
+| 🔧 **DevOps-Agent** | SRE — shell execution, environment diagnostics, process management | Read-only + shell · 21 tools | 50 |
+| 💬 **Chat-Agent** | Technical advisor — Q&A and explanations with no filesystem access at all | No filesystem access · 18 tools | 50 |
+| 🎛️ **Custom Agents** | Runtime products of plasma — compiled, graded, then registered as `delegate_<name>` | Capability subset granted by the compiler; write/shell upgrades need your authorization | 15 |
 
-Authority is not a suggestion in a prompt — it is derived. Each agent declares a **capability profile** (a bitmask of allowed effects), and its tool surface is computed from the central registry. Add a tool and it appears wherever its capability is granted; forget one and startup validation fails loudly instead of the tool silently vanishing.
+Authority is not a suggestion in a prompt — it is derived. Each agent declares a **capability profile** (a bitmask of allowed effects), and its tool surface is computed from the central registry. Add a tool and it appears wherever its capability is granted; forget one and startup validation fails loudly instead of the tool silently vanishing. The six profiles are declared in `internal/toolspec/profiles.go` and pinned by a snapshot (`internal/agents/testdata/tool_surfaces.golden`), so drift in any tool surface is a failing test rather than a surprise.
 
 ---
 
@@ -58,18 +57,18 @@ Authority is not a suggestion in a prompt — it is derived. Each agent declares
                    │  (orchestrator)     │  · circuit breaker · review
                    └──────────┬──────────┘
      ┌────────┬────────┬──────┴──────┬─────────┬─────────┐
-   🔬 Repo  ✏️ Coding  💬 Chat    🔧 DevOps  🌐 Browser  🧬 Meta
-   read-only  write+    no fs     read+      real        designs →
-   + graph    shell     access    shell      Chrome      registers
+   🔬 Repo  ✏️ Coding  💬 Chat    🔧 DevOps  🌐 Browser  ⚗️ plasma
+   read-only  write+    no fs     read+      real        compiles →
+   + graph    shell     access    shell      Chrome      delegate_<name>
      └────────┴────────┴──────┬──────┴─────────┴─────────┘
                               │
         every result becomes  ┤  📝 a Blackboard note (structured handoff,
                               │  derived index)  ·  🪨 an offloaded artifact
                    ┌──────────┴──────────┐
-                   │    ENGINE LAYER     │  🧩 Tool Registry — 50 tools, capability
-                   │                     │    profiles, deferred schemas (load_tool)
+                   │    ENGINE LAYER     │  🧩 Tool Registry — 57 tools (51 + 6 ptc_*),
+                   │                     │    capability profiles, deferred schemas (load_tool)
                    │                     │  🎯 Model Router — fast / balanced / high,
-                   │                     │    scored from a 478-model benchmark catalog
+                   │                     │    scored from a 749-model benchmark catalog
                    │                     │  🗜️ Three-Tier Compression ← 🧠 Thinklink
                    │                     │  📼 Rollout JSONL → /resume
                    └──────────┬──────────┘
@@ -78,7 +77,7 @@ Authority is not a suggestion in a prompt — it is derived. Each agent declares
                  · LanceDB dense · Tantivy BM25 · RRF · cross-encoder
 ```
 
-> [Full architecture docs →](docs/ARCHITECTURE.en.md)
+> [Full architecture docs →](docs/ARCHITECTURE.en.md) · [architecture.svg](docs/architecture.svg)
 
 ---
 
@@ -118,18 +117,18 @@ User Query
 
 ### 🗂️ 2. Deferred Tool Schemas: Real Token Economics
 
-Declaring all fifty tools in full costs the model several thousand tokens of boilerplate **on every single step** — and the agent needs maybe a dozen of them per task. Yagent tiers every tool as **Hot / Warm / Cold**:
+Declaring all fifty-seven tools in full costs the model several thousand tokens of boilerplate **on every single step** — and the agent needs maybe a dozen of them per task. Yagent tiers every tool as **Hot / Warm / Cold**:
 
 - **Hot** tools carry their full JSON Schema every step (flow control and the tools an agent uses constantly).
 - **Cold** tools appear only in a *Deferred tools* catalog in the system prompt — `name: one-line brief`.
 - When the model wants one, it calls `load_tool` with up to 8 names batched, gets the real parameter schema, and proceeds. Skip that step and the system doesn't reject it as hallucination — it hands back the schema once, as a teaching fallback.
-- A per-step **declaration budget** (default 2500 tokens, `[tools.deferred.budget_tokens]`) demotes oversized tools to Cold automatically, and `[tools.deferred.hot] / [cold]` let you retune tiers by name without recompiling.
+- A per-step **declaration budget** (default 2500 tokens, `[tools.deferred.budget_tokens]`) demotes oversized tools to Cold automatically. Tiers are never a name list: each tool carries its own `Frequency` tag, and a profile may promote individual tools in `internal/toolspec/profiles.go` — retuning a tier means changing a tag, not editing config.
 - `/resume` restores which schemas were already materialized, so a recovered session doesn't pay the round-trip again.
 - One switch (`disable = true`) returns to the old all-schemas-always behavior — kept honest for A/B debugging.
 
 ### 🗜️ 3. Three-Tier Context Compression, With Visible Accounting
 
-Every step is checked against a budget derived from an **embedded catalog of 478 models** (`context × 0.75`; no catalog hit falls back to your configured threshold).
+Every step is checked against a budget derived from an **embedded catalog of 749 models** (`context × 0.75`; no catalog hit falls back to your configured threshold).
 
 > **Catalog refresh** — the catalog ships embedded by default; if `~/.yagent/models.json` exists it takes priority. When the local copy is missing or its mtime is older than 7 days, Yagent downloads `https://models.dev/models.json?type=all` in the background at startup, validates it, atomically writes `~/.yagent/models.json` and hot-reloads the index. A failed download keeps the current catalog untouched.
 
@@ -150,7 +149,7 @@ delegate_coding(task = "implement the fix",
                 context_refs = ["agent:repo", "artifact:20261014-093012-a1b2c3d4"])
 ```
 
-The index is **derived state, rebuilt from disk and never persisted into session memory** — which is precisely why compression can't evaporate it. Read-back is three tools: `read_note` (handoff + paged body), `read_artifact` (paged full text), `list_notes` (board directory). Boards are session-scoped, so a `/resume` picks up the same notes instead of re-exploring the repo from zero.
+The index is **derived state, rebuilt from disk and never persisted into session memory** — which is precisely why compression can't evaporate it. Read-back is four tools: `read_note` (handoff + paged body), `read_artifact` (paged full text), `search_artifact` (literal search across every note and artifact), `list_notes` (board directory). Boards are session-scoped, so a `/resume` picks up the same notes instead of re-exploring the repo from zero. Deliberately separate from that, `read_blueprint` is the only **repository**-level persistent knowledge — per-repo structure notes that outlive any single session.
 
 ### 🎯 5. Benchmark-Scored Model Auto-Routing
 
@@ -160,17 +159,20 @@ Then a fast model classifies every sub-task as `fast` / `balanced` / `high`: run
 
 Provider selection is three-level — **tool → agent → global** — so `micro_agent` can run locally while the Director runs your frontier model. Both wire formats are first-class: `api_format = "openai"` and `"anthropic"` (native Messages, Extended Thinking with budget mapping, streaming `tool_use` reassembly), plus **weighted fallback providers** and a **circuit breaker** on top.
 
-### 🧬 6. Meta-Agent: Self-Evolving at Runtime
+### ⚗️ 6. plasma: An Agent Compiler That Lets the System Evolve
 
-When a task falls outside the built-in crew, the Director asks the Meta-Agent, which **designs → executes → registers**:
+When a task falls outside the built-in crew, the Director does not improvise a prompt — it asks **plasma**, which treats agent generation as a compilation problem:
 
-1. 🎨 One LLM call produces a new agent's system prompt, toolset, and goal as JSON
-2. ⚡ It runs immediately (15 steps) to finish the current sub-task
-3. 🔧 It stays registered as `delegate_<name>` for the rest of the task, listed in the Director's prompt
+- **Python proposes, Go adjudicates.** The generation *strategy* lives in `plasma/` (a stdlib-only zipapp shipped as `dist/bin/plasma.pyz`): multi-round refinement, few-shot retrieval, tool pre-selection, fixture authoring, behaviour judging, evolution, proposals. The *mechanism* lives in `internal/plasma` (compiler, registry, fixtures, store) and owns every LLM call — Python writes a request file and exits with code **4** to ask for one sampling, Go performs it with the stream handler wired to the TUI, then relaunches Python with `--resume`.
+- **Six compilation phases** — Parse → Resolve → Typecheck → Consistency → Verify → Emit. Every rejection is a stable diagnostic code (`PLS-0xx` … `PLS-7xx`) with a JSON pointer, and every code has a negative fixture that must trigger it. Hallucinated tool names come back with a did-you-mean; a capability request outside the palette fails at compile time instead of at run time.
+- **Two fixture layers, three grades** — structural fixtures (5a, no LLM) and behavioural fixtures (5b, real LLM) grade a candidate `provisional` / `verified` / rejected. Only `verified` and above may be auto-delegated, and anything produced online stops at `provisional`.
+- **Registered as `delegate_<name>`** (snake_case), callable for the rest of the task and listed in the Director's prompt. Its palette is derived from the same registry as everyone else's, so a generated agent cannot invent permissions.
+- **`yagent plasma`** drives the pipeline from the shell: `compile`, `test`, `sample`, `manifest`, `list`, `promote`, `propose`, and `evolve` — offline evolution from telemetry → fitness → candidates, off by default.
+- **No Go-side fallback generator**: if the Python side is missing, `delegate_meta` leaves the tool surface with a stated reason rather than quietly degrading into a second, divergent implementation.
 
-> *Auto-creates `delegate_security_auditor` for a full-repo audit, or `delegate_performance_profiler` for bottleneck hunting.*
+> *Compiles `delegate_security_auditor` for a full-repo audit, or `delegate_performance_profiler` for bottleneck hunting — and proves it before you ever see it.*
 
-Its tool palette is capped by the registry the same way every other agent's is — a generated agent cannot invent permissions.
+Details: [docs/plasma-architecture.md](docs/plasma-architecture.md).
 
 ### 🌐 7. Browser-Agent on Real Chrome
 
@@ -181,6 +183,18 @@ Rebuilt on an external `browser-control` CLI driving an actual Chrome instance �
 - **URL policy** (`allowed_domains` / `denied_domains`), dialog policy, and an output cap so a giant page can't flood context
 - **Authorization for sensitive JS** — cookie/storage/network access and form submission require approval; screenshots are path-converged into the session workspace
 - **Honest capability degradation**: no binary or no Chrome → `delegate_browser`'s own description becomes "unavailable + why + how to fix it", so the model stops trying
+
+### 🐍 8. Programmatic Tool Calling (PTC)
+
+Classic function calling is a loop with the LLM in it: every intermediate result is tokenized, re-read and reasoned over. PTC inverts that — the model writes **one** Python script, the runtime executes it deterministically, and only the final condensed result comes back:
+
+- **Six tools, off by default** (`[tools.ptc] enabled = false`): `ptc_help` (the API stub), `ptc_write` / `ptc_read` / `ptc_edit` (atomic edits guarded by a content hash), `ptc_check` (static validation) and `ptc_run` (execute — user authorization on by default).
+- **Scripts never land in your repo**: `/tmp/ptc/u<uid>/<projectID>/<name>.py`, every level owned by you, mode 0700, never a symlink. A generated `ptc.pyi` stub hands the model typed signatures for every callable tool.
+- **Static gates L0–L5 before anything executes** — compile (a real `compile()`, never executed) → guardrails (no imports, no builtins, no dunders) → structure (annotations, zero-arg entry function, at least one `emit`) → call sites (tool in the manifest, keyword args matching the schema) → result fields (`r["key"]` must exist in that tool's output schema) → budget precheck.
+- **Budgets**: 8 KB / 300 lines per script, 32 tool callbacks and 16 KB of emitted output per run.
+- **Eligibility is a contract, not a name list**: a tool enters the manifest only if it declares the programmatic caller bit and is non-mutating, non-serial, non-blocking, has an output schema, and carries no shell / delegate / browser-eval effect — so a script cannot loop over shells or spawn agents behind the scheduler's back.
+
+Details: [docs/ptc-design.md](docs/ptc-design.md).
 
 ---
 
@@ -200,10 +214,12 @@ Rebuilt on an external `browser-control` CLI driving an actual Chrome instance �
 | **Blast radius** | `WorkspaceGuard`: writing tools and `run_bash` must land inside the workspace; anything reaching outside needs authorization (persisted per session/project). `run_bash` carries **no command blacklist** — it combines the model's own `is_dangerous` flag with a check that any absolute path token pointing outside the workspace asks first. |
 | **Human in the loop** | `ask_user_for_help` with confirm / select / input — blocking authorization travels on a **critical bypass queue** that is never dropped, matched by `request_id`. |
 | **Escalation for autonomy** | `-y / --yolo` approves in-workspace operations; `-Y / --full-yolo` also removes `ask_user_for_help` entirely for unattended runs. |
+| **Steering mid-run** | Text submitted in the TUI input while a task is running is not swallowed — it enters the **steering mailbox** on the task ctx and is injected as a user message at the next step boundary (and mid-stream), ≤8000 runes per message. Over HTTP: `POST /api/steer_task`. Nothing is cancelled or restarted. |
+| **Pause / continue** | `:pause` / `:continue` in the TUI, or `POST /api/pause_task` / `POST /api/continue_task`. Pause is a gate at step boundaries, not a context cancellation, so continuing resumes exactly where it stopped. |
 | **LLM flakiness** | Exponential retry (≤30s) per step → weighted provider fallback → circuit breaker with reset timeout. |
 | **Stalled work** | **Activity-aware timeouts** instead of a fixed deadline: heartbeats from each running tool distinguish an idle agent from a slow one (`delegate_idle_timeout` / `delegate_total_timeout`), and cancellation propagates into sub-agents. |
-| **Lost session** | **Synchronous rollout JSONL** is the source of truth: `/resume` rebuilds conversation memory (repairing tool-call pairing), thinklink entries, per-agent token totals, compression history, model & context window, and re-adopts the blackboard. Interrupted runs raise a dialog listing unfinished plan items and dangling tool calls, and offer to continue. |
-| **Size bombs** | 10MB edit/read caps, 1000 lines per read, soft warning at 2MB, tool-result budgets, artifact offloading for oversized deliverables. |
+| **Lost session** | **Synchronous rollout JSONL** is the source of truth: `/resume` rebuilds conversation memory (repairing tool-call pairing), thinklink entries, per-agent token totals, compression history, model & context window, and re-adopts the blackboard. Interrupted runs raise a dialog listing unfinished plan items and dangling tool calls, and offer to continue. When replay cannot be trusted (a delegation's rollout is missing or malformed) the fallback is an explicit **degraded handoff** — `status = degraded` carrying the reasons — never a silent error. |
+| **Size bombs** | 500 MB read cap, 1500 lines / 50 KB per `read_file`, `list_dir` capped at 200 entries, 10 MB shell output, tool-result budgets, artifact offloading for oversized deliverables. |
 
 ---
 
@@ -212,10 +228,10 @@ Rebuilt on an external `browser-control` CLI driving an actual Chrome instance �
 Built on Bubble Tea **v2**, with a single hand-drawn panel language (rounded borders, embedded mode labels, keycap hints) and a responsive layout engine down to narrow terminals.
 
 - **Up to 10 parallel session tabs** (`ctrl+t`, `alt+1..9`, `alt+w`), each snapshotting its own conversation, task, timeline, token counters and compression stats, keyed by its own session ID
-- **Real vim modal editing** — `Esc`→NORMAL, `i`→INSERT, count prefixes (`10j`), `/` in-buffer search with `n`/`N`, and a `:` command line (`:q :h :mode :language :route :model :timeout :clear :hist :resume`)
+- **Real vim modal editing** — `Esc`→NORMAL, `i`→INSERT, count prefixes (`10j`), `/` in-buffer search with `n`/`N`, and a `:` command line (`:q :q! :h :mode :language :route :model :timeout :clear :nohl :hist :resume :setup :skills :mcp :pause :continue :profile`)
 - **`/skill-name`** autocompletion from a `SKILL.md` registry, and **`@`** to pick a file through the embedded fzf
 - **Token dashboard, one renderer**: Σ totals, per-agent breakdown, `⊕` prompt-cache hit rate (normalized across OpenAI and Anthropic accounting), `⛁` context-vs-window meter with green/yellow/red gradient, plus the `⧉` compression block showing per-tier savings (`alt+d` collapses the sidebar dashboard and minimizes the token panel to one line)
-- **`alt+m` model selector** — rebind the global default, any of the 7 agents, `deepthinking`/`design`, or the LLM timeout at runtime; `space` also persists the choice
+- **`alt+m` model selector** — rebind the global default, any of the six built-in agents (plus the meta/plasma path), `deepthinking`/`design`, or the LLM timeout at runtime; `space` also persists the choice
 - **`ctrl+g` thinklink fullscreen** with a per-agent filter (`f`), `ctrl+l` timeline fullscreen, and a resume/history browser grouped by project and date
 - **`ctrl+z`** suspends to your shell, and `:language` toggles the whole interface between Chinese ⇄ English
 
@@ -245,8 +261,8 @@ go build -o yagent .    # Go only, reusing the prebuilt dist/bin
 ### Configure
 
 You don't have to hand-edit TOML: **`./yagent setup`** opens a wizard that adds providers, tests the
-endpoint with a real request, and asks the five first-run questions (answer language, approval mode,
-routing, browser, per-call timeout). It writes `config.toml` comment-preservingly and nothing lands on
+endpoint with a real request, and asks the five first-run questions (answer language, autonomy —
+yolo / full-yolo, routing, browser, per-call timeout). It writes `config.toml` comment-preservingly and nothing lands on
 disk until you confirm the review screen. The same wizard runs inside the TUI as **`/setup`**, and opens
 by itself on a fresh machine (template just generated, `api_key` still a placeholder, or a config that
 won't load).
@@ -254,7 +270,7 @@ won't load).
 `~/.yagent/config/config.toml` is generated from an embedded template on first run (mode `0600`, since
 it can hold a literal key), or point at your own with `-c` — that path is used verbatim and never created.
 `-P <name>` (or `$YAGENT_PROFILE`) loads `~/.yagent/config/<name>.toml` instead, so several complete
-config files can live side by side (`yagent profile list|create|path|delete`).
+config files can live side by side (`yagent profile list|create|delete|path|use`).
 
 ```toml
 [global.llm]
@@ -300,9 +316,11 @@ mode    = "headless"            # headless | headful | attach
 ./yagent -p "explain the build system"    # non-interactive single shot
 ./yagent http --port 0          # HTTP + WebSocket, port auto-detected from 9800
 ./yagent acp                    # ACP agent over stdio (External Agent for Zed and other IDE clients)
+./yagent plasma <compile|test|sample|manifest|list|promote|propose|evolve>   # the generated-agent pipeline
+./yagent profile <list|create|delete|path|use>                              # config profiles, side by side
 ```
 
-Flags: `-d/--disable-agents` · `-c/--config` · `-y/--yolo` · `-Y/--full-yolo` · `-Q/--force-quit`.
+Flags: `-d/--disable-agents` · `-c/--config` · `-P/--profile` · `-p/--prompt` · `-f/--taskfile` · `-y/--yolo` · `-Y/--full-yolo` · `-Q/--force-quit`.
 The working directory is the project root. Skills live in `.yagent/skills/<name>/SKILL.md` (or `~/.yagent/skills/`, or a flat `<name>.md`); they show up as `/slash` commands **and** as a catalog the model can fetch on its own with `use_skill`. Point `[[mcp.servers]]` at any stdio MCP server to give the agents its tools — the status of every server is one `/mcp` away.
 
 ---
@@ -310,16 +328,16 @@ The working directory is the project root. Skills live in `.yagent/skills/<name>
 ## 🧪 Build & Quality
 
 ```bash
-bash scripts/check_all.sh            # the one-command local gate: build + vet + 5 guards + full suite
+bash scripts/check_all.sh            # the one-command local gate: build + vet + 14 guards + full suite
 RACE=true bash scripts/check_all.sh  # plus -race on the concurrent packages
-go test ./internal/... -count=1      # ~970 tests across 129 files, seconds not minutes
+go test ./internal/... -count=1      # ~2,450 tests across 390 files, seconds not minutes
 ```
 
 - **End-to-end chains run against real components.** Authorization round-trip, cross-delegation handoff (notes + artifacts + deferred-schema retry), delegation lifecycle (idle/total timeout & cancellation), and `/resume` all execute with the **real** dispatcher, **real** `WorkspaceGuard`, **real** note store and **real** rollout files — only the LLM is scripted, and it is scripted **per agent identity**, not by global call index.
 - **Protocol layer pinned by shape.** `httptest` fakes assert the exact JSON going out and the exact usage accounting coming back (the two providers' cache-token conventions are opposite, and that is asserted).
 - **Tests must be able to fail.** A hygiene ratchet rejects assertion-less tests, unconditional skips, and duplicate helpers; a fixture that never triggers the branch under test is treated as a bug. Timing tests use seams, never `sleep` — the suite stays fast enough to actually run.
-- **Architecture ratchets**: `director/` may not import `agents/` (no cycles), `toolspec` stays a leaf, no hand-written tool lookup tables, and the file-size gate reports when it drifts out of sync instead of crying wolf.
-- **Events have one source of truth**: `protocol/agent-events.yaml` generates the Go / TS / JSON-Schema.
+- **Architecture ratchets**: `director/` may not import `agents/` (no cycles); `toolspec`, `blueprint`, `plasma`, `supervise` and `shutdown` stay leaves; no hand-written tool lookup tables; no bare `go func()`; a single atomic-write implementation; and the file-size gate reports when it drifts out of sync instead of crying wolf.
+- **Events: generated shapes over one nominal source.** `protocol/agent-events.yaml` + `scripts/protoc-gen-yagent` generate the Go / TS / JSON-Schema, and the generated Go file (`internal/protocol/agent_events.go`, 22 event types) is the shape the runtime actually compiles against — the YAML currently trails it by a few newer events (`model_routed`, `context_*_compressed`, `thinklink_entry`).
 
 ---
 
@@ -327,16 +345,19 @@ go test ./internal/... -count=1      # ~970 tests across 129 files, seconds not 
 
 | Document | Description |
 |----------|-------------|
-| [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md) | System architecture, modules, data flow |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md) · [architecture.svg](docs/architecture.svg) | System architecture, layers, modules, data flow — plus the one-page layer diagram |
 | [AGENTS.md](AGENTS.md) | The knowledge base agents themselves read before contributing — module map, invariants, known pitfalls |
-| [tool-registry-design.md](docs/tool-registry-design.md) | Capability registry, profiles, and deferred tool schemas |
-| [blackboard-handoff-design.md](docs/blackboard-handoff-design.md) | Cross-agent notes, structured handoff, derived index |
-| [browser-agent-design.md](docs/browser-agent-design.md) | Browser-Agent on the `browser-control` CLI |
-| [token-dashboard-design.md](docs/token-dashboard-design.md) · [token-compress-panel-design.md](docs/token-compress-panel-design.md) | Token accounting and compression telemetry |
+| [plasma-architecture.md](docs/plasma-architecture.md) | The Go-mechanism / Python-policy split: six-phase compiler, fixtures, grades, evolution |
+| [ptc-design.md](docs/ptc-design.md) · [PTC.md](docs/PTC.md) | Programmatic Tool Calling — the design, and the paradigm behind it |
+| [steering-design.md](docs/steering-design.md) | Steering mid-run: the mailbox on the task ctx, injection at step boundaries |
+| [deferred-tools-design.md](docs/deferred-tools-design.md) | Deferred tool schemas: tiers, declaration budget, `load_tool` lifecycle |
+| [agent-observability-design.md](docs/agent-observability-design.md) · [otel-remote-export-design.md](docs/otel-remote-export-design.md) | OTel GenAI-shaped spans and metrics, and the OTLP/HTTP remote exporter |
+| [thinking-collapse-design.md](docs/thinking-collapse-design.md) | How thinking blocks collapse in the transcript |
+| [acp-adapter-research.md](docs/acp-adapter-research.md) · [zed-acp.md](docs/zed-acp.md) | ACP protocol and adapter research; using yagent as an ACP agent in Zed |
+| [rea-mcp-config.md](docs/rea-mcp-config.md) | Wiring a third-party MCP server (recipe + probe scripts) |
 | [config-guide.md](docs/config-guide.md) | Configuration guide |
 | [anthropic-config.md](docs/anthropic-config.md) | Anthropic provider configuration |
 | [llm-fallback-config.md](docs/llm-fallback-config.md) | Fallback and circuit-breaker configuration |
-| [zed-acp.md](docs/zed-acp.md) | Using yagent as an ACP agent in Zed |
 
 > **Repository knowledge, one channel:** the blueprint (`internal/blueprint`, `[blueprint]` config,
 > `read_blueprint`) is the only persistent per-repo knowledge. The older knowledge subsystem —
