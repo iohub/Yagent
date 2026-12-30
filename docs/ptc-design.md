@@ -2,7 +2,7 @@
 
 > 技术思路见 [PTC.md](./PTC.md)。本文档是 yagent 中 PTC 能力的完整技术设计。
 >
-> 涉及模块：`internal/ptc`（新增）、`internal/toolspec`、`internal/tools`、`internal/config`、`dist/bin/ptc_vm.py`（新增）。
+> 涉及模块：`internal/ptc`（新增）、`internal/toolspec`、`internal/tools`、`internal/config`、`dist/bin/ptc_runner.py`（新增）。
 
 ---
 
@@ -10,30 +10,30 @@
 
 ### 1.1 PTC 的技术思路
 
-传统 Function Calling 中，模型逐个发起工具调用，每一步都要等待应用执行并回传结果，中间结果全部进入上下文窗口被反复 tokenize 与推理。Programmatic Tool Calling 把编排从「LLM 在环的逐次对话」变成「单次代码生成 + 确定性编排」：模型写一段程序，在运行时里完成循环、条件判断、并行调用、聚合与排序，只把最终的精简结构化结果回传给模型。AWS 在 19 个生产 Agent 上的 A/B 数据是平均输入 token 下降 77%、延迟下降 21%。
+传统 Function Calling 中，模型逐个发起工具调用，每一步都要等待应用执行并回传结果，中间结果全部进入上下文窗口被反复 tokenize 与推理。Programmatic Tool Calling 把编排从「LLM 在环的逐次对话」变成「单次代码生成 + 确定性编排」：模型写一段程序，在运行时里完成循环、条件判断、聚合与排序，只把最终的精简结构化结果回传给模型。AWS 在 19 个生产 Agent 上的 A/B 数据是平均输入 token 下降 77%、延迟下降 21%。
 
 PTC 的工程支柱有三条：
 
 1. **`output_schema` 显式声明** —— 模型生成代码时看不到任何中间返回，只能依据声明的返回结构来写，否则会触发 `KeyError` 或类型错误。
-2. **执行前 AST 静态验证** —— 在代码进入运行时之前拦截语法错误、非法工具名、参数不匹配与危险模式。这套验证不需要训练数据，随工具目录演进自动适应。
+2. **执行前静态验证** —— 在代码跑起来之前拦截语法错误、非法工具名、参数不匹配与危险模式。这套验证不需要训练数据，随工具目录演进自动适应。
 3. **准入控制** —— 工具声明自己可以被谁调用（程序 / 模型直接调用）。写操作与需要审批的动作默认只走直接调用，维持清晰的授权边界。
 
 ### 1.2 硬约束与本方案的应对
 
 | 约束 | 本方案的应对 |
 |---|---|
-| **不使用沙箱技术** | 不 `exec` 模型生成的代码；改为「静态校验 + 树遍历解释执行」一个类型化 Python 子集。能力边界由解释器显式注册（白名单），而不是靠运行时隔离 |
-| **执行语言为 Python** | 解释器与校验器是一份随产品分发的 Python 脚本 `ptc_vm.py`，只用标准库 `ast` |
-| **代码必须类型化、易于静态检测** | 工具签名由 input schema 生成、返回结构由 output schema 声明；强制函数注解；解释前做 L0–L5 六层校验，诊断带 `行:列` 与可操作提示 |
+| **不使用沙箱技术** | 脚本以子进程方式在**真 CPython** 中执行（`exec`）。不引入容器 / seccomp / V8 / 虚拟机。静态检查是**策略护栏**而非安全边界（§11）；沙箱后置，执行协议预留接缝（§11.4） |
+| **执行语言为 Python** | 完整 Python 3，**不做语言子集限制**：`try/except`、类、dataclass、生成器、推导式、纯计算 stdlib 全部可用 |
+| **代码必须类型化、易于静态检测** | 工具签名由 input schema 生成、返回结构由 output schema 声明，并有 `ptc.pyi` 类型存根；强制函数注解；执行前跑 L0–L5 校验（编译 / 护栏 / 结构 / 调用点 / 结果字段），诊断带 `行:列` 与可操作提示 |
 | **模型一次写不对，需要 coding → pycompile → coding 的反复** | 脚本落成本地文件；独立的 `ptc_check`（只校验不执行）随时可跑；`ptc_edit` 做增量局部修改；`ptc_run` 支持指定入口 + 参数注入做局部试跑 |
 | **重写大量代码不可接受** | `ptc_write` 默认拒绝覆盖已存在脚本；编辑用唯一命中的 find/replace + `base_sha256` 乐观并发；回执只带 diff |
 | **脚本只能落在 /tmp 下的 ptc 子目录** | 根目录写死常量 `/tmp/ptc`（不做配置键）；六个工具的 schema 中不存在任何路径参数 |
 
 ### 1.3 明确不做的事
 
-- 不提供任意 Python 执行能力（没有 `ptc_exec`）。脚本只能写 PTC-Subset 语言。
-- 不做内存 / CPU 隔离，不做 OS 级限制（那属于沙箱技术，已排除）。
-- 脚本内不提供网络、文件系统、子进程能力 —— 这些在 PTC-Subset 里根本不存在。
+- 不引入沙箱（容器 / seccomp / gVisor / V8 / 远程执行）。
+- 在沙箱落地之前，PTC 的隔离等级 = 「与 yagent 同 uid 的子进程」；静态护栏**不是**安全边界（§11.3）。
+- 不提供 PTC 专属的文件系统 / 网络 API。脚本要读文件、跑命令、开网页，就去调对应的**工具**（`read_file` / `run_bash` / `browser_*`），由宿主把关。
 
 ---
 
@@ -49,9 +49,9 @@ LLM（Director / 子 Agent）
 │      ├─ 1. internal/ptc/paths.go：name 正则 → 拼路径 → 加固校验   │
 │      ├─ 2. BuildManifest(Surface)  ← 只收 Callers&Programmatic   │
 │      │        且 StateReady 的工具（不触发 Materialize）          │
-│      ├─ 3. spawn: python3 -I -S -B ptc_vm.py  （独立进程组）      │
+│      ├─ 3. spawn: python3 -I -S -B ptc_runner.py（独立进程组）    │
 │      │      ↕ JSON-lines RPC                                    │
-│      │   子进程：compile → L1..L5 校验 → 解释执行                │
+│      │   子进程：compile → L1..L5 校验 → exec 执行脚本            │
 │      │      遇到 ptc.xxx(...) → 发 tool_call 行 → 阻塞等待       │
 │      │      宿主收到 → Lookup → Callers 准入 → 参数校验          │
 │      │                → Adapter.Call → 写回 tool_result 行       │
@@ -63,9 +63,10 @@ LLM（Director / 子 Agent）
 
 要点：
 
-- **模型生成的是数据，不是代码**。脚本经 `ast.parse` 后由解释器逐节点求值，全程不进入 CPython 求值器。
+- **工具调用是脚本唯一的对外出口**：`ptc` 模块的函数由宿主注入，每次调用都是一行 JSON 请求，宿主侧走 `Surface.Lookup → Callers 准入 → 参数校验 → Adapter.Call → WorkspaceGuard`。
 - **中间工具结果不进模型上下文**（这正是 PTC 的 token 收益来源）；只有脚本 `emit()` 的内容回灌。
 - PTC 工具本身是普通 `function` 工具，因此 **`internal/llm` 层不需要改动**（OpenAI 的 `convertTools` 与 Anthropic 的 `buildRequestBody` 都只认 `Type == "function"`）。
+- 脚本在**独立子进程**里跑：宿主状态不被脚本内存影响，脚本崩溃/超时只影响那一次调用。
 
 ---
 
@@ -73,13 +74,15 @@ LLM（Director / 子 Agent）
 
 | # | 决策 | 理由 |
 |---|---|---|
-| D1 | **不 `exec`，改为解释执行** | 在没有沙箱的前提下，`exec` 生成的代码等于把宿主进程交给模型（可被 prompt injection 影响）。AST 黑名单 + 受限 builtins 是黑名单思路，逃逸面（`__class__.__mro__`、`__subclasses__`、traceback `f_globals`、`gc`……）无法穷举。能力边界必须由解释器显式实现（白名单） |
-| D2 | **类型化双源：input schema + output schema** | input schema 生成参数签名（参数名/类型/必填/枚举/范围）；output schema 声明返回结构，支撑 `r["字段"]` 的存在性静态检查，直接消灭 PTC 最主要的失败模式 `KeyError` |
-| D3 | **静态校验器就是一个随产品分发的 Python 脚本** | 不在 Go 里重写 Python parser：`ptc_vm.py` 用标准库 `ast` 解析并输出结构化 JSON 诊断。它与解释器同源（同一份 manifest），校验规则随工具目录自动演进 |
-| D4 | **宿主侧二次校验，不信任子进程** | 子进程发来的每个 `tool_call`，宿主仍要 `Surface.Lookup` → `Callers` 准入 → 参数校验 → `Adapter.Call`（其中还有 `WorkspaceGuard`）。这是 fail-closed 的结构性保证 |
+| D1 | **直接用真 CPython 执行脚本（子进程 + `exec`），不做语言子集限制** | PTC 脚本要写循环、条件、聚合、异常处理和数据整形。语言子集解释器会砍掉 `try/except`（盲写代码唯一的自愈手段）、类、dataclass、生成器与大部分 stdlib；而且模型写的是标准 Python，子集约束会制造大量「写法合法但被拒」的校验失败，与「模型盲写代码」的失败模式叠加。能力优先，隔离后置 |
+| D2 | **静态检查是「策略护栏 + 接口校验」，不是安全边界** | 禁 I/O、禁进程、禁网络、禁动态执行、禁 dunder 属性 —— 它挡住的是 prompt injection 转译成代码的第一道门（注入要变成动作，必须写成 `import os` / `open(...)` / `__class__` 这类显式代码，静态可查）。名单式检查不可能穷举，因此文档里明写「可被刻意绕过」（§11.3） |
+| D3 | **类型化双源：input schema + output schema** | input schema 生成参数签名（参数名/类型/必填/枚举/范围）；output schema 声明返回结构，支撑 `r["字段"]` 的存在性静态检查，直接消灭 PTC 最主要的失败模式 `KeyError` |
+| D4 | **宿主侧二次校验，不信任子进程** | 子进程发来的每个 `tool_call`，宿主仍要 `Surface.Lookup` → `Callers` 准入 → 参数校验 → `Adapter.Call`（其中还有 `WorkspaceGuard`）。这是宿主进程内的真边界 |
 | D5 | **中间结果不过 Gate，最终 emit 过 Gate 一次** | `toolresult.Gate.Apply` 是「先存 artifact 再截断正文」，对脚本依赖的中间结果会破坏数据结构（截断后的 JSON 不能再解析）。内部结果只受 `max_result_bytes` 硬上限约束，**超限返回错误而不是截断**；`ptc_run` 最终返回值照常过 Gate |
 | D6 | **脚本是磁盘上的文件** | 迭代式开发的必然要求：上下文压缩 / 重启 / 换 turn 后脚本仍在；校验可以独立于执行反复进行；编辑是增量的 |
-| D7 | **脚本根写死 `/tmp/ptc`** | 用户约束。代价是要自己顶住共享 `/tmp` 的预置与占位攻击（见 §4.3），以及系统清理导致脚本蒸发（见 §4.4） |
+| D7 | **脚本根写死 `/tmp/ptc`** | 用户约束。代价是要自己顶住共享 `/tmp` 的预置与占位攻击（§4.3），以及系统清理导致脚本蒸发（§4.4） |
+| D8 | **`ptc_run` 首次执行需用户确认** | exec 之后脚本与 shell 等价。`run_bash` 碰到工作区外路径或危险命令要用户点头（`WorkspaceGuard`），如果 PTC 静默执行任意 Python，就成了一个**绕过该授权语义的 shell**。确认结果沿用既有的会话级缓存 |
+| D9 | **沙箱后置，接缝留在 spawn 那一行** | `init / tool_call / tool_result / emit / done` 帧与 `ptc` 模块 API 从第一天就定死；将来把 `exec.CommandContext` 换成沙箱化 spawn，脚本、协议、工具面一行不改，护栏保留为纵深防御 |
 
 ---
 
@@ -101,7 +104,7 @@ const ptcRoot = "/tmp/ptc"
 6. 只读工具（`ptc_help` / `ptc_read` / `ptc_check`）同样受这条常量约束，不因只读而放开。
 7. `projectID` 复用 `internal/projectid.Compute(workDir)`，与 artifact / blueprint / rollout 同一主键。
 
-> **适用范围**：约束作用于**模型编写的 PTC 脚本**。解释器本体 `ptc_vm.py` 随产品经 `internal/embedbin` 分发到 `~/.yagent/bin/`（与 `plasma.pyz` 同一机制，`.py` 权限 0700），不受此约束。
+> **适用范围**：约束作用于**模型编写的 PTC 脚本**。执行器本体 `ptc_runner.py` 随产品经 `internal/embedbin` 分发到 `~/.yagent/bin/`（与 `plasma.pyz` 同一机制，`.py` 权限 0700），不受此约束。
 
 ### 4.2 目录布局
 
@@ -123,7 +126,7 @@ const ptcRoot = "/tmp/ptc"
 | 预置他人 owner 的目录 / 目录被替换成普通文件 | 已存在则要求：是目录 **且** `stat.Uid == os.Geteuid()` **且** `mode & 0077 == 0`；否则拒，**不尝试修复** |
 | 文件被替换为硬链接到敏感文件（`O_NOFOLLOW` 不挡硬链接） | 打开后 `f.Stat()` 校验「普通文件 + `Uid == euid` + `Nlink == 1`」，并记录 dev/ino |
 | 目录不存在 | 逐级 `os.Mkdir`（**不用 `MkdirAll`**，为了对每一级都能校验）+ `chmod 0700` |
-| TOCTOU | 收窄窗口（stat → open → fstat 复核）；「同 uid 进程之间不设防」写入残余风险（§11） |
+| TOCTOU | 收窄窗口（stat → open → fstat 复核）；「同 uid 进程之间不设防」写入残余风险（§11.5） |
 | 写入被打断 | 同目录 `O_EXCL|O_NOFOLLOW` 临时文件 + fsync + `rename` 覆盖；覆盖前校验目标 lstat 为普通非符号链接 |
 | 并发 | `flock` on `/tmp/ptc/u<uid>/<projectID>/.lock`，整条 write / edit / check / run 为临界区 |
 
@@ -145,16 +148,16 @@ const ptcRoot = "/tmp/ptc"
 
 ## 5. 工具面
 
-六个工具，全部 `Effect: EffectPtc`（新标签）、`Callers: CallerDirect`（永不出现在程序化 manifest 里 → 无递归）、`NeedsAuth: false`（论证见 §4.1 与 §11）。
+六个工具，全部 `Effect: EffectPtc`（新标签）、`Callers: CallerDirect`（永不出现在程序化 manifest 里 → 无递归）。
 
-| 工具 | 入参 | 语义与返回 | 并发属性 |
+| 工具 | 入参 | 语义与返回 | 属性 |
 |---|---|---|---|
-| `ptc_help` | `topic?: str` | 无参 → 返回 `ptc.pyi` 存根（每个工具的**类型化签名 + 返回字段**）；`topic=<工具名>` → 单工具 input/output schema；`topic="scripts"` → 现有脚本列表 + 最近状态 | 只读，可并行 |
-| `ptc_write` | `name, code, overwrite=false` | **创建**脚本；已存在且 `overwrite=false` → 拒绝并引导改用 `ptc_edit`。返回 `{ok, name, path, sha256, lines, check:{…}}` | Mutates + Serial |
-| `ptc_edit` | `name, base_sha256, edits[]` | 原子批量 find/replace（§6）。返回 `{ok, applied, diff(≤4 KiB), sha256, lines, check:{…}}` | Mutates + Serial |
-| `ptc_read` | `name, start_line?, max_lines?` | 行号化返回（`<n>\t<line>`）+ `sha256`（供下一次 `ptc_edit` 的 `base_sha256`）+ `total_lines` | 只读，可并行 |
-| `ptc_check` | `name` | **只校验不执行**。返回 `{ok, sha256, diagnostics[], elided}` | 只读，可并行 |
-| `ptc_run` | `name, entry="main", args={}` | 校验（缓存命中跳过）→ 解释执行 → 结果。`entry` 指定零参 `-> None` 入口函数，`args` 注入只读全局 `ARGS` | Mutates + Serial |
+| `ptc_help` | `topic?: str` | 无参 → 返回 `ptc.pyi` 存根（每个工具的**类型化签名 + 返回字段**）；`topic=<工具名>` → 单工具 input/output schema；`topic="scripts"` → 现有脚本列表 + 最近状态 | 只读，可并行；`NeedsAuth: false` |
+| `ptc_write` | `name, code, overwrite=false` | **创建**脚本；已存在且 `overwrite=false` → 拒绝并引导改用 `ptc_edit`。返回 `{ok, name, path, sha256, lines, check:{…}}` | Mutates + Serial；`NeedsAuth: false` |
+| `ptc_edit` | `name, base_sha256, edits[]` | 原子批量 find/replace（§6）。返回 `{ok, applied, diff(≤4 KiB), sha256, lines, check:{…}}` | Mutates + Serial；`NeedsAuth: false` |
+| `ptc_read` | `name, start_line?, max_lines?` | 行号化返回（`<n>\t<line>`）+ `sha256`（供下一次 `ptc_edit` 的 `base_sha256`）+ `total_lines` | 只读，可并行；`NeedsAuth: false` |
+| `ptc_check` | `name` | **只校验不执行**。返回 `{ok, sha256, diagnostics[], elided}` | 只读，可并行；`NeedsAuth: false` |
+| `ptc_run` | `name, entry="main", args={}` | 校验（缓存命中跳过）→ 子进程执行 → 结果。`entry` 指定零参 `-> None` 入口函数，`args` 注入只读全局 `ARGS` | Mutates + Serial；**`NeedsAuth: true`**（§3 D8） |
 
 > 六个工具均为 `Frequency: Hot`（开启时即工作集）。若 deferred 预算紧张，可把 `ptc_help` / `ptc_read` 降为 `Cold`，由 `load_tool` 提升。
 
@@ -195,51 +198,69 @@ ptc_run(name="inventory")                                        # 再跑全量
 
 ---
 
-## 7. PTC-Subset 语言规格
+## 7. 脚本执行模型
 
-**允许的 AST 节点（白名单，其余一律 `ForbiddenConstruct`）**
+### 7.1 语言与运行
 
-- 语句：`Module`、`FunctionDef`（必须带注解）、`Assign`、`AnnAssign`、`AugAssign`、`For`、`While`（须由步数预算兜底）、`If`、`Expr`、`Pass`、`Break`、`Continue`、`Return`（入口函数内只允许裸 `return`）、`ImportFrom`（仅 `from ptc import ...`）、`Import`（仅纯计算 stdlib 白名单）
-- 表达式：`Constant`、`Name`（不得以 `_` 开头）、`BinOp`、`UnaryOp`、`BoolOp`、`Compare`、`IfExp`、`Call`、`Subscript`、`Slice`、`List/Tuple/Dict/Set`、`ListComp/DictComp/SetComp`、`JoinedStr`（f-string）、`Lambda`（仅作 `key=` 参数的单表达式）、`Attribute`（见下）、`Starred`
+- **完整 Python 3**。脚本里可以写 `try/except`、`class`、`dataclass`、生成器、推导式、任意纯计算标准库模块。
+- 执行方式：宿主 spawn `python3 -I -S -B ptc_runner.py`，runner 构造一个 `ptc` 模块对象注入 globals，`compile(source, "<ptc:name>", "exec")` 后 `exec`，再调用入口函数（默认 `main`）。
+- `-I` 隔离模式（忽略 `PYTHON*` 环境变量与用户 site-packages）、`-S` 不加载 site、`-B` 不写 pyc；环境变量裁剪为最小集；`SysProcAttr{Setpgid: true}` + `Cancel = kill(-pgid, SIGKILL)` + `WaitDelay = 2s`（复用 `run_bash` 的做法）。
+- 递归上限由 runner 设定（`sys.setrecursionlimit`）；内存可选限（`RLIMIT_AS`，默认不设）。
 
-**Attribute 白名单（唯一允许的属性访问范围）**
-
-- 白名单 stdlib 模块的公开成员：`math.*`、`json.dumps/loads`、`re.findall/finditer/match/sub`、`statistics.mean/median`、`collections.Counter` 等
-- 类型化结果对象的已声明字段（来自 output schema）
-- 少量容器方法：`get/items/keys/values/append/extend/add/pop/insert/sort/strip/lstrip/rstrip/split/join/lower/upper/replace/startswith/endswith/format/count/index`
-- **任何 `_` 开头的属性 → 硬拒绝**（含 `__class__` / `__dict__` / `__globals__`）
-
-**内置函数白名单（解释器自带实现）**：`len range sum sorted min max abs any all enumerate zip reversed list dict set tuple int float str bool round isinstance`
-
-**禁用名字**：`eval exec compile __import__ open input getattr setattr delattr globals locals vars dir type object super memoryview breakpoint exit quit print`（`print` → 用 `emit`）
-
-**ptc 模块 API（由 manifest 生成，模型不能自己造）**
+### 7.2 `ptc` 模块 API（宿主注入，模型不能自己造）
 
 | 名字 | 签名 | 说明 |
 |---|---|---|
-| `<tool_name>` × N | 由 input schema 生成，**强制关键字参数**，返回结构由 output schema 声明 | 每次调用 = 一次真实工具执行 |
+| `<tool_name>` × N | 由 input schema 生成，**强制关键字参数**，返回结构由 output schema 声明 | 每次调用 = 一次真实工具执行（走 JSON-lines RPC） |
 | `emit(value: object) -> None` | 收集最终输出，可多次调用 | 对应 PTC 的 `text()` |
 | `log(msg: str) -> None` | 写 stderr 诊断，不进上下文 | 诊断用 |
 | `ARGS` | 只读 dict，来自 `ptc_run.args` | 仅入口函数内可读 |
+| `ToolError` | 异常类型：工具调用失败时抛出（带工具名、错误码与消息） | 有了它，脚本可以做**局部失败降级** |
 
-**示例脚本**
+### 7.3 静态护栏（`ptc_check` 与 `ptc_run` 前都跑）
+
+护栏**只管危险能力**，不管语言构造：
+
+| 类别 | 内容 |
+|---|---|
+| **禁 import** | `os, posix, nt, sys, subprocess, socket, socketserver, ssl, shutil, pathlib, io, glob, tempfile, threading, multiprocessing, concurrent, asyncio, signal, ctypes, importlib, builtins, types, inspect, gc, pickle, marshal, shelve, dbm, sqlite3, http, urllib, ftplib, smtplib, poplib, imaplib, telnetlib, xmlrpc, webbrowser, pty, tty, termios, fcntl, resource, mmap, runpy, code, codeop, py_compile, compileall` |
+| **禁内建名** | `open, eval, exec, compile, __import__, input, breakpoint, getattr, setattr, delattr, globals, locals, vars` |
+| **禁 dunder** | 任何形如 `__xxx__` 的名字与属性（`__class__`、`__dict__`、`__globals__`、`__builtins__`、`__subclasses__`、`__mro__`…） |
+| **允许** | 除上述之外的**全部语言构造**与**全部纯计算 stdlib**（`typing/dataclasses/math/json/re/collections/itertools/functools/statistics/decimal/datetime/textwrap/enum/heapq/bisect/string/copy/operator/random/hashlib/base64/uuid`…）、`type/object/super/isinstance/dir/print` |
+
+> 名单只有一处来源：`ptc_runner.py` 里的 `FORBIDDEN_MODULES` / `FORBIDDEN_BUILTINS`；`ptc_check` 与 `ptc_run` 复用同一份。
+
+### 7.4 示例脚本
 
 ```python
-from ptc import ARGS, emit, read_file
+from ptc import ARGS, ToolError, emit, read_file
+from typing import TypedDict
 
-TARGETS: list[str] = ["internal/tools/surface.go", "internal/tools/adapter.go"]
+
+class Hit(TypedDict):
+    path: str
+    lines: int
+
 
 def probe() -> None:
     r = read_file(target_file=ARGS["target"], max_lines=50)
     emit({"path": ARGS["target"], "lines": r["lines"], "truncated": r["truncated"]})
 
+
 def main() -> None:
-    out: list[dict[str, object]] = []
-    for path in TARGETS:
-        r = read_file(target_file=path, max_lines=200)
-        out.append({"path": path, "lines": r["total_lines"], "truncated": r["truncated"]})
+    targets: list[str] = ["internal/tools/surface.go", "internal/tools/adapter.go"]
+    out: list[Hit] = []
+    for path in targets:
+        try:
+            r = read_file(target_file=path, max_lines=200)
+        except ToolError:
+            out.append({"path": path, "lines": -1})
+            continue
+        out.append({"path": path, "lines": r["total_lines"]})
     emit(out)
 ```
+
+`try/except` 现在可用了 —— 这在「盲写代码」的 PTC 场景里价值最大：单个目标读失败不会让整段脚本崩掉。
 
 ---
 
@@ -248,8 +269,8 @@ def main() -> None:
 | 层 | 内容 | 违例 kind |
 |---|---|---|
 | **L0 编译** | `compile(source, "<ptc:name>", "exec")` —— 真 CPython 语法检查，**不执行**（等价 `py_compile`）；`SyntaxError` 的行列直接转诊断 | `Syntax` |
-| **L1 子集** | AST 节点白名单；import 白名单（`typing/math/json/re/collections/itertools/functools/statistics/dataclasses/decimal/datetime/textwrap` + `ptc`）；属性/名字白名单；禁 `_` 前缀；禁 `eval/exec/compile/open/getattr/type/…` | `ForbiddenImport` / `ForbiddenConstruct` / `ForbiddenName` / `ForbiddenAttribute` |
-| **L2 注解** | 每个 `FunctionDef` 的参数与返回必须有注解；必须有零参 `-> None` 的入口函数（默认 `main`）；须至少调用一次 `emit` | `MissingAnnotation` / `Structure` |
+| **L1 护栏** | §7.3 的禁 import / 禁内建 / 禁 dunder | `ForbiddenImport` / `ForbiddenName` / `ForbiddenDunder` |
+| **L2 结构** | 每个 `FunctionDef` 的参数与返回必须有注解；必须有零参 `-> None` 的入口函数（默认 `main`）；须至少调用一次 `emit` | `MissingAnnotation` / `Structure` |
 | **L3 调用点** | 工具名 ∈ manifest；参数必须全关键字、名 ∈ `properties`、`required` 齐全；字面量参数匹配 `type/enum/minimum/maximum/minLength/maxLength` | `UnknownTool` / `BadArgument` / `TypeMismatch` |
 | **L4 结果字段** | `r["字段"]` 的**字面量 key** 必须 ∈ 该工具 output schema 的 `properties` | `UnknownResultField` |
 | **L5 预算预检** | 脚本 ≤ `max_script_bytes`（8 KiB）、≤ 300 行；静态可见 `range(N)` 上界 > 200 → warning（不拒） | `TooLarge` / `Warning` |
@@ -292,24 +313,25 @@ def main() -> None:
 }
 ```
 
-- **存根生成**：`internal/ptc/stub.go` 从 manifest 渲染 `ptc_stub.pyi`（`TypedDict` 返回类型 + `def read_file(target_file: str, start_line: int = 1, ...) -> ReadFileResult: ...`），通过 `ptc_help` 暴露给模型。静态校验器与存根**同源同 manifest**，不存在两套说法。
+- **存根生成**：`internal/ptc/stub.go` 从 manifest 渲染 `ptc.pyi`（`TypedDict` 返回类型 + `def read_file(target_file: str, start_line: int = 1, ...) -> ReadFileResult: ...`），通过 `ptc_help` 暴露给模型。静态校验器与存根**同源同 manifest**，不存在两套说法。
 
 ---
 
 ## 10. 执行协议（JSON-lines over stdio）
 
-**进程**：`exec.CommandContext(ctx, python3, "-I", "-S", "-B", ptc_vm_path)`；`-I` 隔离模式（忽略 `PYTHON*` 环境变量与用户 site-packages）、`-S` 不加载 site、`-B` 不写 pyc；环境变量裁剪为最小集；`SysProcAttr{Setpgid: true}` + `Cancel = kill(-pgid, SIGKILL)` + `WaitDelay = 2s`（复用 `run_bash` 的做法）；stderr 用 2 KiB tail buffer。
+**进程**：`exec.CommandContext(ctx, python3, "-I", "-S", "-B", ptc_runner_path)`；stderr 用 2 KiB tail buffer。
 
 **帧**（stdout 只走协议，stderr 只走诊断，互不污染）：
 
 | 方向 | 帧 |
 |---|---|
 | 宿主 → VM（启动首帧） | `{"type":"init","tools":[{name,params,output}],"limits":{...},"entry":"main","args":{...}}` |
+| 宿主 → VM | `{"type":"source","text":"<脚本源码>"}` |
 | VM → 宿主 | `{"type":"check_failed","issues":[{kind,message,line,col,hint}]}` |
 | VM → 宿主 | `{"type":"tool_call","id":7,"tool":"read_file","args":{"target_file":"x"}}` |
 | 宿主 → VM | `{"type":"tool_result","id":7,"ok":true,"result":{...}}` 或 `{"id":7,"ok":false,"error":{"code":"...","message":"..."}}` |
 | VM → 宿主 | `{"type":"emit","value":{...}}` |
-| VM → 宿主 | `{"type":"done","stats":{"steps":45210,"tool_calls":12,"wall_ms":830}}` |
+| VM → 宿主 | `{"type":"done","stats":{"tool_calls":12,"wall_ms":830}}` |
 | VM → 宿主 | `{"type":"error","error":{"kind":"...","message":"...","line":12}}` |
 
 **`ptc_run` 最终返回值**（再经 `toolresult.Gate`）：
@@ -324,27 +346,50 @@ def main() -> None:
 
 ---
 
-## 11. 运行时预算与安全边界
+## 11. 运行时预算 · 护栏与残余风险
 
-**解释器计数器**：步数 200 000、工具调用 32 次、递归深度 32、wall-clock 60s（宿主 watchdog + 进程组 SIGKILL）、emit 总字节 16 KiB、单次内部结果 256 KiB（超限返回 `ResultTooLarge` 错误，不截断）。超限错误 kind：`LimitExceeded`。
+### 11.1 运行时预算
 
-**凭什么说「无沙箱也安全」** —— 四点是结构性的，不是策略性的：
+| 项 | 默认 | 执行方 |
+|---|---|---|
+| wall-clock | 60s | 宿主 watchdog + 进程组 SIGKILL |
+| 工具调用次数 | 32 | 宿主侧计数 |
+| emit 总字节 | 16 KiB | 宿主侧计数 |
+| 单次内部结果 | 256 KiB | 宿主侧计数（超限返 `ResultTooLarge` 错误给脚本，不截断） |
+| 脚本体积 / 行数 | 8 KiB / 300 行 | 静态预检 |
+| 递归深度 | runner `sys.setrecursionlimit(1000)` | 子进程内 |
+| 内存（可选） | 默认不设 | `RLIMIT_AS`，`memory_limit_mb > 0` 时生效 |
 
-1. **模型代码从不进入 CPython 求值器**：它只是 `ast` 树，由解释器逐节点实现；没有「未实现特性被隐式支持」的可能。
-2. **能力由解释器显式注册**：唯一的对外出口是 `ptc.*` 具名函数 → 宿主 `Surface.Lookup` → `Callers` 准入 → 参数校验 → `Adapter.Call` → `WorkspaceGuard`。
-3. **缺省拒绝**：不在 manifest 的工具、没有 output schema 的工具、当前 Surface 不可见的工具、Cold 未提升的工具全部拒绝；**不触发 `Materialize`**（防止脚本绕过 deferred 预算把全部工具拉进模型面）。
-4. **默认关闭 + 只读准入**：`enabled = false`；programmatic 准入强制 `!Mutates && !Serial && !BlocksOnUser`，且 Effect 不得含 `Delegate` / `Shell` / `BrowserEval` —— 写操作永不进程序化目录。
+超限错误 kind：`LimitExceeded`。
 
-**残余风险（不粉饰）**：
+### 11.2 「护栏 + 宿主闸门」为什么可接受
 
-- 假设本机 Python 解释器与 `ptc_vm.py` 本身可信。这一层没有任何隔离，属于已知前提。
-- 不提供内存 / CPU 隔离：只有步数、调用次数、输出大小的**软预算**（计数器）与 wall-clock 超时，不是 OS 级限制。
+- 脚本的**对外副作用应该是工具调用**；工具调用由宿主 `Surface.Lookup → Callers 准入 → 参数校验 → Adapter.Call → WorkspaceGuard` 把关，这一层在宿主进程内，脚本改不了 —— 这是**真边界**。
+- 护栏挡住的是 prompt injection 转译成代码的第一道门：注入的指令要变成动作，必须落成 `import os` / `open(...)` / `__class__` 这类显式代码，静态可查。
+- 授权语义补齐：exec 之后脚本与 shell 等价，所以 `ptc_run` 声明 `NeedsAuth: true`（§3 D8），首次执行由用户确认；确认结果沿用既有的 `sessionAllowed[tool]` / `projectAuthorized` 缓存。这样 PTC 没有绕过 `run_bash` 已有的授权语义。
+
+### 11.3 护栏不是边界 —— 已知可绕过
+
+名单式静态检查不可能穷举：通过已允许模块的内省对象、通过 CPython 实现细节、通过 `typing` / `dataclasses` 等间接引用，都存在绕过路径。**因此本方案不承诺安全**：护栏是护栏，不是边界。真实的隔离只能靠沙箱（§11.4）。当前取舍明确写在文档里：**先要能力，隔离后补**。
+
+### 11.4 沙箱后置的接缝
+
+`ptc_runner.py` 由宿主 `exec.CommandContext` 拉起。未来接沙箱时改的**只有这一行 spawn**（换成容器 / `bwrap` / seccomp / 远程执行）：
+
+- `init / source / check_failed / tool_call / tool_result / emit / done` 帧不变；
+- `ptc` 模块 API（工具函数 / `emit` / `log` / `ARGS` / `ToolError`）不变；
+- 脚本、六个 PTC 工具、`ptc.pyi` 存根、路径约束、编辑原语全部不变；
+- 护栏保留，作为沙箱内的纵深防御；`require_auth` 可以关掉。
+
+### 11.5 残余风险
+
+- **无隔离**：脚本以与 yagent 同 uid 的子进程运行，具备完整本机能力；被 prompt injection 说服绕过护栏的脚本能读写本机任何当前用户可及的东西（与 `run_bash` 同权，但只有一次性的确认，没有 per-call 授权判定）。
+- 假设本机 Python 解释器与 `ptc_runner.py` 本身可信：这一层没有任何隔离。
+- 不提供内存 / CPU 隔离：只有 wall-clock 与计数预算，不是 OS 级限制（`RLIMIT_AS` 默认不设）。
 - **`/tmp` 是同 uid 共享的**：同 uid 进程之间不设防，TOCTOU 只能收窄。
 - **`/tmp` 非持久**：跨会话长期复用不可靠。
 - 只读工具仍然会泄露工作区内文件内容（由 `WorkspaceGuard` 把关）；出口仍过 `toolresult.Gate`。
-- 解释器自身的实现缺陷是唯一的新攻击面 → 靠恶意用例回归集兜（§15）。
-- 模型的 `run_bash` 本来就写得进 `/tmp`（`safeSystemPaths` 白名单含 `/tmp`）—— 因此**不能靠「位置不可达」来论证安全**，安全论证只能来自「解释执行 + 能力由解释器注册 + manifest 准入」。
-- `/tmp` 挂 `noexec` 不影响本方案（VM 是 `python3` 读文件，不是执行它作为二进制）。
+- runner 自身的实现缺陷是攻击面之一。
 
 ---
 
@@ -357,8 +402,8 @@ def main() -> None:
 | 诊断爆炸吃上下文 | `max_diagnostics = 20` / `max_diag_bytes = 4096`；同类聚合；`ptc_edit` 的 diff 截断 4 KiB |
 | 反复改不到点上 | `state.json.fail_streak`；连续 check 失败 ≥ 5 → 诊断尾部附「先 `ptc_read` + `ptc_help` 复核签名」的**软提示**，不硬阻断 |
 | 压缩后不知道脚本长啥样 | `ptc_read` 一次拿回（行号 + sha256）；脚本 ≤ 8 KiB，一次装得下 |
-| `ptc_run` 中途失败 | 丢弃部分 emit，**脚本保留**；返回带行号的运行时诊断 + `stats` |
-| 超时 | `ptc_run` 专用 `timeout = 60s`，进程组 SIGKILL，state 里记超时行 |
+| `ptc_run` 中途失败 | 丢弃部分 emit，**脚本保留**；返回带行号的运行时诊断 + `stats`；脚本内可用 `try/except ToolError` 自己降级 |
+| 超时 | `ptc_run` 专用 `timeout = 60s`，进程组 SIGKILL，state 里记超时 |
 | 多实例并发 | `flock` on `.lock`，整条 write / edit / check / run 临界区 |
 | `/tmp` 被系统清理 → 脚本蒸发 | `ScriptMissing` + 「recreate with ptc_write」hint；`ptc_help(scripts)` 反映现状 |
 | 环境不允许安全使用 `/tmp/ptc` | `Available()` 判否 → 六工具不进工具面 + `Surface.Skipped()` 原因 |
@@ -377,9 +422,10 @@ def main() -> None:
 | `internal/toolspec/deps.go` | 新增端口字段 `PTC PTCPort`（`Manifest()` / `Call(ctx, name, argsJSON string)`），`PTCatalogEntry{Name, Description, Parameters, Output}` —— 仿 `LoadTool` 的注入方式 |
 | `internal/tools/surface.go` | `NewSurface` 里 `deps.PTC = s`（Surface 实现该端口：枚举取 `Defs()` + `Callers & Programmatic`，**不触发 Materialize**；`Call` 走 `Lookup → Adapter.Call`）。注入点与 `deps.LoadTool = s.executeLoadTool` 同形 |
 | `internal/toolspec/profile.go` | `testDeps()` 填 PTC 探针（否则 `Available` 判否 → golden 变） |
+| `internal/tools/workspace_guard.go` | `Check` 的分派 switch 增加 `EffectPtc` → `checkPtc`（直接返回 `needAuth=true` + 原因文案）；只有 `ptc_run` 声明 `NeedsAuth: true`，其余五个在 `NeedsAuth` 短路处放行。确认结果沿用 `sessionAllowed[tool]` / `projectAuthorized` |
 | `internal/ptc/`（新包） | `paths.go`（root / name 校验 / Lstat 逐级加固 / `O_NOFOLLOW` / flock）、`manifest.go` + hash、`stub.go`（`ptc.pyi` 渲染）、`check.go`、`run.go`（JSON-lines 驱动）、`cache.go`、`edit.go`（原子 find/replace + diff）、`diag.go`（诊断类型与预算） |
 | `internal/tools/ptc_operations.go` + `internal/tools/specs_ptc.go`（新） | 六个工具的 `ToolFunc` 与 `Spec` 声明；`Available = ptcAvailableWith(deps)`（python3 存在 **且** `/tmp/ptc` 通过安全校验） |
-| `dist/bin/ptc_vm.py`（新，go:embed） | 校验器（L0–L5）+ 树解释器；两种模式 `--check` / `--run`；经 `internal/embedbin` 分发（`.py` 权限 0700） |
+| `dist/bin/ptc_runner.py`（新，go:embed） | runner + 护栏：注入 `ptc` 模块、`compile`/`exec`、JSON-lines RPC、护栏名单、诊断；两种模式 `--check` / `--run`；经 `internal/embedbin` 分发（`.py` 权限 0700） |
 | `internal/toolspec/schemas.json` | 六个 PTC 工具条目 + 首批只读工具补 `output` |
 | `internal/toolspec/profiles.go` | `ProfileDirector` / `ProfileCoding` 的 Grant 放 `EffectPtc` |
 | `internal/agents/testdata/tool_surfaces.golden` | 重生成（新增工具必打破快照） |
@@ -390,7 +436,7 @@ def main() -> None:
 **与既有机制的约束关系**：
 
 - `schemas.json ↔ Spec` 必须 1:1 双向对账（`toolspec.Validate()`）→ 六个工具必须同时登记在 `schemas.json` 与 `specs_ptc.go`。
-- `WorkspaceGuard.Check` 的分派 switch 只含 `EffectShell / EffectFSWrite / EffectBrowserEval`，`EffectPtc` 不在其中 → 不要求授权；并补一条**断言测试**：`EffectPtc` 的工具不得有 `PathParams`、不得声明 `NeedsAuth`。
+- 六个 `ptc_*` 工具的 `PathParams` 必须为空（有断言测试）—— 它们不接受路径，路径由 `internal/ptc/paths.go` 拼。
 - `toolbatch` 的分段并发对「写类元素」是串行段；`ptc_write / ptc_edit / ptc_run` 声明 `Mutates + Serial` → 自动进串行段。
 
 ---
@@ -400,16 +446,17 @@ def main() -> None:
 ```toml
 [tools.ptc]
 enabled            = false     # 默认关闭；回滚 = 关开关
+require_auth       = true      # ptc_run 首次执行需用户确认（会话内记住）
 timeout            = "60s"     # ptc_run 专用
 max_script_bytes   = 8192
 max_lines          = 300
 max_tool_calls     = 32
-max_steps          = 200000
 max_emit_bytes     = 16384
 max_result_bytes   = 262144    # 单次内部工具结果硬上限（超限返错，不截断）
 max_diagnostics    = 20
 max_diag_bytes     = 4096
 max_check_failures = 5         # 连续失败触发「先复核接口」软提示
+memory_limit_mb    = 0         # 0 = 不设（>0 时用 RLIMIT_AS）
 python             = "python3"
 ```
 
@@ -420,9 +467,10 @@ python             = "python3"
 ## 15. 分阶段实施
 
 - **Phase 0**：toolspec 扩展（`Callers` / `Output` / `EffectPtc` / `Deps.PTC` 端口）+ 首批 output schema + golden 重生成。无行为变化。
-- **Phase 1（MVP）**：`ptc_vm.py`（L0–L5 校验 + 串行有界解释器）、六个工具、`ptc_help` 存根、校验缓存、原子编辑、`entry` / `args` 局部试跑、`[tools.ptc]`。默认关闭。
-- **Phase 2**：`parallel_map(fn, items)`（批量 (tool, args) 交宿主并发，复用 `NormalizeMaxParallelReadOnlyTools` 限流）；`.hist/` 快照 + `ptc_revert`；更多工具补 output schema；嵌套 span 观测（新事件 `ptc_tool_call`，不污染现有 `tool_call_start/result` 事件流）。
+- **Phase 1（MVP）**：`ptc_runner.py`（注入 + 护栏 + L0–L5 校验 + JSON-lines RPC + exec）、六个工具、`ptc_help` 存根、校验缓存、原子编辑、`entry` / `args` 局部试跑、首次授权确认、`[tools.ptc]`。默认关闭。
+- **Phase 2**：`parallel_map(fn, items)`（子进程内线程 + 主机侧 `NormalizeMaxParallelReadOnlyTools` 限流）；`.hist/` 快照 + `ptc_revert`；更多工具补 output schema；嵌套 span 观测（新事件 `ptc_tool_call`，不污染现有 `tool_call_start/result` 事件流）。
 - **Phase 3（I-PTC）**：`last_result` 落盘供下一轮脚本读取；部分执行 / 断点；跨轮变量复用。
+- **Phase 4（沙箱）**：把 spawn 换成沙箱化执行（§11.4），护栏降级为纵深防御，`require_auth` 可关。
 
 ---
 
@@ -430,8 +478,9 @@ python             = "python3"
 
 - **Go 单测**：`Callers` / `Output` 资格校验（Mutates 却声明 programmatic 必须报错、缺 output 必须报错）；`Deps.PTC` 注入后 manifest 只含 `StateReady` 且不触发 `Materialize`；`name` 正则与符号链接拒写；`flock` 竞争；`ptc_edit` 原子性（一批里第 3 条失败 → 文件字节不变）；`base_sha256` 过期拒绝；缓存失效（manifest 变 → 重校验）；`toolresult.Gate` 只作用于最终 emit；golden。
 - **`/tmp` 专项**：预置符号链接攻击（`<name>.py` 是符号链接 → write/edit/run 全拒）；`/tmp/ptc` 被换成符号链接或普通文件 → `Available()` 判否；目录 `0777` 或他人 owner → 拒；硬链接（`Nlink > 1`）→ 拒；文件被外部删除后 `ptc_run` → `ScriptMissing` + hint；`name` 注入用例全拒（`../evil`、`a/b`、`..`、`ptc`、41 字符）；macOS realpath（`/tmp → /private/tmp`）下前缀比较正确；删掉 `*.state.json` 后自动重新校验。
-- **Python 单测（ptc_vm.py）**：L0–L5 每层正/反用例；解释器语义（for/if/函数/切片/f-string/推导式）；步数与调用次数预算触发。
-- **恶意用例集**：`__import__("os")`、`open("/etc/passwd")`、`x.__class__.__mro__`、`getattr`、`import os`、深递归、`while True`、单次结果超限、emit 超限。
-- **schema 断言**：六个工具的 properties 不含 `path / file / file_path / dir / cwd / root`。
+- **Python 单测（ptc_runner.py）**：L0–L5 每层正/反用例；完整 Python 特性回归（`try/except`、`class`、`dataclass`、生成器、推导式在脚本里可用）；`try/except ToolError` 降级路径。
+- **护栏拦截用例**：`import os`、`import subprocess`、`import socket`、`open("/etc/passwd")`、`__import__("os")`、`getattr(...)`、`x.__class__`、`eval(...)`、`import importlib` —— 全部断言 check 失败。
+- **schema 断言**：六个工具的 properties 不含 `path / file / file_path / dir / cwd / root`；六个工具的 `PathParams` 为空。
+- **授权**：`ptc_run` 首次触发确认，同一会话第二次不弹；`require_auth = false` 时不弹。
 - **端到端**：mock LLM 依次 `ptc_write → ptc_check(失败) → ptc_edit → ptc_run(entry=…) → ptc_run`，断言两条循环（executor / director）都跑通、内部工具调用次数 > 1 而上下文里只有 1 条 `RoleTool` 消息。
 - **回归**：`go test ./...`；`YAGENT_CONCURRENCY=0` 下仍正确串行。
