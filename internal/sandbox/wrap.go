@@ -74,6 +74,16 @@ func setProbeForTest(fn func() ProbeResult) func() {
 	}
 }
 
+// Engaged 报告沙箱是否真的会包裹进程：enabled 且 min_tier != "none"（两个早退闸门的合取）。
+//
+// 两个 spawn 点（run_bash 与 PTC 的 startSession）先问它再装策略：关掉沙箱时
+// [tools.sandbox] 里写坏的显式路径（拼错、目录已删）不该让命令整个不可用。
+// 刻意不看探针 —— 探针失败要由 Wrap 报 fail-closed 的错，不是静默不包装。
+func Engaged() bool {
+	g := config.GlobalSandbox()
+	return g.Enabled && g.MinTier != config.SandboxMinTierNone
+}
+
 // Wrap 在 cmd.Start() 之前调用：清洗 env，然后在配置要求时把 cmd 包上 OS 沙箱前缀。
 //
 // 契约（§2 "Wrap 契约"）：
@@ -92,12 +102,9 @@ func Wrap(cmd *exec.Cmd, pol Policy) error {
 	// 先清洗再看开关：环境泄漏与 OS 边界是两件事（§7.2）。
 	cmd.Env = scrubEnv(cmd.Env, g.EnvPassthrough)
 
-	if !g.Enabled {
-		return nil
-	}
-	// min_tier = "none" 是唯一的显式降级闸门：配置侧 SetGlobalSandbox 已 slog.Warn 留痕，
-	// 这里不再重复包进程（也不重复告警）。
-	if g.MinTier == config.SandboxMinTierNone {
+	// enabled=false 与 min_tier="none" 是同一件事：不包进程。配置侧 SetGlobalSandbox
+	// 已 slog.Warn 留痕，这里不再重复告警。
+	if !Engaged() {
 		return nil
 	}
 

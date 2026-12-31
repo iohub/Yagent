@@ -187,7 +187,7 @@ func TestPolicyForPTCUsesDedicatedWriteSet(t *testing.T) {
 	}
 	pythonPath := filepath.Join(pyBin, "python3")
 
-	pol, err := PolicyForPTC(ws, pythonPath, workDir)
+	pol, err := PolicyForPTC(ws, pythonPath, workDir, "")
 	if err != nil {
 		t.Fatalf("PolicyForPTC: %v", err)
 	}
@@ -208,11 +208,25 @@ func TestPolicyForPTCUsesDedicatedWriteSet(t *testing.T) {
 		t.Errorf("缺省敏感集里的 ~/.yagent 应进 Deny（只 deny 写，读靠不在白名单）: %v", pol.Deny)
 	}
 
+	// 给了 runnerPath 就按它放行：生产是 ~/.yagent/bin，go test 回落到仓库的 dist/bin ——
+	// 放错目录的后果是 python 打不开 runner（"can't open file … Operation not permitted"）。
+	runnerDir := filepath.Join(t.TempDir(), "dist", "bin")
+	if err := os.MkdirAll(runnerDir, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", runnerDir, err)
+	}
+	withRunner, err := PolicyForPTC(ws, pythonPath, workDir, filepath.Join(runnerDir, "ptc_runner.py"))
+	if err != nil {
+		t.Fatalf("PolicyForPTC(runnerPath): %v", err)
+	}
+	if !containsPath(withRunner.FSRead, runnerDir) {
+		t.Errorf("给了 runnerPath 却没把它的目录放进 FSRead: %v", withRunner.FSRead)
+	}
+
 	// 缺参数不猜：pythonPath / workDir 是 PTC 写集与读集的来源。
-	if _, err := PolicyForPTC(ws, "", workDir); err == nil {
+	if _, err := PolicyForPTC(ws, "", workDir, ""); err == nil {
 		t.Error("pythonPath 为空必须报错")
 	}
-	if _, err := PolicyForPTC(ws, pythonPath, ""); err == nil {
+	if _, err := PolicyForPTC(ws, pythonPath, "", ""); err == nil {
 		t.Error("workDir 为空必须报错")
 	}
 }

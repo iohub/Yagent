@@ -173,14 +173,18 @@ func PolicyForWorkspace(workspace string) (Policy, error) {
 
 // PolicyForPTC 用缺省表 + [tools.sandbox] 拼出 PTC runner 的策略。
 //
+// runnerPath 是 runner 本体（ptc.RunnerPath()）：python 要读它，所以它所在的目录必须在
+// FSRead 里 —— 生产是 ~/.yagent/bin，go test 回落到仓库的 dist/bin。传空串才退回缺省位置，
+// 因为"runner 在哪儿"只有调用方知道，policy 这边猜不到。
+//
 // 与 PolicyForWorkspace 的两处本质差别：
 //   - FSWrite 重置为 workDir + os.TempDir()：runner 不该能写工作区与工具链缓存，
 //     它只需要自己的 /tmp/ptc/u<euid>/<projectID> 目录（§7.3）；
 //   - FSRead 追加 python 前缀、workDir 及其上两级 rootDir（runner 要读脚本与状态文件；
-//     测试里 rootDir 会被重定向到 TempDir，所以不能硬编码 /tmp/ptc）、以及
-//     ~/.yagent/bin（runner 本体）。刻意不含 ~/.yagent/config —— API key 在那里，
-//     而 Deny 的 ~/.yagent 只 deny 写，读靠"不在 FSRead 白名单里"。
-func PolicyForPTC(workspace, pythonPath, workDir string) (Policy, error) {
+//     测试里 rootDir 会被重定向到 TempDir，所以不能硬编码 /tmp/ptc）、以及 runner 所在目录。
+//     刻意不含 ~/.yagent/config —— API key 在那里，而 Deny 的 ~/.yagent 只 deny 写，
+//     读靠"不在 FSRead 白名单里"。
+func PolicyForPTC(workspace, pythonPath, workDir, runnerPath string) (Policy, error) {
 	if strings.TrimSpace(pythonPath) == "" || strings.TrimSpace(workDir) == "" {
 		return Policy{}, fmt.Errorf("sandbox: PolicyForPTC 需要 pythonPath 与 workDir（当前 pythonPath=%q workDir=%q）", pythonPath, workDir)
 	}
@@ -189,7 +193,9 @@ func PolicyForPTC(workspace, pythonPath, workDir string) (Policy, error) {
 	pol.FSWrite = []string{workDir, os.TempDir()}
 
 	pol.FSRead = append(pol.FSRead, filepath.Dir(pythonPath))
-	if home := os.Getenv("HOME"); home != "" {
+	if rp := strings.TrimSpace(runnerPath); rp != "" {
+		pol.FSRead = append(pol.FSRead, filepath.Dir(rp))
+	} else if home := os.Getenv("HOME"); home != "" {
 		if binDir := filepath.Join(home, ".yagent", "bin"); pathExists(binDir) {
 			pol.FSRead = append(pol.FSRead, binDir)
 		}

@@ -18,9 +18,11 @@ func TestScanSelfGolden(t *testing.T) {
 		// 53（前 52）：新增 internal/sandbox 一片 —— OS 级沙箱策略（Policy / SBPL 编译 /
 		// 探针 / Wrap / Linux mock），docs/sandbox-implementation-design.md 的 Phase 1+2
 		// 落地第一步。只 1 条出边：→ internal/config（读 GlobalSandbox / SandboxConfig
-		// 的 profile 与 min_tier 枚举），config 不回指、不成环；0 条入边（run_bash 与 PTC
-		// 的接线是下一步）。文件：policy.go / wrap.go（无标签）+ seatbelt.go（darwin）+
-		// linux_mock.go（linux）+ 3 个 *_test.go + AGENTS.md，全在片内、无子包。
+		// 的 profile 与 min_tier 枚举），config 不回指、不成环；当时 0 条入边，
+		// 接线（run_bash 前后台 / PTC startSession / main.go helper）已在同一次落地的
+		// 第二步补上 —— 3 条入边见下面 202/202 那段。文件：policy.go / wrap.go
+		// （无标签）+ seatbelt.go（darwin）+ linux_mock.go（linux）+ 3 个 *_test.go +
+		// AGENTS.md，全在片内、无子包。
 		// 用 `go list -f '{{.ImportPath}} {{.Imports}}' ./internal/sandbox/...` 对过来源。
 		//
 		// 52（前 51）：PTC Phase 1 新增一片 internal/ptc —— 宿主侧内核（路径加固、manifest、
@@ -155,6 +157,17 @@ func TestScanSelfGolden(t *testing.T) {
 	//（`toSnakeCase` 单源化成 `util.SnakeCase`）。更新前用 go list -f '{{.Imports}}' 逐条确认过。
 	// 更早 145/145：求助与授权从弹窗改成 footer 面板，components/user_help_dialog.go 随之删除。
 	//
+	// 202/202（片数 53 时）：把 internal/sandbox 接到两个 spawn 点上带来 3 条**新增依赖**
+	// （用 `go list -f '{{.ImportPath}} {{.Imports}}' ./internal/tools ./internal/ptc .`
+	// 与 `grep -rln "yagent/internal/sandbox" --include=*.go .` 逐条对过，片数不变 ——
+	// 都是既有片对新片，没有新片也没有搬家）：
+	//   ① internal/tools → internal/sandbox（system_operations.go 的前后台 run_bash 各调
+	//      一次 sandbox.Wrap + sandbox.Engaged）；
+	//   ② internal/ptc → internal/sandbox（proc.go 的 startSession 调 sandbox.Wrap）；
+	//   ③ 根包 → internal/sandbox（main.go 的 __sandbox_exec helper 接缝）。
+	// sandbox 只回指 internal/config（1 条出边，见上面 199/199 那段），不成环；
+	// 根包不是叶子，不影响叶子性。
+	//
 	// 199/199（片数 53 时）：新增 internal/sandbox 带来 1 条**新增依赖** ——
 	// sandbox → internal/config（policy.go 读 GlobalSandbox() 的 profile / min_tier /
 	// extra_*_paths / deny_paths / env_passthrough，wrap.go 读 Enabled 与 EnvPassthrough）。
@@ -169,8 +182,8 @@ func TestScanSelfGolden(t *testing.T) {
 	//   ② 1 条入边：internal/tools → internal/ptc（六个 ptc_* 工具 + Surface 实现 PTCPort）。
 	// 三个目标包都不回指 internal/ptc，toolspec 仍是零出边叶子。同次改动里 internal/tools
 	// 新增的 internal/config 引用不算新边 —— config 早已在 tools 的 import 集里（cog_budget.go）。
-	if out != 199 || in != 199 {
-		t.Fatalf("模块级边数 out=%d in=%d, golden 是 199/199 —— 形状变了，先确认变化来源", out, in)
+	if out != 202 || in != 202 {
+		t.Fatalf("模块级边数 out=%d in=%d, golden 是 202/202 —— 形状变了，先确认变化来源", out, in)
 	}
 	for i := 1; i < len(snap.Leaves); i++ {
 		if snap.Leaves[i-1].Dir >= snap.Leaves[i].Dir {

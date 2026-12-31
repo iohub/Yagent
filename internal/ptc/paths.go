@@ -137,9 +137,18 @@ func Resolve(projectPath, name string) (*Paths, error) {
 	return p, nil
 }
 
+// workDirFor 推导 projectPath 对应的脚本目录路径（<rootDir>/u<euid>/<projectID>），
+// 不建目录、不校验 —— 沙箱策略只需要这个路径字符串。
+//
+// 与 resolveDir 共用同一处推导：策略放行的目录必须与被写脚本的目录同源，
+// 各写一份副本就会在"改了 rootDir 布局只改了一边"时静默错开。
+func workDirFor(projectPath string) string {
+	return filepath.Join(rootDir, "u"+strconv.Itoa(os.Geteuid()), projectid.Compute(projectPath))
+}
+
 // resolveDir 解析 projectPath 对应的脚本目录（ListScripts 不需要脚本名）。
 func resolveDir(projectPath string) (*Paths, error) {
-	dir := filepath.Join(rootDir, "u"+strconv.Itoa(os.Geteuid()), projectid.Compute(projectPath))
+	dir := workDirFor(projectPath)
 	if err := ensureDirChain(dir); err != nil {
 		return nil, err
 	}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"yagent/internal/embedbin"
+	"yagent/internal/sandbox"
 )
 
 // RunnerName 是执行器在 ~/.yagent/bin 下的文件名（与 plasma.pyz 同一分发机制，§4.1）。
@@ -196,7 +197,9 @@ type session struct {
 // startSession 起一个 python3 -I -S -B ptc_runner.py <mode> 子进程（§7.1 / §10）。
 // mode 是 "--check"（只校验）或 "--run"（校验后执行）。ctx 到期时 exec 会调 Cancel
 // 打整个进程组（Setpgid），WaitDelay 兜住管道没收干净的尾巴。
-func startSession(ctx context.Context, lim Limits, mode string) (*session, error) {
+//
+// projectPath 只用于装配沙箱策略（工作区）与推导脚本目录；cmd.Dir 不动。
+func startSession(ctx context.Context, projectPath string, lim Limits, mode string) (*session, error) {
 	runner := RunnerPath()
 	if runner == "" || !isRegularFile(runner) {
 		return nil, &Error{
@@ -204,6 +207,11 @@ func startSession(ctx context.Context, lim Limits, mode string) (*session, error
 			Message: fmt.Sprintf("找不到 PTC 执行器 %s", runner),
 			Hint:    "确认 ~/.yagent/bin/ptc_runner.py 存在（go test 时是 dist/bin/ptc_runner.py）",
 		}
+	}
+	// runner 的路径要交给沙箱策略（FSRead 必须有它所在的目录），所以在这里就绝对化 ——
+	// 相对路径还跟着子进程的 cwd 漂（go test 的 cwd 是 internal/ptc）。
+	if abs, absErr := filepath.Abs(runner); absErr == nil {
+		runner = abs
 	}
 	python := lim.Python
 	if python == "" {
@@ -233,6 +241,13 @@ func startSession(ctx context.Context, lim Limits, mode string) (*session, error
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 
+	// 沙箱是 PTC 这一侧唯一的能力上界（docs/ptc-design.md:377 留的就是这一行接缝）：
+	// -I -S -B 与 L0–L5 静态护栏都约束不了"脚本能读到什么、写到哪儿"。
+	// Wrap 只改 Path/Args/Env，预算、Setpgid、Cancel、WaitDelay 都不受影响。
+	if err := wrapPTCSandbox(cmd, projectPath, pythonPath, runner); err != nil {
+		return nil, err
+	}
+
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, &Error{Code: CodeLaunch, Message: fmt.Sprintf("建 stdin 管道失败: %v", err), Err: err}
@@ -253,6 +268,41 @@ func startSession(ctx context.Context, lim Limits, mode string) (*session, error
 		stdout: bufio.NewReaderSize(stdout, 64*1024),
 		stderr: stderr,
 	}, nil
+}
+
+// wrapPTCSandbox 装配 runner 的策略并调 sandbox.Wrap。
+//
+// 沙箱没启用（enabled=false 或 min_tier="none"）时跳过策略装配：Wrap 在那两个闸门下只看
+// env 清洗，而 [tools.sandbox] 里写坏的显式路径不该让已经关掉沙箱的 PTC 整个不可用。
+func wrapPTCSandbox(cmd *exec.Cmd, projectPath, pythonPath, runnerPath string) error {
+	pol := sandbox.Policy{}
+	if sandbox.Engaged() {
+		var err error
+		pol, err = sandbox.PolicyForPTC(projectPath, pythonPath, workDirFor(projectPath), runnerPath)
+		if err != nil {
+			return sandboxLaunchErr(err)
+		}
+	}
+	if err := sandbox.Wrap(cmd, pol); err != nil {
+		return sandboxLaunchErr(err)
+	}
+	return nil
+}
+
+// sandboxLaunchErr 把沙箱失败翻成宿主级 *Error：CodeLaunch 是现有码里"子进程没起来"
+// 的那一类，不新增错误码。Wrap 的文案已自带 min_tier 提示，只在缺前缀时补
+// "sandbox unavailable: "，避免把两段话粘给模型。
+func sandboxLaunchErr(err error) *Error {
+	msg := err.Error()
+	if !strings.Contains(msg, "sandbox unavailable") {
+		msg = "sandbox unavailable: " + msg
+	}
+	return &Error{
+		Code:    CodeLaunch,
+		Message: msg,
+		Hint:    "核对 [tools.sandbox]（min_tier = \"none\" 可显式降级；python 前缀/workDir 必须在 FSRead 里）",
+		Err:     err,
+	}
 }
 
 // minimalEnv 裁剪子进程环境：只留 PATH/HOME/LANG（§7.1）。

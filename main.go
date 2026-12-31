@@ -21,6 +21,7 @@ import (
 	messaging "yagent/internal/messaging"
 	tuiMsg "yagent/internal/messaging/consumers"
 	"yagent/internal/models"
+	"yagent/internal/sandbox"
 	"yagent/internal/shutdown"
 	"yagent/internal/tools"
 	"yagent/internal/tui"
@@ -142,6 +143,13 @@ func init() {
 }
 
 func main() {
+	// Linux 沙箱的 re-exec 接缝（internal/sandbox）：helper 只能有标准流输出，所以它必须
+	// 排在 RecoverPanic 与下面的 models 目录加载之前 —— 任何一行日志都会污染 bash/PTC 的
+	// stderr。用 os.Exit 而不是 return：defer 同样不该在这条路上跑。
+	if len(os.Args) > 1 && os.Args[1] == sandbox.HelperArg {
+		os.Exit(sandbox.RunHelper(os.Args[2:]))
+	}
+
 	defer util.RecoverPanic()
 
 	// 模型目录决定上下文窗口上限：优先 ~/.yagent/models.json，缺失或解析失败回退内嵌副本。

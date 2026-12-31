@@ -33,7 +33,7 @@ func TestDefaultLimitsMatchDesign(t *testing.T) {
 // TestCheckSourceValidScript 是真实 runner 的冒烟：合法脚本 check_ok（无诊断、无 error）。
 func TestCheckSourceValidScript(t *testing.T) {
 	requireRunner(t)
-	diag, err := CheckSource(context.Background(), "inventory", validScript, testManifest(), DefaultLimits())
+	diag, err := CheckSource(context.Background(), testProject, "inventory", validScript, testManifest(), DefaultLimits())
 	if err != nil {
 		t.Fatalf("CheckSource 合法脚本报错：%v", err)
 	}
@@ -47,7 +47,7 @@ func TestCheckSourceValidScript(t *testing.T) {
 func TestCheckSourceForbiddenImport(t *testing.T) {
 	requireRunner(t)
 	src := "import os\n\n\ndef main() -> None:\n    emit({\"ok\": True})\n"
-	diag, err := CheckSource(context.Background(), "inventory", src, testManifest(), DefaultLimits())
+	diag, err := CheckSource(context.Background(), testProject, "inventory", src, testManifest(), DefaultLimits())
 	if err != nil {
 		t.Fatalf("CheckSource 报错（校验失败应走 Diagnostics）：%v", err)
 	}
@@ -73,7 +73,7 @@ func TestCheckSourceForbiddenImport(t *testing.T) {
 func TestCheckSourceUnknownToolIsDiagnostic(t *testing.T) {
 	requireRunner(t)
 	src := "def main() -> None:\n    run_bash(command=\"ls\")\n    emit({\"ok\": True})\n"
-	diag, err := CheckSource(context.Background(), "inventory", src, testManifest(), DefaultLimits())
+	diag, err := CheckSource(context.Background(), testProject, "inventory", src, testManifest(), DefaultLimits())
 	if err != nil {
 		t.Fatalf("CheckSource 报错：%v", err)
 	}
@@ -95,7 +95,7 @@ func TestCheckSourceRunnerMissing(t *testing.T) {
 	runnerPathOverride = filepath.Join(t.TempDir(), "no-such-ptc_runner.py")
 	t.Cleanup(func() { runnerPathOverride = old })
 
-	_, err := CheckSource(context.Background(), "inventory", validScript, testManifest(), DefaultLimits())
+	_, err := CheckSource(context.Background(), testProject, "inventory", validScript, testManifest(), DefaultLimits())
 	if CodeOf(err) != CodeRunnerMissing {
 		t.Fatalf("期望 RunnerMissing，得到 %v", err)
 	}
@@ -122,7 +122,7 @@ func TestCheckSourceTimeout(t *testing.T) {
 	lim.Timeout = 300 * time.Millisecond
 
 	start := time.Now()
-	_, err := CheckSource(context.Background(), "inventory", validScript, testManifest(), lim)
+	_, err := CheckSource(context.Background(), testProject, "inventory", validScript, testManifest(), lim)
 	elapsed := time.Since(start)
 	if CodeOf(err) != CodeLimitExceeded {
 		t.Fatalf("期望 LimitExceeded，得到 %v", err)

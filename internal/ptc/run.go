@@ -137,7 +137,7 @@ func RunScript(ctx context.Context, projectPath, name, entry string, args map[st
 	}
 
 	// 步骤 2：state.json 的 cache_key 命中就跳过校验；未命中现跑一次并记回 state。
-	diag, curState, ran, err := ensureChecked(ctx, p, name, source, sha, m, lim)
+	diag, curState, ran, err := ensureChecked(ctx, projectPath, p, name, source, sha, m, lim)
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -163,7 +163,7 @@ func RunScript(ctx context.Context, projectPath, name, entry string, args map[st
 		return RunResult{OK: false, Stats: statsNow(), CheckRan: ran, Error: &RunError{Kind: kind, Code: kind, Message: msg, Line: line}}
 	}
 
-	sess, err := startSession(runCtx, lim, "--run")
+	sess, err := startSession(runCtx, projectPath, lim, "--run")
 	if err != nil {
 		if runCtx.Err() != nil {
 			// ctx 先到期（Start 之前就死了）：按超时算，而不是 Launch。
@@ -303,7 +303,7 @@ func handleToolCall(ctx context.Context, f frame, m Manifest, port toolspec.PTCP
 // ensureChecked 决定这次要不要跑校验（§8）：state.json 的 cache_key 与当前
 // (内容 sha256, manifest hash, validator version) 一致且上次通过 → 跳过；否则跑
 // CheckSource 并把结果记回 state。ran 表示这次真的跑了校验（缓存命中为 false）。
-func ensureChecked(ctx context.Context, p *Paths, name, source, sha string, m Manifest, lim Limits) (Diagnostics, *State, bool, error) {
+func ensureChecked(ctx context.Context, projectPath string, p *Paths, name, source, sha string, m Manifest, lim Limits) (Diagnostics, *State, bool, error) {
 	key := CacheKey(sha, m.Hash)
 	prev, err := ReadState(p)
 	if err != nil {
@@ -312,7 +312,7 @@ func ensureChecked(ctx context.Context, p *Paths, name, source, sha string, m Ma
 	if StateCacheFresh(prev, key) {
 		return Diagnostics{}, prev, false, nil
 	}
-	diag, err := CheckSource(ctx, name, source, m, lim)
+	diag, err := CheckSource(ctx, projectPath, name, source, m, lim)
 	if err != nil {
 		return Diagnostics{}, prev, false, err
 	}
@@ -382,7 +382,7 @@ func CheckScript(ctx context.Context, projectPath, name string, m Manifest, lim 
 	if err != nil {
 		return CheckResult{}, err
 	}
-	diag, _, _, err := ensureChecked(ctx, p, name, source, sha, m, lim)
+	diag, _, _, err := ensureChecked(ctx, projectPath, p, name, source, sha, m, lim)
 	if err != nil {
 		return CheckResult{}, err
 	}
@@ -426,7 +426,7 @@ func WriteScript(projectPath, name, code string, overwrite bool, lim Limits, m M
 
 	ctx := context.Background()
 	sha := sha256Hex([]byte(code))
-	diag, err := CheckSource(ctx, name, code, m, lim)
+	diag, err := CheckSource(ctx, projectPath, name, code, m, lim)
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +484,7 @@ func EditScript(projectPath, name, baseSHA string, edits []Edit, lim Limits, m M
 
 	ctx := context.Background()
 	newSHA := sha256Hex([]byte(outcome.Content))
-	diag, err := CheckSource(ctx, name, outcome.Content, m, lim)
+	diag, err := CheckSource(ctx, projectPath, name, outcome.Content, m, lim)
 	if err != nil {
 		return nil, err
 	}

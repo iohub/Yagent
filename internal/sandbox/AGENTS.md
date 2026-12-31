@@ -11,7 +11,10 @@
 
 - **不做应用层审查**：`WorkspaceGuard` 弹窗 / YOLO 仍在 `internal/tools`，YOLO 只免弹窗、不解沙箱（§8）。
 - **不 spawn 任何工具进程**：`Wrap` 只在调用方 `cmd.Start()` 之前改 `cmd.Path/Args/Env`。
-  两个调用点（`internal/tools/system_operations.go` 的前后台 `bash`、`internal/ptc/proc.go`）属后续步骤。
+  两个调用点已接线：`internal/tools/system_operations.go` 的前后台 `bash`（:63 / :108）与
+  `internal/ptc/proc.go` 的 `startSession`（:247）；两边都先问 `Engaged()`（wrap.go:82）再装策略
+  （关沙箱时写坏的显式路径不该让命令不可用）。`main.go:149` 是 Linux helper 的 `__sandbox_exec` 接缝。
+  闸门：`TestRunBashSandbox*`（internal/tools）、`TestPTCSandbox*`（internal/ptc）。
 - **不读 `[tools.sandbox]` 的 TOML**：只有 `PolicyForWorkspace/PolicyForPTC/Wrap` 读
   `config.GlobalSandbox()`；`DefaultPolicy` 是纯函数（探针刻意不用用户配置）。
 
@@ -20,7 +23,7 @@
 | 文件 | 标签 | 内容 |
 |---|---|---|
 | `policy.go` | 无 | `Policy` / `Tier` / `HelperArg` / `SpecEnv`、缺省路径表、`DefaultPolicy`、`Normalize`、`PolicyForWorkspace`、`PolicyForPTC` |
-| `wrap.go` | 无 | `Wrap`、env 白名单清洗 `scrubEnv`、`Probe` 缓存、`setProbeForTest` |
+| `wrap.go` | 无 | `Wrap`、`Engaged`（enabled && min_tier!=none，两个调用点的预判）、env 白名单清洗 `scrubEnv`、`Probe` 缓存、`setProbeForTest` |
 | `seatbelt.go` | `darwin` | `compileSBPL`、`deniedReadRoots`、`escapeSBPL`、`wrapPlatform`、`platformProbe`、`RunHelper`（stub） |
 | `linux_mock.go` | `linux` | 三者均为 mock：`platformProbe` 恒 `TierNone`、`wrapPlatform` 返回 error、`RunHelper` 返回 125 |
 

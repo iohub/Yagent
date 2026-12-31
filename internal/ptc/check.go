@@ -79,14 +79,16 @@ func (l Limits) withDefaults() Limits {
 // CheckSource 只跑 L0–L5 静态校验（不执行脚本）：spawn runner --check，发 init + source
 // 两帧，读回 check_ok / check_failed。
 //
+// projectPath 只用于装配沙箱策略与推导脚本目录（校验不读磁盘上的脚本，源文走 source 帧）。
+//
 // 失败分两类：返回的 Diagnostics 非空 = 脚本有问题（这是正常结果，交给模型改）；
 // 返回的 error 非 nil = 校验本身没跑成（RunnerMissing / LimitExceeded 超时 / Launch）。
-func CheckSource(ctx context.Context, name, source string, m Manifest, lim Limits) (Diagnostics, error) {
+func CheckSource(ctx context.Context, projectPath, name, source string, m Manifest, lim Limits) (Diagnostics, error) {
 	lim = lim.withDefaults()
 	runCtx, cancel := context.WithTimeout(ctx, lim.Timeout)
 	defer cancel()
 
-	sess, err := startSession(runCtx, lim, "--check")
+	sess, err := startSession(runCtx, projectPath, lim, "--check")
 	if err != nil {
 		if runCtx.Err() != nil {
 			// ctx 先到期（Start 之前就死了）：按超时算，而不是 Launch。

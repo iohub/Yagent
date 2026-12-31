@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"yagent/internal/sandbox"
 	"yagent/internal/supervise"
 	"yagent/internal/util"
 )
@@ -57,6 +58,12 @@ func (t *SystemOperationsTool) ExecuteRunBash(ctx context.Context, params map[st
 		// 交给用户的东西不归我们杀（见 KillLiveProcessGroups）。
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
+		// 沙箱是能力上界，不是弹窗的替代：WorkspaceGuard 放行之后子进程与 yagent 同 uid，
+		// 唯一挡得住 `cat ~/.ssh/id_rsa` 的就是这里（YOLO 也绕不过，§8）。
+		if sandboxErr := wrapBashSandbox(cmd, t.workingDir); sandboxErr != nil {
+			return sandboxFailureResult(sandboxErr), nil
+		}
+
 		if err := cmd.Start(); err != nil {
 			return map[string]interface{}{
 				"success": false,
@@ -97,6 +104,11 @@ func (t *SystemOperationsTool) ExecuteRunBash(ctx context.Context, params map[st
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 
+	// 与后台分支同一道闸（沙箱在 Wrap 里只改 Path/Args/Env，杀组与 WaitDelay 原样保留）。
+	if sandboxErr := wrapBashSandbox(cmd, t.workingDir); sandboxErr != nil {
+		return sandboxFailureResult(sandboxErr), nil
+	}
+
 	// Start/Wait 而不是 Run：硬退出用的登记表需要 pid，而它只有 Start 之后才存在。
 	var runErr error
 	if runErr = cmd.Start(); runErr == nil {
@@ -132,6 +144,37 @@ func (t *SystemOperationsTool) ExecuteRunBash(ctx context.Context, params map[st
 		result["error"] = runErr.Error()
 	}
 	return result, nil
+}
+
+// wrapBashSandbox 装配 run_bash 的策略并调 sandbox.Wrap（唯一的沙箱入口，见 internal/sandbox）。
+//
+// 沙箱没启用（enabled=false 或 min_tier="none"）时跳过策略装配：Wrap 在那两个闸门下只看
+// env 清洗，而 [tools.sandbox] 里写坏的显式路径不该让已经关掉沙箱的 run_bash 整个不可用。
+func wrapBashSandbox(cmd *exec.Cmd, workspace string) error {
+	pol := sandbox.Policy{}
+	if sandbox.Engaged() {
+		var err error
+		if pol, err = sandbox.PolicyForWorkspace(workspace); err != nil {
+			return err
+		}
+	}
+	return sandbox.Wrap(cmd, pol)
+}
+
+// sandboxFailureResult 把沙箱失败翻成工具结果：Go 层 error 必须为 nil ——
+// 模型看到的是"这条命令没跑"的回执，不是一个异常（与后台 Start 失败那条同形）。
+//
+// 文案只在缺前缀时补 "sandbox unavailable: "：Wrap 的 error 已自带完整提示
+// （含 min_tier = "none" 的降级写法），重复拼一遍只会让模型读到两段话。
+func sandboxFailureResult(err error) map[string]interface{} {
+	msg := err.Error()
+	if !strings.Contains(msg, "sandbox unavailable") {
+		msg = "sandbox unavailable: " + msg
+	}
+	return map[string]interface{}{
+		"success": false,
+		"error":   msg,
+	}
 }
 
 // detachedOutputNote 存在的理由：`&` / `nohup` 写在前台分支里时，模型以为这次失败了，
