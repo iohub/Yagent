@@ -215,7 +215,7 @@ Details: [docs/ptc-design.md](docs/ptc-design.md).
 | **Steering mid-run** | Text submitted in the TUI input while a task is running is not swallowed — it enters the **steering mailbox** on the task ctx and is injected as a user message at the next step boundary (and mid-stream), ≤8000 runes per message. Over HTTP: `POST /api/steer_task`. Nothing is cancelled or restarted. |
 | **Pause / continue** | `:pause` / `:continue` in the TUI, or `POST /api/pause_task` / `POST /api/continue_task`. Pause is a gate at step boundaries, not a context cancellation, so continuing resumes exactly where it stopped. |
 | **LLM flakiness** | Exponential retry (≤30s) per step → weighted provider fallback → circuit breaker with reset timeout. |
-| **Stalled work** | **Activity-aware timeouts** instead of a fixed deadline: heartbeats from each running tool distinguish an idle agent from a slow one (`delegate_idle_timeout` / `delegate_total_timeout`), and cancellation propagates into sub-agents. |
+| **Stalled work** | **Activity-aware timeouts** instead of a fixed deadline: heartbeats from each running tool distinguish an idle agent from a slow one (the idle timeout is derived from `[llm] timeout` as `max(10m, timeout + 5m)`, plus `delegate_total_timeout`), and cancellation propagates into sub-agents. |
 | **Lost session** | **Synchronous rollout JSONL** is the source of truth: `/resume` rebuilds conversation memory (repairing tool-call pairing), thinklink entries, per-agent token totals, compression history, model & context window, and re-adopts the blackboard. Interrupted runs raise a dialog listing unfinished plan items and dangling tool calls, and offer to continue. When replay cannot be trusted (a delegation's rollout is missing or malformed) the fallback is an explicit **degraded handoff** — `status = degraded` carrying the reasons — never a silent error. |
 | **Size bombs** | 500 MB read cap, 1500 lines / 50 KB per `read_file`, `list_dir` capped at 200 entries, 10 MB shell output, tool-result budgets, artifact offloading for oversized deliverables. |
 
@@ -296,7 +296,7 @@ go build -o yagent .    # Go only, reusing the prebuilt dist/bin
 
 You don't have to hand-edit TOML: **`./yagent setup`** opens a wizard that adds providers, tests the
 endpoint with a real request, and asks the five first-run questions (answer language, autonomy —
-yolo / full-yolo, routing, browser, per-call timeout). It writes `config.toml` comment-preservingly and nothing lands on
+off / workspace / full, routing, browser, per-call timeout). It writes `config.toml` comment-preservingly and nothing lands on
 disk until you confirm the review screen. The same wizard runs inside the TUI as **`/setup`**, and opens
 by itself on a fresh machine (template just generated, `api_key` still a placeholder, or a config that
 won't load).
@@ -307,38 +307,37 @@ it can hold a literal key), or point at your own with `-c` — that path is used
 config files can live side by side (`yagent profile list|create|delete|path|use`).
 
 ```toml
-[global.llm]
+[llm]
 use_provider = "siliconflow"
 
-[global.llm.providers.siliconflow]
+[llm.providers.siliconflow]
 model           = "deepseek-ai/DeepSeek-V3.2"
 api_base_url    = "https://api.siliconflow.cn/v1"
 api_key         = "your-api-key"
 # api_key_env   = "SILICONFLOW_API_KEY"   # or take the key from the environment
 temperature     = 0.0
 max_tokens      = 23000
-# context_window = 262144        # TUI context meter only (compression uses the model catalog)
 # api_format     = "anthropic"   # native Messages + Extended Thinking
 # reasoning_effort = "high"      # openai: passthrough · anthropic: thinking budget
 # fallback_providers = ["mimo", { provider = "local", weight = 2 }]
 
-[agents.llm.coding]              # per-agent and per-tool provider overrides
-use_provider = "local"           # agents: director / coding / repo / chat / devops / browser / meta
-[tools.llm.micro_agent]
-use_provider = "local"
+[llm.agents]                     # agent name → provider name
+coding = "local"                 # director / coding / repo / chat / devops / browser / meta
+[llm.tools]                      # tool name → provider name (outranks every agent-level setting)
+micro_agent = "local"
 
-[routing]
+[llm.routing]
 mode = "auto"                    # benchmark-scored fast/balanced/high
-[routing.baselines]
+[llm.routing.baselines]
 coding  = "high"
 repo    = "balanced"
 
-[codeseek]                       # Rust code intelligence over MCP
+[llm.codeseek]                   # Rust code intelligence over MCP
 binary_path = ""                 # empty → extracted from the embedded binary
 
-[browser]                       # Browser-Agent (needs browser-control + Chrome)
-enabled = true
-mode    = "headless"            # headless | headful | attach
+[browser]                        # Browser-Agent (needs browser-control + Chrome)
+enable = true
+mode   = "headless"              # headless | headful | attach
 ```
 
 ### Run

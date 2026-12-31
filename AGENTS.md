@@ -212,7 +212,7 @@ tool output（last-wins）交回，零 token、确定性。
 
 `internal/llm/router.go` 的 **RoutingEngine 包裹每个 Agent 的引擎**，按任务难度路由到
 fast / balanced / high；`Classify` 用 fast 模型输出 `{"tier":…}`（30s 上限，失败回落该角色 baseline）。
-`[routing] mode = "auto" | "fixed"`。**优先级：TUI 运行时覆盖 > 路由档位 > `[agents.llm.*].use_provider`。**
+`[llm.routing] mode = "auto" | "fixed"`。**优先级：TUI 运行时覆盖 > 路由档位 > `[llm.agents] <agent>`。**
 运行中换模型不需要任务空闲（`Alt+M` / `:model`），代价是几个引擎指针会被并发替换，读写必须走各自的
 getter/setter。**任何重建 Agent 引擎的地方都必须保留 `*RoutingEngine` 包装**，否则 auto-routing 静默失效
 （闸门 `internal/app/assembly_test.go:TestAgentEngineAlwaysWrapsWithRoutingEngine`）。
@@ -235,16 +235,18 @@ getter/setter。**任何重建 Agent 引擎的地方都必须保留 `*RoutingEng
 
 ### 6.5 三档上下文压缩（`internal/compression`）
 
-**阈值** = `min(模型目录 limit.context × 0.75, [enhanced_commander] context_compression_threshold)`，
-两个来源都是上限；都没值才是 120000。**provider 的 `context_window` 不参与**（只影响 TUI 进度条）。
+**阈值** = `min(120000, 模型目录 limit.context × 0.75)`（目录是上限；`YAGENT_COMPRESS_THRESHOLD` 可压过）。
+旧键 `[enhanced_commander] context_compression_threshold` 与 provider 的 `context_window` 都已删除
+（schema v2），代码里的 configured 分支恒为 0。
 判定口径 = 上一步 provider 报的 `Usage.TotalInputTokens` 打底 + 此后新增消息的本地估算；计量缺失、还没跑过
 一步、或列表被第二/三档整段重写时必须作废。判定只有一处实现 `compression.OverThreshold`，两个循环各两处
 调用点共四处——**不要再抄 `EstimateMessagesTokens(messages) > threshold`**。总开关只有
-`enable_context_compression` 一个键；第三档还要 `enable_ultimate_compression` **与**非空 thinklink store。
+`[compression] level` 一个键（`off` → 两个布尔全关；`soft` → 只开 `enable_context_compression`；
+`full` → 再加 `enable_ultimate_compression`）；第三档还要非空 thinklink store。
 
-1. **Rule**：按优先级截低价值工具结果（`deepthinking`/`design` 受保护），保留最近 `tool_result_keep_tokens`。
+1. **Rule**：按优先级截低价值工具结果（`deepthinking`/`design` 受保护），保留量取代码默认。
 2. **Emergency**：T&P 块抽进 thinklink，最近 3 条保留原文，其余 LLM 摘要，记忆重写为 `[system, one user]`。
-3. **Ultimate**：用 thinklink 日志重建（`ultimate_compression_keep_plans`，0 = 全部），最后硬截断。
+3. **Ultimate**：用 thinklink 日志重建（0 = 全部保留 T&P 块），最后硬截断。
 
 三档都发 `context_*_compressed` 事件并写 `compacted` rollout 记录（`compacted` 会替换被压过的前缀，
 这正是"指纹由读侧算"要处理的东西）。
@@ -317,9 +319,9 @@ Bubble Tea **v2**（`internal/tui`）。渲染与输入契约全部在 `internal
 `~/.yagent/config/config.toml`，命名档 = `config/<name>.toml`，缺失则用内嵌模板生成 0600，`created` 是首启判据）→ default；
 `./config/config.toml` **不是第二级查找**（只有 `UserHomeDir()` 失败才走 CWD 相对路径）；一个 profile 就是一整份文件、互不继承（`yagent profile list|create|delete|path`；plasma 子命令同样按 profile 解析路径）。
 
-**三级 Provider 覆盖**：`ResolveProvider(agent, tool)` = 工具指定 → `tools.llm.use_provider` →
-Agent 指定 → `agents.llm.use_provider` → `global.llm.use_provider`。Agent 名七个：
-`director / coding / repo / chat / devops / browser / meta`。
+**三级 Provider 覆盖**：`ResolveProvider(agent, tool)` = `[llm.tools] <tool>` → `[llm.agents] <agent>`
+→ `[llm] use_provider`。Agent 名七个：`director / coding / repo / chat / devops / browser / meta`；
+工具名四个：`thinking / deepthinking / design / micro_agent`。
 
 **运行时写回只有一个内核**：`config/persist.go` 的 `SetKeyInSection`（文本级、保注释、**永不整文件
 重编码**——那会蒸发用户注释），`Persist*` 是薄封装；provider 块写/删在 `config/setup.go`，
@@ -333,65 +335,77 @@ Agent 指定 → `agents.llm.use_provider` → `global.llm.use_provider`。Agent
 界面契约在 `internal/tui/AGENTS.md`，写回与失效键点名在 `internal/config/AGENTS.md`。
 
 ```toml
-[global.llm]
+[llm]
 use_provider = "bailian"
-[global.llm.providers.bailian]
+timeout = "10m"                 # 单次 LLM 调用预算；优先级 TUI Alt+M > 配置 > 10m
+max_retries = 5                 # 单次调用重试次数（总请求数 = 值 + 1）
+max_in_flight_requests = 8      # 进程级在飞闸门；**这里的 0 有语义（不限流）**
+stream_idle_timeout = "90s"     # 流内静默看门狗；<1s 视为写错单位 → 按未配置
+task_timeout = "30m"            # 单任务总预算（原根级 task_timeout 已搬进 [llm]）
+
+[llm.providers.bailian]
 model = "qwen3-coder"           # 必填；生效 provider 的 api_base_url + api_key 一视同仁必填
 api_base_url = "https://..."
 api_key_env = "BAILIAN_KEY"     # 或走环境变量；变量没设 → 生效 provider 启动即失败并点名
-context_window = 262144         # 只影响 TUI 进度条；压缩阈值走模型目录（§11 坑 3）
 temperature = 0.3               # 0 一律按"没配"处理
 max_tokens = 28000
 reasoning_effort = "high"       # openai 透传(+thinking)；anthropic 映射 1024/8192/24576/32000
 api_format = "anthropic"        # 默认 openai
 fallback_providers = ["deepseek", { provider = "mimo", weight = 2 }]
+# context_window 已删除：上下文窗口只走模型目录（§11 坑 3）
 
-[agents.llm]  coding.use_provider = "deepseek"
-[tools.llm]   micro_agent.use_provider = "local"    # 另有 thinking / deepthinking / design
+[llm.agents]                    # agent → provider map
+coding = "deepseek"             # 七个：director / coding / repo / chat / devops / browser / meta
+[llm.tools]                     # tool → provider map（优先级高于所有 Agent 级）
+micro_agent = "local"           # 四个：thinking / deepthinking / design / micro_agent
 
 [agent]
-director_max_steps = 100  coding_max_steps = 150  repo_max_steps = 50
-chat_max_steps = 50  devops_max_steps = 50  browser_max_steps = 200
-delegate_idle_timeout = "60s"  delegate_total_timeout = "20m"
+yolo_mode = "off"               # off | workspace | full（取代两个布尔 yolo_mode + full_yolo_mode）
+delegate_total_timeout = "20m"  # 0/没写 = 20m；负值 = 显式关掉总上限（告警）
 max_parallel_readonly_tools = 4   # 1 = 严格串行，<=0 = 默认 4，>8 钳到 8
 max_parallel_delegations = 2      # 同一套取值约定（1 = 串行）
+tool_result_max_tokens = 4000     # **显式 0 = 不做写入侧预算**；负值告警后按 0
+meta_retry_count = 5
 lang = "Chinese"                  # LLM 写字段用的语言，与 TUI 界面语言无关
 
-[llm]  timeout / max_retries(5) / step_retries / enable_fallback / fallback_max_retries(2)
-  max_in_flight_requests = 8     # 进程级在飞闸门；**这里的 0 有语义（不限流）**
-  circuit_breaker_threshold = 0  # 0 = 不启用（模板与 defaults 都是 0）；>0 才建熔断器
+[agent.max_steps]               # 六个具名 agent；没写 = 默认
+director = 100
+coding = 150
+repo = 50
+chat = 50
+devops = 50
+browser = 200
 
-[routing] mode = "auto"   [routing.baselines]  coding = "high"  repo = "balanced"
-[enhanced_commander] enable_context_compression   # 唯一压缩开关
-  context_compression_threshold / tool_result_keep_tokens(200) / enable_ultimate_compression /
-  ultimate_compression_keep_plans
+[llm.routing]                   # 原 [routing] 已搬进 [llm]
+mode = "auto"                   # auto | fixed
+[llm.routing.baselines]
+coding = "high"
+repo = "balanced"
 
-[blackboard]
-index_max_notes = 12       # **0 = 关掉索引注入**；负数/没写 = 默认
-index_line_chars = 160     # **显式 0 = 不裁剪行**；负数/没写 = 默认
-ttl = "168h"               # **"0" 或 0 = 不清理**
-summary_max_runes = 1200   # <=0 = 默认（没有"关"的语义）
-max_notes_per_board = 200  # 0/负数 = 默认
-# 不设 enabled 键：整体关闭是环境变量 YAGENT_BLACKBOARD=0
+[compression]                   # 取代整节 [enhanced_commander]
+level = "full"                  # off | soft | full
 
-[resume]
-enable = true                    # false = 不写检查点、不重放（只能从 Director 继续）
-replay_token_budget = 0          # 0 = 用模型目录阈值；超预算**降级成交接报告**而不是报错
-max_replay_messages = 2000       # **显式 0 = 不限**；负数/没写 = 默认
-degrade_on_workspace_change = "warn"   # warn | block；认不出的值必 warn 后回落
-checkpoint_workspace = true      # 超大仓库可关
-# 整体退出是 YAGENT_RESUME=0；关掉是"连写都不写"，留半套开关会制造新的无人能答的问题
-
-[blueprint]   enable / inject_into / index_max_tokens / prose_budget_tokens / export_path
-[browser] [git_checkpoint] [mcp] [[mcp.servers]] [skills] [tui.keybindings]
-            # 完整键表与默认值在 docs/config-guide.md
+[blackboard]  index_max_notes = 12   # **0 = 关掉索引注入**；负数/没写 = 默认
+[resume]      enable = true          # 整体退出是 YAGENT_RESUME=0
+[blueprint]   enable / inject_into   # 只剩这两个键
+[tools.deferred] enable / budget_tokens(2500)
+[tools.ptc]      enable / python
+[browser]  enable / binary_path / chrome_path / mode / cdp_url / dialog_policy / allowed_domains / denied_domains
+[mcp]      enable / status_line / max_tools_per_server   [[mcp.servers]]
+[skills]   enable / dirs
+[plasma]   enable / python / store / evolve_enable
+[git_checkpoint] enable / agent_branch_prefix / auto_merge_on_exit
+[llm.codeseek]   binary_path
+[tui.keybindings]
+            # 完整键表与默认值在 docs/config-guide.md / config/config.toml
 ```
 
-> **`[blueprint] export_path` 至今没有消费者**（R8 未做）。其余键各有真实消费点；默认值与
-> `internal/blueprint` 的渲染兜底常数由 `internal/config/blueprint_defaults_test.go` 钉成同源。
+> 默认值与 `internal/blueprint` 的渲染兜底常数由 `internal/config/blueprint_defaults_test.go` 钉成同源。
 > **两套取值约定别混**：并发旋钮用 1 = 串行、≤0 = 默认；而 `max_in_flight_requests`、
-> `[resume] max_replay_messages`、`[blackboard]` 三个阀门的 **0 本身有语义**，所以必须靠 **TOML 键的
-> 存在性**（`md.IsDefined` / `sectionHasDecodedKey`）区分"没写"与"写了 0"（§11 坑 26）。
+> `[agent] tool_result_max_tokens`、`[blackboard] index_max_notes`、`[tools.deferred] budget_tokens`
+> 的 **0 / 负值本身有语义**，所以必须靠 **TOML 键的存在性**区分"没写"与"写了 0"（§11 坑 26）——
+> 存在性在 raw 层用指针表达（`rawBlackboard.indexMaxNotesSet()` / `rawAgent.toolResultMaxTokensSet()` /
+> `rawLLM.maxInFlightSet()` …，nil = 没写这个键），**不要在 Config 上加非导出 presence 布尔**。
 > 环境变量急停：`YAGENT_CONCURRENCY=0`、`YAGENT_BLUEPRINT=0`、`YAGENT_BLACKBOARD=0`、`YAGENT_RESUME=0`、
 > `YAGENT_MCP=0`、`YAGENT_SKILLS=0`、`YAGENT_ARTIFACT_DISABLE=1`、`YAGENT_NOTES_ROOT`、
 > `YAGENT_COMPRESS_THRESHOLD`（只给调试：压过目录与配置，生产别用）。判据各只有一个函数，
@@ -517,7 +531,7 @@ check_test_hygiene            每个 Test* 必须能失败；裸 t.Skip 要有�
 ③ 实现旁边 `toolspec.MustRegister(Spec{Effect, Frequency, Mutates, Serial, NeedsAuth, PathParams, Trunc,
 Display, Brief, Build})`（并发/授权/截断/展示**全部派生**）→ ④ 让它进某个画像的工具面（优先靠能力标签
 自动匹配；只有委派类工具才写 `Audience`），**先看清 diff** 再 `-update` golden → ⑤ 需要 LLM 的工具用
-`client.GetToolEngine("<name>")` + `[tools.llm.<name>]` → ⑥ `internal/tools/*_test.go`，涉及循环则补
+`client.GetToolEngine("<name>")` + `[llm.tools] <name>` → ⑥ `internal/tools/*_test.go`，涉及循环则补
 `agents` 的执行循环测试。**MCP 外部工具走另一条通道**（运行期构造 Spec、不进 schemas.json / 全局注册表 /
 golden），判据见 §5.3 与 §11 坑 44。
 
@@ -545,7 +559,7 @@ golden），判据见 §5.3 与 §11 坑 44。
 
 1. 本文件之外的旧资料普遍过期：`docs/ARCHITECTURE*.md`、`README.md` 的模块图与工具数落后于代码 → 以本文件与源码为准。
 2. `dist/` 被 gitignore，但 `dist/data/models.json` 与 `dist/bin` 里的文件被跟踪：改完 `git add -f dist/...` → `internal/tools` 硬约束 15。
-3. 模型目录与 `context_window` 是两个消费者的不同口径（压缩阈值 vs TUI 进度条）→ `internal/compression` 硬约束 2/8。
+3. 模型目录是上下文窗口的**唯一**来源（`context_window` 键已删除，压缩阈值与 TUI 进度条都读目录）→ `internal/compression` 硬约束 2/8。
 4. 压缩历史上写过两个假开关（一个 AND 门 + "见 false 就写回 true"）→ `internal/compression` 硬约束 9、`internal/config` 硬约束 2。
 5. "声明 ≠ 可用"已消解：`Validate()` 双向对账 + golden 钉住每个 Agent 实拿的工具面 → `internal/toolspec` 硬约束 2/3。
 6. TUI 事件通道无重放：一次性 cmd，消费了不重新武装就永久断流 → `internal/tui` 硬约束 1。

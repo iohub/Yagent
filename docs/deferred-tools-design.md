@@ -8,7 +8,7 @@ Yagent 的工具面（tool surface）采用「目录 + 按需取回」的两级�
 |---|---|
 | 适用模块 | `internal/tools`（Surface）、`internal/agents`（执行循环）、`internal/toolspec`（工具规格）、`internal/config`（配置） |
 | 关键类型 | `Surface`、`SurfaceOptions`、`toolspec.Frequency`、`toolspec.Spec.Brief`、`ToolState` |
-| 关键配置 | `[tools.deferred] disable` / `budget_tokens`（默认 2500） |
+| 关键配置 | `[tools.deferred] enable` / `budget_tokens`（默认 2500）——schema v2 之前叫 `disable`（反义，旧名） |
 | 证据来源 | 基于仓库当前代码实测（非推断） |
 
 ---
@@ -91,13 +91,13 @@ const (
 
 ```toml
 [tools.deferred]
-disable = false        # true 时完全禁用 deferred，所有工具每步全量声明
+enable = true          # false 时完全禁用 deferred，所有工具每步全量声明（旧键是反义的 disable）
 budget_tokens = 2500   # 超出时 Warm 按声明体积降级为 Cold
 ```
 
 ```go
 type DeferredToolsConfig struct {
-    Disable      bool `toml:"disable"`
+    Disable      bool `toml:"disable"`       // 运行时字段名保留；TOML 面由 raw.go 的 enable 取反写入
     BudgetTokens int  `toml:"budget_tokens"` // 默认 2500
 }
 ```
@@ -350,7 +350,7 @@ func teachColdTool(cfg *ExecutorConfig, name string) string {
 
 ### 配置只有两个旋钮
 
-`[tools.deferred] disable` 与 `budget_tokens`（配置文件 `~/.yagent/config/config.toml`）。`disable = true` 时 `Deferred=false` 且 `LoadTool=nil`，**整体退回「所有工具每步全量声明」的历史行为** —— 这是留给排障的开关，也解释了 `hidden()` 第一行 `if !s.opts.Deferred { return false }`。没有白名单 / 黑名单机制：想强制某工具常驻，就在 `Spec.Frequency` 或 `Profile.Promote` 里声明 Hot。
+`[tools.deferred] enable` 与 `budget_tokens`（配置文件 `~/.yagent/config/config.toml`）。`enable = false`（旧键是反义的 `disable = true`）时 `Deferred=false` 且 `LoadTool=nil`，**整体退回「所有工具每步全量声明」的历史行为** —— 这是留给排障的开关，也解释了 `hidden()` 第一行 `if !s.opts.Deferred { return false }`。没有白名单 / 黑名单机制：想强制某工具常驻，就在 `Spec.Frequency` 或 `Profile.Promote` 里声明 Hot。
 
 ---
 
@@ -358,7 +358,7 @@ func teachColdTool(cfg *ExecutorConfig, name string) string {
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `[tools.deferred] disable` | `false` | `true` 时**完全禁用** deferred，所有工具每步全量声明（历史行为） |
+| `[tools.deferred] enable` | `true` | `false` 时**完全禁用** deferred，所有工具每步全量声明（历史行为）；旧键是反义的 `disable` |
 | `[tools.deferred] budget_tokens` | `2500` | 超出该预算时按声明体积把 Warm 降级为 Cold；`<= 0` 视为不启用预算降级 |
 
 无白名单 / 黑名单：所有降级决策只基于**工具声明体积**与**档位**。Hot 工具在代码层面永不降级（`applyBudget` 中 `if s.tiers[name] != toolspec.Warm { continue }`）；`load_tool` 被硬编码注册为 `Frequency: Hot`。

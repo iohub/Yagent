@@ -236,17 +236,19 @@ Director-only mechanisms:
 
 - **Un-delegated reminder**: when the model keeps answering without acting, it is reminded to
   delegate, with a quota of 3; once exhausted the turn ends with `plain_text` instead of an error.
-- **Circuit breaker**: `internal/recovery` (closed / open / half-open), threshold controlled by
-  `[llm] circuit_breaker_threshold`, **0 = disabled** (disabled by default).
+- **Circuit breaker**: `internal/recovery` (closed / open / half-open); the threshold is no longer
+  configurable — the old `[llm] circuit_breaker_threshold` key is gone, leaving the code default
+  **0 = disabled**.
 - **Activity watchdog**: every delegation is wrapped in `activity.WithIdleTimeout` (see §3.9).
-- **Per-turn budget**: `[agent] max_delegations_per_turn` (0 = unlimited),
-  `max_parallel_delegations`.
+- **Per-turn budget**: `[agent] max_parallel_delegations`; the old
+  `max_delegations_per_turn` key is gone, so `delegate_*` calls per turn are no longer gated.
 
 ### 3.3 Sub-Agent Execution Loop
 
 `RunAgentLoop(ctx, ExecutorConfig)` in `internal/agents/executor.go` is the single execution loop:
 
-1. step-level retries (`[llm] step_retries`) with exponential backoff;
+1. step-level retries (the old `[llm] step_retries` key is gone; `max_retries` is all that is left)
+   with exponential backoff;
 2. step-level compression checks (the two `OverThreshold` calls inside `executor.go`, located inside
    the retry loop);
 3. the LLM call with `llmTimeout`, its streaming callback pushed out via `ai_chunk` events;
@@ -258,7 +260,8 @@ Director-only mechanisms:
 `Surface` (`internal/tools/surface.go`) is the sub-agent's **only** source of tools (the old
 `Adapters` list is gone). The termination decision for `agent_exit` exists in exactly one place:
 `exitpolicy.Terminate` (`internal/agents/exitpolicy/exitpolicy.go`). The raw `agent_exit` arguments
-are hard-capped by `[agent] max_exit_payload_bytes` (default 32768); an over-limit payload is rejected
+are hard-capped at the code default **32768 bytes** (the old `[agent] max_exit_payload_bytes` key is
+gone; the `YAGENT_MAX_EXIT_PAYLOAD_BYTES` env var still overrides it); an over-limit payload is rejected
 with a hint telling the model to rewrite it. `exit_payload.go` parses it, and `toolresult` does the
 closing unload.
 
@@ -287,10 +290,12 @@ Planner's toolbatch call → directorToolRunner.Call (internal/agents/director_s
 - **Concurrency slots**: `max_parallel_delegations` defaults to 2, values ≤0 normalize to 2 and >8 to
   8; nested delegations (Repo → devops) own their own pool, so a parent never waits on a slot it holds
   itself. `YAGENT_CONCURRENCY=0` is the single switch that turns off concurrency at both layers.
-- **Timeouts**: when `delegate_idle_timeout` is omitted it is derived as `max(10m, [llm] timeout +
-  5m)`; `delegate_total_timeout` (omitted/0 → 20m, negative = explicitly unlimited); the queue wait
-  limit `delegate_queue_timeout` (default 10m) **only fails that one queued call** — already running
-  delegations continue and their results remain usable.
+- **Timeouts**: the delegation idle timeout is always derived from `[llm] timeout` as
+  `max(10m, timeout + 5m)` (the old `[agent] delegate_idle_timeout` key is gone);
+  `delegate_total_timeout` (omitted/0 → 20m, negative = explicitly unlimited) is the only delegation
+  timeout key left in `[agent]`; the queue wait limit is fixed at 10m (the old `delegate_queue_timeout`
+  key is gone) and **only fails that one queued call** — already running delegations continue and
+  their results remain usable.
 - **Lifecycle**: `internal/agents/delegate_lifecycle.go`, `internal/llm/delegate_lifecycle.go` and
   `internal/llm/delegate_queue_progress.go` own progress and events.
 
@@ -483,8 +488,9 @@ authorization; the `[browser]` section configures the launch parameters.
 - 6 tools `ptc_help` / `ptc_write` / `ptc_edit` / `ptc_read` / `ptc_check` / `ptc_run` (Specs in
   `internal/tools/specs_ptc.go`, implementation in `ptc_operations.go`); the host kernel lives in
   `internal/ptc` (18 entries) — **this package implements no tools and does no gating**.
-- Switches: `[tools.ptc] enabled` (default false = no tool surface contains any `ptc_*`);
-  `require_auth` (user confirmation before `ptc_run` executes), `timeout` (default 60s).
+- Switches: `[tools.ptc] enable` (default false = no tool surface contains any `ptc_*`; the old key
+  was `enabled`) and `python` (interpreter, default `python3`). `require_auth` (code default true) and
+  `timeout` are old keys that TOML no longer reads.
 - Paths: `rootDir = "/tmp/ptc"` in `internal/ptc/paths.go` (a package-level var, **not a config key**)
   → `/tmp/ptc/u<euid>/<projectID>/<name>.py`, `namePattern ^[a-z0-9_]{1,40}$` (reserved name `ptc`);
   the same directory also holds `<Dir>/.lock` and the auto-generated `<Dir>/ptc.pyi` (`RenderStub` in
@@ -514,8 +520,9 @@ authorization; the `[browser]` section configures the launch parameters.
 
 ### 4.10 Deferred Tools and load_tool
 
-The `[tools.deferred]` section: `disable` (true = emit the full declaration set at every step, no
-catalog, no `load_tool`), `budget_tokens` (per-step declaration budget, default 2500; negative = no
+The `[tools.deferred]` section: `enable` (false = emit the full declaration set at every step, no
+catalog, no `load_tool`; the old key was the inverted `disable`), `budget_tokens` (per-step
+declaration budget, default 2500; negative = no
 budget, tier only by `Frequency`). `Warm` tools over budget are demoted to `Cold` in descending order
 of declaration size. Declarations of `Cold` tools are only loaded on demand through `load_tool`;
 `flowEffects` are always `Hot`. Catalog entries come from `internal/config/deferred_tools.go` and
@@ -555,16 +562,17 @@ layer by layer; `assembly_test.go` in `app` enforces that the RoutingEngine wrap
 - `temperature = 0` always means "not set" (the field is omitted and the server default applies).
 - `max_tokens`: call-level override > provider level > omitted (required on the anthropic side,
   fallback 8192).
-- `context_window` **only affects the TUI context progress bar**; compression thresholds come from the
-  model catalog.
+- the context window comes from the model catalog only (`models.ContextWindow`) — the provider-level
+  `context_window` key is gone; the TUI progress bar and the compression thresholds read the same
+  catalog value.
 
 ### 5.3 Automatic Routing: RoutingEngine
 
 `internal/llm/router.go`: `TierFast` / `TierBalanced` / `TierHigh`, `ParseTier`, `WithTier` /
 `TierFrom` (passing a tier through ctx). `defaultBaselines`: devops = fast; repo / chat / coding /
-browser = balanced; meta / director = high (overridable via `[routing.baselines]`).
+browser = balanced; meta / director = high (overridable via `[llm.routing.baselines]`).
 
-`[routing] mode = "auto"` (an empty value is also auto) scores all configured models against the
+`[llm.routing] mode = "auto"` (an empty value is also auto) scores all configured models against the
 embedded benchmark catalog at startup and takes top = high-IQ, median = balanced, lowest = fast; every
 delegation first classifies task difficulty and then selects a tier, while `deepthinking` always uses
 the high-IQ tier. Scoring uses the strict intersection of the candidate model's benchmark entries,
@@ -577,13 +585,18 @@ points: `SetRoutingMode`, `GetRouteSnapshot`.
 
 | File | Mechanism |
 |---|---|
-| `fallback.go` | provider/model fallback chain: `fallback_providers` accepts the shorthand (declaration order) and the full form with `weight`; requires `[llm] enable_fallback = true` |
+| `fallback.go` | provider/model fallback chain: `fallback_providers` accepts the shorthand (declaration order) and the full form with `weight`; the old `[llm] enable_fallback` key is gone (see the note below) |
 | `netretry.go` | transient network error classification + exponential backoff (engine-level `max_retries`, total requests = value + 1; SDK built-in retries are disabled) |
 | `call_timeout.go` | per-call timeout (`[llm] timeout`, default 10m; runtime precedence: TUI Alt+M panel > config > 10m) |
 | `slow_call.go` | slow-call observability |
 | `stream_watchdog.go` | streaming watchdog (layered coverage of the different kinds of silence, see the streaming liveness notes under `[llm]`) |
 | `provider_error.go` | provider error classification, used by the compression predicate (`CompactionReasonProviderError`) and by the Director's `planner_provider_error.go` |
 | `inflight.go` | process-wide in-flight request cap `max_in_flight_requests` (default 8; retries and streams both hold a slot) |
+
+> ⚠️ **Known gap**: `[llm] enable_fallback` is gone from the schema, but `internal/llm/llm.go` still
+> decides whether to wrap a `FallbackEngine` on the internal field `Config.LLM.EnableFallback`, which
+> now only ever takes the `defaults.go` value `false` — so a configured `fallback_providers` list has
+> no effect. Waiting for a code-side fix (old→new mapping: [config-guide.md](./config-guide.md) §7).
 
 ### 5.5 Model Catalog models.json
 
@@ -597,9 +610,9 @@ week old. Lookup is three-level: full id → bare name → fuzzy (Levenshtein). 
 ### 5.6 Three-Level Provider Override
 
 `config.Config.ResolveProvider(agentName, toolName)` (`internal/config/config.go`):
-① `resolveToolProvider` (`[tools.llm.<tool>]`) → ② `resolveAgentProvider` (`[agents.llm.<agent>]`,
+① `resolveToolProvider` (`[llm.tools] <tool>`) → ② `resolveAgentProvider` (`[llm.agents] <agent>`,
 recognizing the seven names director / coding / repo / chat / devops / browser / meta) → ③
-`GetProvider` (`[global.llm]`'s `use_provider`). `[routing]`'s automatic routing sits on top of these
+`GetProvider` (`[llm]`'s `use_provider`). `[llm.routing]`'s automatic routing sits on top of these
 static settings; a model hand-picked in the TUI sits on top of that.
 
 ### 5.7 The scripted Engine
@@ -684,7 +697,7 @@ The runtime source of truth is `internal/protocol/agent_events.go`.
 
 | Item | Fact |
 |---|---|
-| Soft threshold | `min(model catalog limit.context × 0.75, context_compression_threshold)`; only when neither is available does it fall back to 120000. Resolution precedence: `YAGENT_COMPRESS_THRESHOLD` (debug override) → config → catalog → `DefaultContextCompressionThreshold` (120000) |
+| Soft threshold | `min(model catalog limit.context × 0.75, context_compression_threshold)`; only when neither is available does it fall back to 120000. Resolution precedence: `YAGENT_COMPRESS_THRESHOLD` (debug override) → (the old `[enhanced_commander] context_compression_threshold` key is gone, so there is no config layer and the value stays 0) → catalog → `DefaultContextCompressionThreshold` (120000) |
 | Hard threshold | `min(180000, limit.context × 0.90)` (`DefaultContextCompressionHardThreshold`); raised to the soft threshold when it falls below it |
 | API | `ResolveThreshold(model, configured)`, `ResolveThresholdInfo(model, configured) *ThresholdInfo{Soft,Hard,SoftSource,HardSource,Window}`, `ResolveThresholds`; `Source ∈ {env, configured, catalog, default, soft}` |
 | Trigger predicate | **the single implementation is `OverThreshold(messages, prefix, threshold)` in `truncate.go` (strictly greater)**; 4 call sites: two in `internal/agents/executor.go`, two in `internal/agents/director/planner_compress.go` |
@@ -704,13 +717,15 @@ Scope: Director and Repo / Coding / DevOps / Browser; **Chat and Meta are never 
 
 | Config key | Notes |
 |---|---|
-| `[enhanced_commander] enable_context_compression` | master switch (default **true**; an explicit false disables proactive compression) |
-| `[enhanced_commander] context_compression_threshold` | soft threshold override (omitted = 120000) |
-| `[enhanced_commander] tool_result_keep_tokens` | tokens kept after tier-1 truncation (default 200) |
-| `[enhanced_commander] enable_ultimate_compression` | tier-3 switch (default true; an explicit false really turns it off) |
-| `[enhanced_commander] ultimate_compression_keep_plans` | number of Thought & Plan blocks kept on rebuild (0 = all) |
+| `[compression] level` | the **only** compression switch: `off` = no compression · `soft` = tool results only · `full` = tool results + ultimate compression (default `full`) |
 | `YAGENT_COMPRESS_THRESHOLD` | debug environment variable with the highest precedence |
 | `[agent] tool_result_max_tokens` | write-side budget for a single tool result (default 4000; beyond that it lands in an artifact) |
+
+The whole `[enhanced_commander]` section is gone (`enable_context_compression` /
+`context_compression_threshold` / `tool_result_keep_tokens` / `enable_ultimate_compression` /
+`ultimate_compression_keep_plans` no longer exist): `level` folds into two booleans (see
+`normalizeCompression` in `internal/config/raw.go`) and the rest take the `internal/compression` code
+defaults (soft threshold 120000, tier-1 keeps 200 tokens, keep_plans 0 = keep all).
 
 ---
 
@@ -743,8 +758,8 @@ On the event side there is `thinklink_entry` (not registered in `protocol/agent-
 | Format | `schemaVersion = 2`: writes are always 2, reads accept 1 and 2; v2 = front-matter (JSON) + raw body (`encodeArtifact` / `decodeArtifact` / `splitFrontMatter`) |
 | ID shape | `Ref{ID, CharCount}`; IDs look like `{8-digit date}-{6-digit time}-{8-digit hex}` (`idPattern`); on-disk path `{root}/{projectID}/{id}.json`, with `projectIDPattern ^[A-Za-z0-9_]{1,128}$` to prevent directory traversal |
 | Read/write | `NewStore(root)` / `DefaultStore()`, `Save` / `SaveWithKind` / `UpdateSummary` / `Load` / `LoadMeta` / `List` / `LoadFullText` / `TotalLines`; streaming reads keep large files from being loaded whole into memory |
-| Retrieval | tools `read_artifact` (paged by `[artifact] read_max_tokens`, default 2000) and `search_artifact` (whole-answer `search_max_tokens`, default 2500, up to 200 hits) |
-| GC | `gc.go`: cleans up by `[artifact] ttl` (0 = never delete) and `max_files_per_project` (0 = no quota), both off by default; **artifacts still referenced by a note or a message are not exempt from GC** |
+| Retrieval | tools `read_artifact` (paged by a token budget, default 2000) and `search_artifact` (whole-answer default 2500, up to 200 hits); the whole `[artifact]` section is gone, so both budgets are the `internal/config/artifact.go` code defaults |
+| GC | `gc.go`: cleans up by TTL (0 = never delete) and per-project file quota (0 = no quota), both off by default (the old `[artifact] ttl` / `max_files_per_project` keys are gone); **artifacts still referenced by a note or a message are not exempt from GC** |
 | Unload points | ① a delegation result over the summary budget (`internal/agents/result.go`); ② a single tool result over `tool_result_max_tokens` (`internal/agents/toolresult/budget.go`) |
 
 ---
@@ -761,7 +776,7 @@ On the event side there is `thinklink_entry` (not registered in `protocol/agent-
 | Index constants | anchor prefix `IndexHeaderPrefix = "## Board Index ("` (idempotent detection); `DefaultIndexMaxNotes = 12`, `DefaultIndexLineChars = 160`; `IndexOptions{MaxNotes, LineChars}`, with `IndexOptionsFromConfig` translating zero semantics (`MaxNotes == 0` means **no index is generated**) |
 | Read/write API | `WriteNote(NoteInput)`, `ReadNote(boardID, ref)`, `ListNotes(boardID, agent, maxEntries)`; directories via `NotesRootDir()` / `BoardDir` / `AgentDir`; writes go through `AtomicWrite` |
 | Tool surface | `read_note` / `list_notes` (`context` family, `Warm`, `Callers: CallerAll`; `read_note` results are exempt from the result budget gate, `list_notes` is not) |
-| Config | `[blackboard] index_max_notes` (0 = no index), `index_line_chars` (0 = no clipping), `summary_max_runes` (default 1200), `ttl` (default 168h), `max_notes_per_board` (default 200) |
+| Config | TOML only reads `[blackboard] index_max_notes` (0 = no index); `index_line_chars` (160), `summary_max_runes` (1200), `ttl` (168h) and `max_notes_per_board` (200) are **removed keys** that now take code defaults |
 | Cleanup | `gc.go` reclaims by ttl and per-board quota; `context.go` produces the index context used for injection |
 
 `context_refs` in delegation arguments is **emphasis, not admission**: a reference pointing at a
@@ -780,7 +795,7 @@ non-existent note is not rejected, it is simply ignored.
 | Only write channel | `agent_exit.blueprint[]` → `internal/agents/blueprint_commit.go`; persistence happens only at the Repo/Coding completion seam |
 | Revision rotation | `revisions.go`: `RevisionsKeep = 5`, file name `20060102T150405Z-<4 random hex>.md` (lexicographic order = time order); `SaveRevision` / `ListRevisions` / `RevisionsDir`; failures only warn and never panic ("if you deleted the wrong thing there must be an Undo") |
 | Location | source of truth `~/.yagent/data/blueprint/{projectID}/blueprint.md`; the workspace copy is written only when `export_path` is non-empty, and that copy is an idempotent export that is **never a writable source** |
-| Read channel | the `read_blueprint` tool (`internal/agents/blueprint_tool.go`, `blueprint_view.go`) + permanent injection via `[blueprint] inject_into = ["director","repo","coding"]` (`index_max_tokens` default 1000, `prose_budget_tokens` default 1500) |
+| Read channel | the `read_blueprint` tool (`internal/agents/blueprint_tool.go`, `blueprint_view.go`) + permanent injection via `[blueprint] inject_into = ["director","repo","coding"]` (`[]` = inject nowhere); `index_max_tokens` (1000) and `prose_budget_tokens` (1500) are **removed keys** that now take code defaults |
 | Guards | `guard.go` (pre-write validation), `gc.go`, `display.go`, `prosepath.go` |
 | Leaf-ness | depends only on `internal/projectid` and `internal/util`, guarded by `scripts/check_blueprint_leaf.sh` |
 
@@ -866,7 +881,7 @@ Packaged by `scripts/build_plasma.sh` → `dist/bin/plasma.pyz` (sync enforced b
 | Shape | Rust submodule `codeseek/` (a standalone Cargo + TypeScript project): code indexing, semantic search, call graph |
 | Transport | MCP (stdio JSON-RPC). Every MCP tool on the server side **re-execs its own binary** to run the matching CLI subcommand: stdout/stderr are captured separately, on success only stdout is taken and `from_str`-parsed, then pretty-printed into a single text block; all logging goes to stderr so stdout stays pure JSON |
 | Distribution | `dist/bin/codeseek` is embedded by `//go:embed dist/bin/*` and extracted to `~/.yagent/bin/codeseek` at startup |
-| Config | `[codeseek] binary_path` (empty = use the extracted embedded binary; if neither exists MCP is off and agents fall back to plain file tools), `mcp_args = ["serve","--mcp"]`, `request_timeout` (seconds, ≤0 → 30) |
+| Config | `[llm.codeseek] binary_path` (empty = use the extracted embedded binary; if neither exists MCP is off and agents fall back to plain file tools); `mcp_args` / `request_timeout` / `ready_timeout` are removed keys that now take code defaults (argv `serve --mcp`) |
 | Tools exposed to the model | 6: `semantic_search`, `query_code_skeleton`, `query_code_snippet`, `find_function_callee`, `find_function_caller`, `query_call_graph` (the `RepoAll` capability bit) |
 | Index not ready | see `ErrIndexBuilding` in §14.3 |
 
@@ -875,9 +890,10 @@ Packaged by `scripts/build_plasma.sh` → `dist/bin/plasma.pyz` (sync enforced b
 `dist/bin/browser-control` (embedded, extracted to `~/.yagent/bin/`) is a separate subprocess that
 launches and controls a real Chrome (CDP). The Yagent-side wrapper is `internal/browserctl`
 (`manager.go`, `session.go`, `spawn.go`, `binary.go`, `policy.go`, `render.go`, `config.go`,
-`context.go`, `interfaces.go`). The `[browser]` section **must state `enabled` explicitly** (the
-boolean has no default), and both binaries must exist; otherwise `delegate_browser` degrades to
-"unavailable + reason + remediation hint".
+`context.go`, `interfaces.go`). `[browser] enable` defaults to **true** (schema v2 renamed the old
+`enabled` key to `enable` and dropped the "the boolean has no default, it must be stated explicitly"
+trap); `Manager.Probe` only checks that flag and whether the browser-control binary resolves. If
+either fails, `delegate_browser` degrades to "unavailable + reason + remediation hint".
 
 ### 14.3 MCP Client (internal/mcp)
 
@@ -887,7 +903,7 @@ boolean has no default), and both binaries must exist; otherwise `delegate_brows
 |---|---|
 | Transport | JSON-RPC over stdin/stdout with a subprocess only, with handshake retry backoff; **there is no HTTP/SSE transport in the code** |
 | Startup | `Manager.Start` only **spawns the subprocess synchronously**; `initialize` / `tools/list` are asynchronous, so startup never waits for MCP |
-| Config | `[mcp] enable` (kill-switch `YAGENT_MCP=0`), `startup_timeout` (limits tools/list discovery only), `reconnect_backoff` (5s doubling up to 5m), `max_reconnects` (default 3, then offline), `max_tools_per_server` (default 40, truncated by name order), `status_line`/`status_max_lines` |
+| Config | TOML only reads `[mcp] enable` (kill-switch `YAGENT_MCP=0`), `status_line` and `max_tools_per_server` (default 40, truncated by name order); `startup_timeout` / `reconnect_backoff` (5s doubling up to 5m) / `max_reconnects` (default 3, then offline) / `status_max_lines` are **removed keys** that now take code defaults |
 | Per server | `[[mcp.servers]]`: `name` (becomes the tool-name prefix, `codeseek` is reserved), `command`/`args`/`env`, `enabled`, `request_timeout`, `working_dir`, `allow_write` (write tools are **not registered at all** by default), `read_only` (names trusted as read-only even without annotations), `tools`/`exclude` whitelists |
 | Not-ready semantics | `IsAlive` only reflects `alive && !stopped`; with `initialized=false`, `CallTool` returns `ErrIndexBuilding` + `IndexBuildingMessage` immediately (suggesting `read_file`/`list_dir`/`search_by_regex`/`print_dir_tree` instead). Therefore **"index still building" and "initialize failed permanently" are indistinguishable at the client layer** |
 
@@ -1049,7 +1065,7 @@ without waiting for a graceful codeseek shutdown.
 
 | Item | Fact |
 |---|---|
-| Config struct | `Config` (`config.go`) aggregates `global.llm` / `agents.llm` / `tools.llm` / `routing` / `agent` / `llm` / `codeseek` / `mcp` / `browser` / `blackboard` / `artifact` / `resume` / `blueprint` / `skills` / `plasma` / `enhanced_commander` / `git_checkpoint` / `tui` / `task_timeout` and other sections |
+| Config struct | `Config` (`config.go`) keeps the runtime fields `Global.LLM` / `Agents.LLM` / `Tools.LLM` / `Routing` / `Agent` / `LLM` / `CodeSeek` / `MCP` / `Browser` / `Blackboard` / `Artifact` / `Resume` / `Blueprint` / `Skills` / `Plasma` / `EnhancedCommander` / `GitCheckpoint` / `TUI` / `TaskTimeout`; the **TOML surface is redefined by `raw.go`** (`[llm]` / `[agent]` / `[tools]` / `[compression]` / `[browser]` / `[mcp]` / `[skills]` / `[blackboard]` / `[resume]` / `[blueprint]` / `[plasma]` / `[git_checkpoint]` / `[tui]`) and `normalizeConfig` maps it one-to-one, filling in defaults |
 | Profiles | `profile.go`, `profile_create.go`, `active_profile.go`: **each profile is a complete `config.toml` and profiles do not inherit from each other**; the active profile is recorded in `~/.yagent/active_profile` |
 | Write-back kernel | `SetKeyInSection(path, section, key, renderedValue)` in `persist.go` — **the only runtime write-back kernel in the whole repo**: text-level replacement that preserves comments and ordering byte for byte (re-encoding the whole TOML file is forbidden); `PersistUseProvider` sits on top of it |
 | First-run setup | `setup.go`: `ProviderDraft`, `WriteProvider`, `DeleteProvider`, `providerNameRe ^[A-Za-z0-9_-]{1,64}$`, `SetupReason` (including `SetupNotNeeded`), `NeedsSetup(cfg, path, fileCreated, loadErr)` |
@@ -1229,96 +1245,87 @@ flowchart LR
 ## Appendix B. Configuration Example
 
 > The complete, fully commented key catalog is `config/config.toml`; below we list only the common
-> keys. **Key names and default values are taken from `internal/config/default_config.toml`.**
+> keys. **Key names and defaults come from `internal/config/raw.go` + `config/config.toml`
+> (schema v2).**
 
 ```toml
-task_timeout = "30m"                      # only HTTP mode is bound by it
-[global.llm]
+[llm]
 use_provider = "aliyun"
-[global.llm.providers.aliyun]
+timeout = "10m"                           # per-call LLM budget
+max_retries = 5
+max_in_flight_requests = 8                # 0 = unlimited
+stream_idle_timeout = "90s"
+task_timeout = "30m"                      # per-task budget (was the root-level task_timeout)
+[llm.providers.aliyun]
 model = "qwen3-coder-plus"
 api_base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 api_key_env = "DASHSCOPE_API_KEY"
 max_tokens = 28000
-[global.llm.providers.claude]
+[llm.providers.claude]
 model = "claude-sonnet-4-5"
 api_format = "anthropic"
 api_base_url = "https://api.anthropic.com"
 api_key_env = "ANTHROPIC_API_KEY"
 reasoning_effort = "high"                 # → thinking.budget_tokens = 24576
-[agents.llm.director]
-use_provider = "claude"
-[tools.llm.deepthinking]                  # tool-level override outranks every agent-level setting
-use_provider = "claude"
-[routing]
+[llm.agents]                              # agent → provider (was [agents.llm.<agent>])
+director = "claude"
+[llm.tools]                               # tool → provider (was [tools.llm.<tool>])
+deepthinking = "claude"                   # tool-level override outranks every agent-level setting
+[llm.routing]
 mode = "auto"                             # auto | fixed
+baselines = { director = "high" }
+[llm.codeseek]
+binary_path = ""                          # empty = use the extracted embedded binary
 [agent]
-yolo_mode = false
-director_max_steps = 100
+yolo_mode = "off"                         # off | workspace | full (replaces the two YOLO booleans)
+lang = ""
+tool_result_max_tokens = 4000             # 0 = no write-side budget
 max_parallel_readonly_tools = 4
 max_parallel_delegations = 2
-tool_result_max_tokens = 4000
-max_exit_payload_bytes = 32768
-[llm]
-timeout = "10m"
-max_retries = 5
-circuit_breaker_threshold = 0              # 0 = circuit breaker disabled
-enable_fallback = false
-max_in_flight_requests = 8
+delegate_total_timeout = "20m"
+meta_retry_count = 5
+[agent.max_steps]                         # replaces the six *_max_steps keys
+director = 100
+coding = 150
+repo = 50
+chat = 50
+devops = 50
+browser = 200
 [tools.deferred]
-disable = false
+enable = true                             # the old key was the inverted disable
 budget_tokens = 2500
 [tools.ptc]
-enabled = false                            # off → no tool surface contains ptc_*
-require_auth = true
-timeout = "60s"
-[enhanced_commander]
-enable_context_compression = true
-enable_ultimate_compression = true
-[blackboard]
-index_max_notes = 12                       # 0 = do not inject an index
-index_line_chars = 160
-summary_max_runes = 1200
-ttl = "168h"
-[artifact]
-read_max_tokens = 2000
-search_max_tokens = 2500
-ttl = "0"                                  # 0 = never collected
-max_files_per_project = 0
-[resume]
+enable = false                            # off → no tool surface contains ptc_*
+python = "python3"
+[compression]
+level = "full"                            # off | soft | full (replaces the whole [enhanced_commander])
+[browser]
 enable = true
-replay_token_budget = 0                    # 0 = use the model catalog threshold
-degrade_on_workspace_change = "warn"
-[blueprint]
-enable = true
-inject_into = ["director", "repo", "coding"]
-index_max_tokens = 1000
-prose_budget_tokens = 1500
-[skills]
-enable = true
-inject_into = ["director", "coding", "repo", "chat"]
-[plasma]
-enable = true
-store = ""                                 # empty = ~/.yagent/agents
-auto_delegate_min_grade = "verified"
-workdir_ttl = "1h"
+mode = "headless"                         # headless | headed
+denied_domains = ["localhost", "127.0.0.1", "169.254.169.254"]
 [mcp]
 enable = true
-startup_timeout = "30s"
-reconnect_backoff = "5s"
-max_reconnects = 3
+status_line = true
 max_tools_per_server = 40
-[codeseek]
-binary_path = ""                           # empty = use the extracted embedded binary
-mcp_args = ["serve", "--mcp"]
-request_timeout = 30
-[browser]
-enabled = true                             # the boolean has no default, it must be stated explicitly
-mode = "headless"
-max_chrome = 1
+[skills]
+enable = true
+dirs = []
+[blackboard]
+index_max_notes = 12                      # 0 = do not inject an index
+[resume]
+enable = true
+[blueprint]
+enable = true
+inject_into = ["director", "repo", "coding"]   # [] = inject nowhere
+[plasma]
+enable = true
+python = ""                               # empty = the python3 on PATH
+store = ""                                # empty = ~/.yagent/agents
+evolve_enable = false
 [git_checkpoint]
-enabled = true
+enable = true
 agent_branch_prefix = "agent"
+auto_merge_on_exit = false
 ```
 
 ## Appendix C. Differences from the Previous Version
@@ -1337,7 +1344,9 @@ agent_branch_prefix = "agent"
 | multiple messaging consumers | **reduced to 2** | `consumers/tui.go`, `consumers/websock.go`; ACP builds its own consumer |
 | `protocol/schema/` directory | **does not exist** | `protocol/agent-events.schema.json` + `go/` + `ts/` |
 | the built-in Meta-Agent role (the `MetaAgent` facade and the old `delegate_meta` implementation) | **removed** | `delegate_meta` is now the plasma trampoline driver; generation lives in Python |
-| the `[enhanced_commander] enable` double switch | **removed** | only `enable_context_compression` / `enable_ultimate_compression` remain |
+| Config surface: `[global.llm]` / `[agents.llm.*]` / `[tools.llm.*]` / `[routing]` / `[codeseek]` | **removed** (merged by schema v2) | one `[llm]` tree: `[llm.providers.*]`, `[llm.agents]`, `[llm.tools]`, `[llm.routing]`, `[llm.codeseek]` |
+| Config surface: the whole `[enhanced_commander]` section (including the `enable` double switch) | **removed** | `[compression] level = "off" \| "soft" \| "full"` |
+| Config surface: the whole `[artifact]` section, the six `[agent] *_max_steps` keys, `[agent] full_yolo_mode` | **removed** | budgets take code defaults; steps move to `[agent.max_steps]`; YOLO folds into the `[agent] yolo_mode` enum |
 | per-tool hot/cold configuration lists | **removed** | re-tiering only happens in `profiles.go`'s `Promote`/`Demote` |
 | nested `internal/**/AGENTS.md` | **removed** (2026-12-27) | conventions and the pitfalls index are unified in the root `AGENTS.md` |
 

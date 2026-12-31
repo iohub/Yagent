@@ -1,18 +1,17 @@
 # Yagent Configuration Guide
 
-> **Scope**: this is the user-facing reference for `config.toml` — every section, the setup wizard,
-> the provider resolution chain, failover, and scenario examples. Related deep dives:
-> - [Anthropic API configuration](./anthropic-config.md) — Claude access and Extended Thinking
-> - [LLM failover configuration](./llm-fallback-config.md) — multi-provider fallback strategies
-> - [Context compression trigger design](./compression-trigger-design.md) — how the threshold is
->   derived and measured
-> - [Pause / resume design](./pause-resume-design.md) — what the `[resume]` budget controls
-> - [OTel remote export design](./otel-remote-export-design.md) — the `OTEL_EXPORTER_OTLP_*`
->   variables of §5.13a and the OTLP/HTTP exporter behind them
+> **Scope**: the user-facing reference for `config.toml` (schema v2) — the loaded file, the setup wizard,
+> the provider resolution chain, failover, every section, and scenario examples. Related deep dives:
+> [anthropic-config.md](./anthropic-config.md) · [llm-fallback-config.md](./llm-fallback-config.md) ·
+> [ptc-design.md](./ptc-design.md) · [deferred-tools-design.md](./deferred-tools-design.md) ·
+> [otel-remote-export-design.md](./otel-remote-export-design.md).
 >
-> Every key listed here has a consumer in the code (checked 2026-10-16). Keys that were parsed but
-> never read have been deleted rather than documented: [§7](#7-removed-keys-what-to-write-instead)
-> maps each old name to what to write instead, and startup names any that are still in your file.
+> **Schema v2.** The TOML surface was rebuilt around `[llm]`, `[agent]` and `[compression]`: provider
+> definitions, per-agent / per-tool selection, routing and codeseek form one `[llm]` tree, the two old
+> YOLO booleans became one `[agent] yolo_mode` enum, `[enhanced_commander]` became `[compression] level`.
+> `internal/config/raw.go` is the field-by-field definition; `config/config.toml` the annotated catalogue;
+> `internal/config/default_config.toml` the 24-line first-run template. Every key listed here has a
+> consumer in the code; keys the schema does not know are **named on every startup** (§7).
 
 ---
 
@@ -20,191 +19,81 @@
 
 ### 1.1 Which file is loaded — one file, no layering
 
-Yagent reads **exactly one** TOML file. There is no merge between an "user layer", a "project
-layer" and a "built-in layer" (older versions of this document claimed there was). `getConfigPath()`
-in `main.go` picks the first applicable entry:
+Yagent reads **exactly one** TOML file — there is no merge between "user", "project" and "built-in"
+layers. `getConfigPath()` in `main.go` picks the first applicable entry:
 
 | Order | Path | Behaviour when missing |
 |:-----:|------|------------------------|
-| 1 | `--config` / `-c <path>` | Used verbatim; **never created**, never defaulted. A path that cannot be loaded is a startup failure — the wizard in TUI mode, otherwise the stderr report in §9 |
-| 2 | `--profile` / `-P <name>`, or `$YAGENT_PROFILE` | That profile's file: `<config-dir>/<name>.toml` (see [§1.4](#14-profiles--several-complete-config-files)). Generated from the embedded template when missing, exactly like the default profile |
-| 3 | `~/.yagent/active_profile` (written by `yagent profile use` / the TUI's `:profile`) | A missing file means "no preference": fall through to `default`. A **corrupt** file is ignored with a `slog.Warn` — it never blocks startup |
-| 4 | `default` profile → `$HOME/.yagent/config/config.toml` | Generated from the embedded template (this is the normal path) |
-| 5 | `./config/config.toml` | Reached **only** if the home-directory lookup itself fails — it is not a second-tier search, and a project-level file is never consulted on a normal machine |
+| 1 | `--config` / `-c <path>` | Used verbatim; **never created**. A path that cannot be loaded is a startup failure — the wizard in TUI mode, otherwise the stderr report of §9 |
+| 2 | `--profile` / `-P <name>`, or `$YAGENT_PROFILE` | `<config-dir>/<name>.toml` (see [§1.4](#14-profiles--several-complete-config-files)), generated from the embedded template when missing |
+| 3 | `~/.yagent/active_profile` | Missing = "no preference" → fall through to `default`. A **corrupt** file is ignored with a `slog.Warn` |
+| 4 | `default` profile → `$HOME/.yagent/config/config.toml` | Generated from the embedded template (the normal path) |
+| 5 | `./config/config.toml` | Reached **only** when the home-directory lookup itself fails — never a second-tier search |
 
-The repo's `config/config.toml` is therefore an **annotated reference catalogue**, not an active config
-layer: the file that actually runs is the one in `~/.yagent/config/`, generated from
-`internal/config/default_config.toml`. Both carry the same key set — `template_test.go` fails if either
-contains a key the schema does not read.
-
-Because a single file is loaded, a key you change in `config/config.toml` while running from
-`~/.yagent/config/config.toml` has no effect at all.
+The repo's `config/config.toml` is therefore an **annotated reference catalogue**, not an active layer:
+the file that actually runs is `~/.yagent/config/config.toml`, generated from
+`internal/config/default_config.toml`; `template_test.go` decodes both and fails on a key the schema does
+not read.
 
 ### 1.2 First-run generation
 
-When the chosen path does not exist, `config.EnsureConfigExists()` materialises the embedded template
-`internal/config/default_config.toml` with an atomic write (`.tmp` then rename), so an interrupted
-write cannot leave a half-written config. The file is created **mode `0600`** — it may hold a literal
-API key, and `config.toml` is exactly the kind of file people paste into questions whole. A later
-write-back keeps the mode of the file it found. An existing file is **never** overwritten.
-
-The generated template is deliberately *not* a usable configuration: `use_provider` points at a
-provider whose `api_key` is the placeholder `your-key`. Startup recognises that (§2.3) and opens the
-setup wizard instead of pretending to be ready — the alternative was "TUI starts fine, then the very
-first task fails in an LLM call whose error only reaches a log file".
+`config.EnsureConfigExists()` materialises the embedded template with an atomic write (`.tmp` then
+rename) and **mode `0600`** — it may hold a literal API key. An existing file is **never** overwritten.
+The template is deliberately *not* usable: its `api_key` is the placeholder `your-key`, which startup
+recognises (§2.3).
 
 ### 1.3 What changes at runtime (and gets written back)
 
-There is no configuration hot-reload: the file is parsed once at startup. (The `fsnotify` module is
-still listed in `go.mod` but no Go code imports it any more.) Three things can be changed while
-Yagent runs, and each writes its key back into the loaded file with a text-level edit that preserves
-comments and ordering (`internal/config/persist.go`):
+There is no hot reload: the file is parsed once at startup. Three controls change a value mid-session and
+write their key back with a text-level edit that preserves comments and ordering
+(`internal/config/persist.go`):
 
 | TUI control | Key written | Effect |
 |-------------|-------------|--------|
-| `/model` (also Alt+M) | `[global.llm].use_provider`, `[agents.llm.<agent>]`, `[tools.llm.<tool>]` | Immediate engine re-resolution; `deepthinking` is hot-swapped too |
-| `/timeout` | `[llm].timeout` | New global per-call timeout, takes effect from the next call |
-| `/route` | `[routing].mode` | Switches auto-routing between `auto` and `fixed` |
+| `/model` (also Alt+M) | `[llm] use_provider`, `[llm.agents] <agent>`, `[llm.tools] <tool>` | Immediate engine re-resolution; `deepthinking` is hot-swapped too |
+| `/timeout` | `[llm] timeout` | New global per-call timeout, from the next call |
+| `/route` | `[llm.routing] mode` | Switches auto-routing between `auto` and `fixed` |
 
-Anything else needs a restart.
-
-The setup wizard (§2.3) writes through the same text-level layer — `SetKeyInSection`,
-`RemoveKeyInSection`, `RemoveSection`. Values are replaced in place, never re-encoded, so your comments
-and line ordering survive; `PersistUseProvider` / `PersistRoutingMode` / `PersistLLMTimeout` are now
-thin wrappers over that one function.
-
-Keys that no longer exist are named on every startup (§7), so an old file tells you what to change
-instead of quietly ignoring what you wrote.
+`PersistUseProvider` still accepts the historical section strings its callers pass (`global.llm` /
+`agents.llm.<agent>` / `tools.llm.<tool>`) and translates them to the new targets, so a write-back never
+resurrects an old section name. Anything else needs a restart.
 
 ### 1.4 Profiles — several complete config files
 
-A **profile** is one complete `config.toml`. Switching profiles switches the whole file; nothing is
-merged, inherited or overridden between them. Two profiles that differ only in `[llm] timeout` are two
-files, and the one you did not select is never read.
+A **profile** is one complete `config.toml`: switching profiles switches the whole file, and nothing is
+merged or inherited. The built-in `default` profile is `~/.yagent/config/config.toml`; any other name
+`<name>` is `~/.yagent/config/<name>.toml` (when the home-directory lookup fails, both collapse to
+`./config/`).
 
-Layout is flat, and the default profile keeps the historical path — an existing installation needs no
-migration and sees no change without asking for one:
+**Selection order** (highest first): `--config` / `-c` (used verbatim; also passing `--profile` prints a
+warning that it is ignored) → `--profile` / `-P <name>` (capital `P`; `-p` is `--prompt`) →
+`$YAGENT_PROFILE` (an empty value counts as unset) → `~/.yagent/active_profile` → `default`.
+`active_profile` holds one bare profile name and lives in `~/.yagent/` rather than
+`~/.yagent/config/`, because every `*.toml` file there is treated as a profile. A missing or malformed
+`active_profile` is ignored with a single `slog.Warn` — a hand-edited typo must never brick startup.
+`yagent profile use default` **deletes** the file instead of writing `default`.
 
-| Profile | File |
-|---------|------|
-| `default` (built in) | `~/.yagent/config/config.toml` |
-| any name you pick | `~/.yagent/config/<name>.toml` |
-
-When the home-directory lookup fails, both collapse to `./config/config.toml` and `./config/<name>.toml`.
-
-**Selection order** (highest first):
-
-1. `--config` / `-c <path>` — used verbatim, never created. Wins over everything; if you also pass
-   `--profile`, that flag is ignored and a warning is printed so you do not think you switched.
-2. `--profile <name>` / `-P <name>` — note the capital `-P`, `-p` is `--prompt`.
-3. `$YAGENT_PROFILE` — an empty value counts as unset.
-4. `~/.yagent/active_profile` — the profile you last picked with `yagent profile use <name>` or the
-   TUI's `:profile`. A **missing** file means "no preference" (this is the compatibility path: an
-   upgrade never forces a profile on you), and an **unreadable or malformed** file is ignored with a
-   single `slog.Warn` — a hand-edited typo must never be able to brick the startup.
-5. Nothing set → `default`.
-
-`active_profile` lives in `~/.yagent/`, **not** `~/.yagent/config/`: everything with a `.toml`
-suffix in the config directory is treated as a profile, and the preference is not a profile. The file
-holds one bare profile name. `yagent profile use default` **deletes** it rather than writing
-`default` — a missing file already means "no preference", so the two states never diverge.
-
-A missing profile file is generated from the embedded template on startup, the same way the default
-profile always has been (0600, never overwriting an existing file). A **typo** in a profile name is
-therefore a new template, not an error: `yagent profile list` shows what actually exists, and the
-startup log records `profile=` next to `config_path=`.
-
-`default` is the built-in profile and **logically always exists**: it owns `config.toml`, and the
-first launch (or `yagent setup`) writes that file. On a machine where the file is still missing, the
-profile is listed anyway with a "not created yet" note — see below.
-
-**Names.** `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` — 1–64 characters, first character a letter or digit.
-Dots, slashes and backslashes are rejected, so `..`, `a/b` and `a\b` cannot escape the config
-directory, and a leading `.`/`-` cannot create a hidden or option-looking file. `default` is reserved
-for the built-in profile, and `config` is rejected as well: it would map onto `config.toml`, i.e. the
-default profile's own file. An invalid name fails at startup with exit code 2, before anything is
-loaded — there is no wizard to fall back to when the file cannot even be located.
-
-**Managing profiles** (all four are plain file operations; none of them starts the TUI, MCP or the
-agent runtime, and none re-encodes TOML — `create` copies bytes so your comments survive):
+Profile names match `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`; `default` and `config` are reserved. An invalid
+name fails at startup with exit code 2. A missing profile file is generated from the embedded template
+(0600, never overwriting), so a **typo** in a profile name yields a fresh template, not an error —
+`yagent profile list` shows what actually exists.
 
 ```bash
-yagent profile list                # * marks the profile this process would use
-yagent profile create work         # copies the default profile (or the template when there is none)
-yagent profile create lab --from work   # copies an existing profile instead
-yagent profile path work           # absolute path — scriptable, does not check existence
-yagent profile path                # the file this process would actually load
-yagent profile delete work         # refuses `default`; warns but proceeds when deleting the active one
-yagent profile use work            # select the profile the *next* launch uses (needs work.toml to exist)
-yagent profile use default         # clear the preference (removes ~/.yagent/active_profile)
+yagent profile list                  # * marks the profile this process would use
+yagent profile create work           # copies the default profile (or the template); never overwrites
+yagent profile create lab --from work
+yagent profile path work             # absolute path; does not check existence
+yagent profile delete work           # refuses `default`; warns when deleting the active one
+yagent profile use work              # what the *next* launch loads (needs work.toml to exist)
 ```
 
-`list` reads `~/.yagent/config/*.toml`. `default` is **always listed** — that is the built-in
-profile, so it shows up even where `config.toml` has not been written yet, annotated
-`(not created yet — run yagent setup)`; the first launch then creates the file. Named profiles have
-no such identity: they appear only once their file exists. The `*` follows the same precedence as
-startup; with `--config` it follows that file's name instead.
+`default` is always listed, even before `config.toml` exists (`(not created yet — run yagent setup)`).
+Inside the TUI, `:profile` opens a picker and `:profile work` switches directly; confirming does exactly
+what `yagent profile use` does, says so in the footer, and needs a restart — the TUI cannot hot-swap its
+config. `create` draws from `--from <name>`, then `default`, then the embedded template; it copies bytes
+(comments survive) and does **not** select the new profile.
 
-`path` only resolves a name to a path — it does **not** verify that the file exists (use `list` for
-that). That is deliberate: scripts compute the target path before the profile is created.
-
-`use` writes `~/.yagent/active_profile` (0600, atomic) and prints the effective path. The named
-profile must already exist (exit 1, with a hint to run `profile create`) — picking a typo would
-otherwise look like a switch while the next launch silently generates a fresh template. `default` is
-exempt: it is the built-in profile, so it works even on a machine where `config.toml` has not been
-written yet, and it stays available as the escape hatch. `use` never touches the running process.
-
-**Switching from inside the TUI.** `:profile` (or `/profile`) opens a picker; `:profile work` (or
-`/profile work`) switches directly and skips it. Keys: `↑`/`↓` or `j`/`k` move, `PgUp`/`PgDn` page, `g`/`G` jump to the first /
-last row, `1`-`9` pick a row directly, `Enter` confirms, `Esc` cancels. The active profile carries a
-`*` and the cursor starts on it. A `default` row whose file has not been written yet is annotated
-`(not created yet — run yagent setup)`, the same wording `profile list` uses.
-
-Confirming does **exactly** what `yagent profile use <name>` does — it writes the preference file —
-and then says so in the footer: `已切换为 work — 重启 yagent 生效（本次进程继续使用 default）`. The
-"this process keeps using …" half is not decoration. The TUI cannot hot-swap the config: `app.Init`
-is guarded by a `sync.Once` (one assembly per instance), `supervise.Root()` is a process-wide
-singleton, and the TUI's event channel is a one-shot command with no replay queue. Restart `yagent`
-and the new profile loads exactly as if you had started it with `-P work`.
-
-`create` draws from three sources in this order: `--from <name>`, then `default` when `config.toml`
-exists, then the embedded template. On a brand-new machine `--from default` therefore falls back to
-the template — the default file not having been written yet is not a "source does not exist" error —
-and it does **not** create `config.toml` as a side effect (`create` is not half a `setup`).
-`--from <named>` with a missing file is still an error (exit 1).
-
-**Creating from inside the TUI.** `create` is also a sub-command of the same command line, so you
-never have to drop to a shell to get a new profile:
-
-```
-:profile create work                  # copy default, or the embedded template when there is none
-:profile create work from infra       # copy an existing profile
-:profile create work --from infra     # same; --from is accepted for CLI muscle memory
-```
-
-Whitespace separates the arguments — `--from=infra` (one token) is rejected with a usage line rather
-than silently ignored, and so is a trailing `from` with no value. Both prefixes work (`:profile` and
-`/profile`), the CLI and the TUI share one implementation (`config.CreateProfile`), so the three
-sources above decide identically in both. Success names the profile, where it came from and the file
-path, e.g. `已创建配置档 work（复制自 default）: ~/.yagent/config/work.toml — 用 :profile 选中它，重启 yagent 生效`.
-
-`create` only writes a file: it does **not** select the new profile (no `active_profile` write) and
-it does not touch the running process — pick it with `:profile` afterwards and restart. An existing
-profile is never overwritten (`create` fails and says so), and an invalid name fails before anything
-is written.
-
-Exit codes match `yagent plasma`: `0` success, `2` usage problems (bad name, unknown flag, deleting
-`default`), `1` operation failures (already exists, does not exist, I/O error).
-
-**Flat layout's one sharp edge.** Every `*.toml` in `~/.yagent/config/` is treated as a profile, so a
-file kept there for other reasons shows up as one too: an existing `config-rea.toml` appears as
-profile `config-rea` and can be selected with `--profile config-rea`. If it should not be a profile,
-move it out of that directory (or into a subdirectory — only one level is scanned).
-
-**Two things profiles do not do.** There is no hot reload — the file is parsed once at startup, so
-switching requires a new process (`yagent -P work`, or `yagent profile use work` followed by a
-restart). And a profile carries no state: sessions, logs, memory and the browser profile all stay
-shared under `~/.yagent/` — only `active_profile` itself is per-selection, and it is shared too.
+A profile carries no state: sessions, logs, memory and the browser profile stay shared under `~/.yagent/`.
 
 ---
 
@@ -212,77 +101,51 @@ shared under `~/.yagent/` — only `active_profile` itself is per-selection, and
 
 ### 2.1 Minimal working configuration
 
-One provider plus the selection of it is enough:
-
 ```toml
-[global.llm]
+[llm]
 use_provider = "deepseek_v4_pro"
 
-[global.llm.providers.deepseek_v4_pro]
+[llm.providers.deepseek_v4_pro]
 model = "deepseek-v4-pro"
 max_tokens = 3000
 api_base_url = "https://api.deepseek.com/v1"
 api_key = "sk-your-key"
 ```
 
-Validation requires `use_provider`, that provider's `model`, and a non-empty `api_base_url` plus a key
-— for **every** provider, with no vendor exemption (§4.1). The key may come from `api_key_env` instead
-of the file. A literal key that still reads `your-key` counts as "not filled in" and opens the wizard
-(§2.3). Validation never contacts the endpoint; the wizard's probe does.
+Validation requires `[llm] use_provider`, at least one `[llm.providers.<name>]`, and — for the
+**effective** provider — `model`, a non-empty `api_base_url` and a key (literal or via `api_key_env`),
+with no vendor exemption (§4.1). A literal key that still reads `your-key` counts as "not filled in" and
+opens the wizard (§2.3). Validation never contacts the endpoint; the wizard's probe does.
 
 ### 2.2 Switching the default provider
 
-```toml
-[global.llm]
-use_provider = "local"   # move everything to the local model
-```
+Set `[llm] use_provider = "local"`: everything without a `[llm.agents]` / `[llm.tools]` entry follows it.
 
 ### 2.3 The setup wizard
 
-Hand-editing provider blocks is the slow path: the key has to land in the right table, and nothing in
-the file tells you whether the endpoint accepts it. The wizard configures providers plus the choices a
-first run has to make, can test the endpoint before saving, and writes comment-preservingly (§1.3).
-
 | Entry | Behaviour |
 |-------|-----------|
-| `yagent setup` | Runs the wizard on its own — no agent assembly, no MCP, no requirement that the current config loads. A broken `config.toml` is precisely when it is needed most. Without a terminal it refuses and points at this document. |
-| `/setup` in the TUI | The same wizard as a full-screen mode. Refused while a task is running or a dialog is open. |
-| Automatically at startup | When the config file was just created, when the effective provider's `api_key` is still a placeholder, or when loading/validation fails. With a terminal available in TUI mode this opens the wizard; `--prompt` and `http` have no UI to fall back on, so they get the stderr report described in §9. |
+| `yagent setup` | Runs the wizard on its own — no agent assembly, no MCP, no need for the current config to load. Without a terminal it refuses and points at this document |
+| `/setup` in the TUI | The same wizard as a full-screen mode; refused while a task is running or a dialog is open |
+| Automatically at startup | When the file was just created, when the effective provider's `api_key` is still a placeholder, or when loading/validation fails (TUI with a terminal → wizard; `--prompt` / `http` → the stderr report of §9) |
 
-Screens, in order: welcome → provider list → provider form → connectivity probe → default provider →
-first-run choices → review & write. On the list screen: `a` add, `e`/`Enter` edit, `d` delete, `t`
-probe, `c` choose the default provider.
-
-What it collects and where each answer goes:
+Screens: welcome → provider list → provider form → connectivity probe → default provider → first-run
+choices → review & write. On the list screen: `a` add, `e`/`Enter` edit, `d` delete, `t` probe, `c`
+choose the default.
 
 | Screen | Keys written |
 |--------|--------------|
-| Provider form | `[global.llm.providers.<name>]`: `model`, `api_base_url`, `api_key` **or** `api_key_env`, `api_format`, `reasoning_effort`, `max_tokens`, `context_window` |
-| Default provider | `[global.llm] use_provider` |
-| First-run choices | `[agent] lang` · `[agent] yolo_mode` + `full_yolo_mode` · `[routing] mode` · `[browser] enabled` · `[llm] timeout` |
+| Provider form | `[llm.providers.<name>]`: `model`, `api_base_url`, `api_key` **or** `api_key_env`, `api_format`, `reasoning_effort`, `max_tokens` |
+| Default provider | `[llm] use_provider` |
+| First-run choices | `[agent] lang` · `[agent] yolo_mode` · `[llm.routing] mode` · `[browser] enable` · `[llm] timeout` |
 
-Worth knowing before using it:
-
-- **Nothing is written until the review screen.** Everything before it is a queued operation; `q` exits
-  from any screen and the file stays byte-for-byte unchanged. On the review screen `Enter` applies the
-  queue in order (providers written → providers deleted → `use_provider` → first-run keys → `[llm]
-  timeout`); the first failure stops the sequence and names the operation that failed, so a partial run
-  is never reported as a success.
-- The probe is a real request — one minimal completion (no tools, 30 s ceiling, tiny `max_tokens`). On
-  failure the provider's own error text is shown verbatim, not paraphrased, because that text is what
-  you go and search for.
-- Choosing `api_key_env` for a variable that is not set in this shell is allowed and only annotated —
-  the point is that the file stays free of secrets and the next start (or the probe) reports it.
-- `temperature` is deliberately not a form field: a bare `float64` cannot tell "wrote `0.0`" from "left
-  it out", and `0` already means "not set" (§4.1). Whatever is in the file is carried over untouched.
-- A provider still referenced anywhere — `global.llm` / `agents.llm.*` / `tools.llm.*` `use_provider`,
-  or any `fallback_providers` list — **cannot be deleted**. The wizard names the reference and makes
-  you move it first rather than writing a file that fails to load on the next start.
-- Provider names must match `[A-Za-z0-9_-]{1,64}` (a dot or quote in a table name would build a nested
-  or malformed file). Renaming an existing provider is blocked: a "renamed" block is a *second* block,
-  and the old one would stay behind pretending to be the active configuration.
-- `/setup` inside a running TUI changes only the file — restart to load it; the process keeps the
-  engine it started with. `yagent setup` has no running process to conflict with.
+- **Nothing is written until the review screen**; `q` leaves the file byte-for-byte unchanged, and the
+  first failed operation stops the sequence and is named.
+- The probe is a real request (one minimal completion, 30 s ceiling); on failure the provider's own error
+  text is shown verbatim.
+- A provider still referenced by `[llm] use_provider`, `[llm.agents]`, `[llm.tools]` or any
+  `fallback_providers` **cannot be deleted** — the wizard names the reference and makes you move it.
+  `temperature` is not a form field either: `0` already means "not set" (§4.1).
 
 ---
 
@@ -290,24 +153,21 @@ Worth knowing before using it:
 
 | Section | Purpose | Required |
 |---------|---------|:--------:|
-| `[global.llm]` + `[global.llm.providers.*]` | Define LLM providers (model, endpoint, key) | **Yes** (at least one) |
-| `[agents.llm.*]` | Per-agent provider override | No |
-| `[tools.llm.*]` | Per-tool provider override (highest precedence) | No |
+| `[llm]` | `use_provider`, per-call timeout, retries, in-flight cap, stream watchdog, task budget | **Yes** |
+| `[llm.providers.<name>]` | Provider definitions (model, endpoint, key) | **Yes** (≥1) |
+| `[llm.agents]` | Per-agent provider map (7 names) | No |
+| `[llm.tools]` | Per-tool provider map (4 names, highest precedence) | No |
+| `[llm.routing]` | Auto-routing mode + per-agent baselines | No |
+| `[llm.codeseek]` | Built-in CodeSeek MCP server (`binary_path` only) | No |
+| `[agent]` + `[agent.max_steps]` | Autonomy, language, tool-result budget, concurrency, delegation watchdog, step caps | No |
 | `[tools.deferred]` | Deferred tool-schema behaviour (catalog + `load_tool`) | No |
-| `[agent]` | Agent behaviour: step caps, YOLO, delegation watchdogs | No |
-| `[llm]` | Per-call timeout, retries, breaker, failover | No |
-| `[routing]` | Benchmark-scored automatic model routing | No |
-| `[codeseek]` | CodeSeek MCP code-analysis engine | No |
-| `[mcp]` + `[[mcp.servers]]` | Generic MCP servers (lifecycle, discovery, write policy) | No |
-| `[skills]` | User skills: directories, injection sites, budgets | No |
+| `[tools.ptc]` | Programmatic tool calling switch + interpreter | No |
+| `[compression]` | Context compression level | No |
 | `[browser]` | Browser-Agent driving the external `browser-control` CLI | No |
-| `[blackboard]` | Cross-agent note board budgets | No |
-| `[artifact]` | Artifact store read/search budgets + disk cleanup | No |
-| `[resume]` | Stop / resume checkpoint and replay budgets | No |
-| `[enhanced_commander]` | Context compression | No |
+| `[mcp]` + `[[mcp.servers]]` | Generic MCP servers (lifecycle, discovery, write policy) | No |
+| `[skills]` · `[blackboard]` · `[resume]` · `[blueprint]` · `[plasma]` | Extra skill directories · note-board index · stop/resume · blueprint injection · generative agent layer | No |
 | `[git_checkpoint]` | Git checkpoint / branch lifecycle | No |
 | `[tui]` | TUI keybindings | No |
-| `task_timeout` | Global task timeout (root field, http mode only) | No |
 
 ---
 
@@ -315,133 +175,87 @@ Worth knowing before using it:
 
 ### 4.1 Provider fields
 
-Every provider lives in `[global.llm.providers.<name>]`. A provider is just a base URL plus a key,
-so any OpenAI-compatible endpoint works (DashScope, SiliconFlow, DeepSeek, Moonshot, Mistral, Z.ai,
-OpenRouter, vLLM, Ollama's OpenAI surface ...).
+Every provider lives in `[llm.providers.<name>]`. A provider is just a base URL plus a key, so any
+OpenAI-compatible endpoint works.
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
 | `model` | string | — | Required (e.g. `qwen3-coder-plus`, `deepseek-v4-pro`) |
-| `api_base_url` | string | — | Required, with no vendor exemption (see the note below); `validate()` demands it of the effective provider |
-| `api_key` | string | — | Required unless `api_key_env` supplies it. On the effective provider, a placeholder value (`your-key`, `changeme`, all-`x`, …) counts as "not filled in" and opens the wizard (§2.3) |
-| `api_key_env` | string | `""` | Name of an environment variable holding the key. Expanded into `api_key` **once, at load time**, so both engines and every other consumer read the same field — nothing has to remember "check the variable first". Unset variable: startup fails naming the variable if that provider is the effective one, otherwise a warning at startup and a failure only if it is actually used. Mutually exclusive with the literal key — the wizard drops `api_key` when you set this. There is no general `${VAR}` interpolation, deliberately: it would turn every key containing a `$` into a time bomb |
-| `temperature` | float | not sent | **`0` is treated as "not set"**: the field is a plain `float64`, so "wrote `0.0`" and "left it out" are indistinguishable, and `0` means the request omits `temperature`. Forcing greedy decoding via config is not currently possible. |
-| `max_tokens` | int | not sent | Engine-level default. Priority: per-call override > this value > field omitted. The Anthropic API requires it, so an unset value falls back to 8192. |
-| `context_window` | int | `0` | **Affects only the TUI context progress bar.** It is not used for the compression threshold (§5.9). `0`/unset = no bar. |
-| `reasoning_effort` | string | `""` | openai side: passed through verbatim, plus `thinking={type:enabled}`. anthropic side: mapped to `thinking.budget_tokens` — `low`/`medium`/`high`/`max` = 1024/8192/24576/32000, `max_tokens` is raised to budget+4096 and `temperature` forced to 1.0. An unrecognised value means "thinking off"; `budget_tokens: 0` is never sent. |
+| `api_base_url` | string | — | Required, with no vendor exemption |
+| `api_key` | string | — | Required unless `api_key_env` supplies it. A placeholder (`your-key`, `changeme`, all-`x`, …) on the effective provider counts as "not filled in" and opens the wizard (§2.3) |
+| `api_key_env` | string | `""` | Name of an environment variable holding the key. Expanded into `api_key` **once, at load time**, in `validate()`; every consumer reads the same field. An unset variable fails startup naming it when that provider is the effective one, otherwise it only warns and fails if the provider is actually used. There is no general `${VAR}` interpolation |
+| `temperature` | float | not sent | **`0` is treated as "not set"**: the field is a plain `float64`, so "wrote `0.0`" and "left it out" are indistinguishable |
+| `max_tokens` | int | not sent | Engine-level default; a per-call override wins. The Anthropic API requires it, so an unset value falls back to 8192 |
+| `reasoning_effort` | string | `""` | `low` / `medium` / `high` / `max`. openai side: passed through verbatim plus `thinking={type:enabled}`; anthropic side: mapped to `thinking.budget_tokens` (§4.6) |
 | `api_format` | string | `"openai"` | `"openai"` or `"anthropic"` (native Messages API) |
-| `fallback_providers` | array | `[]` | Failover list; needs `[llm] enable_fallback = true` |
+| `fallback_providers` | array | `[]` | Failover list: `["other"]` or `[{ provider = "another", weight = 2 }]` (§4.5) |
 
-**No vendor exemptions.** `model` + `api_base_url` + a key are required for *every* provider. This
-repo has no Bedrock-specific client, so a provider named `bedrock*` must point `api_base_url` at an
-OpenAI-compatible gateway like any other one. The old exemption was `strings.HasPrefix(effectiveProvider,
-"bedrock")` — decided by the *name*, not by `api_format` — and it enabled nothing: a real Bedrock setup
-with any other name still had both keys demanded, while a merely *named* `bedrock*` skipped the checks
-and then failed on the first call. The three keys behind it (`aws_region`, `aws_profile`,
-`model_provider`) are gone (§7).
+`context_window` is **gone**: the context window comes from the model catalog (`internal/models`). There
+is no Bedrock-specific client either — a provider named `bedrock*` points `api_base_url` at an
+OpenAI-compatible gateway like any other one; `aws_region` / `aws_profile` / `model_provider` are removed
+keys (§7).
 
 ### 4.2 Resolution chain
 
 Highest precedence first:
 
 ```
-tools.llm.<tool>.use_provider       ← per-tool override
+[llm.tools] <tool>       ← per-tool override (thinking / deepthinking / design / micro_agent)
     ↓
-tools.llm.use_provider              ← tool default
+[llm.agents] <agent>     ← per-agent override (director / coding / repo / chat / meta / devops / browser)
     ↓
-agents.llm.<agent>.use_provider     ← per-agent override
-    ↓
-agents.llm.use_provider             ← agent default
-    ↓
-global.llm.use_provider             ← global default
+[llm] use_provider       ← global default
 ```
 
-`ResolveProvider(agentName, toolName)` walks that chain; if nothing matches, startup fails with
+`ResolveProvider(agentName, toolName)` walks that chain; if nothing matches, loading fails with
 `no LLM provider configured`.
 
-### 4.3 Agent-level overrides
+### 4.3 Agent-level overrides (`[llm.agents]`)
 
-Seven agent names, all live:
+A map of agent name → provider name (`[llm.agents]` with `director = "deepseek_v4_pro"`). Seven names are
+recognised; anything else is ignored with a warning.
 
-| Agent | Section |
-|-------|---------|
-| Director | `[agents.llm.director]` |
-| Coding | `[agents.llm.coding]` |
-| Repo | `[agents.llm.repo]` |
-| Chat | `[agents.llm.chat]` |
-| DevOps | `[agents.llm.devops]` |
-| Browser | `[agents.llm.browser]` |
-| Meta | `[agents.llm.meta]` |
+### 4.4 Tool-level overrides (`[llm.tools]`)
 
-`config.getAgentOverride()` matches each of them, also under the legacy `<name>-agent` spelling.
-`[agents.llm.browser]` was added in this pass — before it, the section was reported as an undecoded key
-and silently dropped, so the Browser Agent could only be moved by the table-level `use_provider` or the
-global default.
-
-```toml
-[agents.llm.coding]
-use_provider = "deepseek_v4_pro"
-
-[agents.llm.browser]
-use_provider = "local"
-```
-
-Precedence above this static override: a model picked in the TUI at runtime outranks it, and with
-`[routing] mode = "auto"` the routing tier outranks the per-agent `use_provider` (§5.4).
-
-### 4.4 Tool-level overrides
-
-| Tool | Section |
-|------|---------|
-| thinking | `[tools.llm.thinking]` |
-| deepthinking | `[tools.llm.deepthinking]` |
-| design | `[tools.llm.design]` |
-| micro_agent | `[tools.llm.micro_agent]` |
-
-```toml
-[tools.llm.deepthinking]
-use_provider = "deepseek_v4_pro"
-timeout = "30m"
-```
-
-`timeout` is the budget for **one** isolated LLM call made by a cognitive tool, and only
-`deepthinking` / `design` consume it (`thinking` and `micro_agent` take their budget from the
-outer context). Unset or `0` → `max(10m, [llm].timeout)`; a negative value warns and is treated as
-unset. The tool budget outranks `[llm].timeout`, and the engines no longer re-wrap a context that
-already carries a deadline — so a 30m tool budget is not truncated by a 10m global default.
-A budget above `[agent] delegate_idle_timeout` is legal: the tool reports an activity heartbeat
-while it runs, so the idle watchdog keeps watching instead of killing the call. `delegate_total_timeout`
-is *not* renewable — raise it too if one tool call must finish inside a single delegation.
+A map of tool name → provider name; tool-level outranks every agent-level setting. Four names are
+recognised — `thinking`, `deepthinking`, `design`, `micro_agent` (e.g. `deepthinking = "deepseek_v4_pro"`);
+anything else is ignored with a warning.
 
 ### 4.5 Failover (`fallback_providers`)
 
-Declare alternates on a provider; when the primary call fails (429 / 5xx / timeout) the fallback
-engine tries them in order. Requires `[llm] enable_fallback = true`. Names that are not defined in
-`[global.llm.providers]` are dropped. See
-[LLM failover configuration](./llm-fallback-config.md).
+Listed on the provider itself. There is no global switch any more: `enable_fallback` and
+`fallback_max_retries` are removed — whether there is a fallback is decided by whether the provider
+lists one, and the fallback reuses `max_retries`.
 
-Shorthand (declaration order wins):
-
-```toml
-fallback_providers = ["deepseek_v4_pro", "local"]
-```
-
-Full form (higher weight first; entries without weight keep declaration order):
+> ⚠️ **Known gap in the current build**: `internal/llm/llm.go:396` still gates the `FallbackEngine` on the
+> internal `Config.LLM.EnableFallback` field, which the TOML schema can no longer set (only `defaults.go`
+> writes it, to `false`). A configured `fallback_providers` list therefore has **no effect** until that
+> code is fixed.
 
 ```toml
-fallback_providers = [
-    { provider = "deepseek_v4_pro", weight = 10 },
-    { provider = "local",           weight = 5  },
-]
+[llm.providers.aliyun]
+fallback_providers = ["deepseek_v4_pro", { provider = "local", weight = 2 }]
 ```
+
+A bare string is shorthand for `{ provider = "<name>", weight = 0 }`. Names that do not exist as a
+`[llm.providers.<name>]` are skipped. When any entry carries a non-zero `weight`, the list is sorted by
+weight (descending, stable).
 
 ### 4.6 `api_format = "anthropic"` with `reasoning_effort`
 
-`api_format = "anthropic"` switches to the native Messages API, which is what unlocks Claude Extended
-Thinking. There `reasoning_effort` is not forwarded verbatim: it selects a `thinking.budget_tokens`
-value (1024 / 8192 / 24576 / 32000), the request's `max_tokens` is raised to `budget + 4096`, and
-`temperature` is forced to `1.0` because the provider rejects other values while thinking is on.
-Details in [Anthropic API configuration](./anthropic-config.md).
+```toml
+[llm.providers.claude]
+model = "claude-sonnet-4-5"
+api_format = "anthropic"
+api_base_url = "https://api.anthropic.com"
+api_key_env = "ANTHROPIC_API_KEY"
+max_tokens = 28672
+reasoning_effort = "high"
+```
+
+`low` / `medium` / `high` / `max` map to `thinking.budget_tokens` 1024 / 8192 / 24576 / 32000. When
+thinking is on, `max_tokens` is raised to budget + 4096 (if it was not already larger) and `temperature`
+is forced to `1.0`. An unrecognised effort means thinking is off — a `budget_tokens: 0` is never sent.
 
 ---
 
@@ -451,453 +265,208 @@ Details in [Anthropic API configuration](./anthropic-config.md).
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
-| `yolo_mode` | bool | `false` | Auto-approves dangerous operations **inside the workspace** (same as `-y`) |
-| `full_yolo_mode` | bool | `false` | Full autonomy: implies yolo, allows paths outside the workspace, and removes `ask_user_for_help` (same as `-Y`) |
-| `director_max_steps` | int | `100` | Step cap for the Director loop |
-| `coding_max_steps` | int | `150` | Step cap for the Coding Agent |
-| `repo_max_steps` | int | `50` | Step cap for the Repo Agent |
-| `chat_max_steps` | int | `50` | Step cap for the Chat Agent |
-| `devops_max_steps` | int | `50` | Step cap for the DevOps Agent |
-| `browser_max_steps` | int | `200` | Step cap for the Browser Agent |
-| `meta_retry_count` | int | `5` | Retries when Meta emits invalid JSON |
-| `delegate_idle_timeout` | duration | derived | See below |
-| `delegate_total_timeout` | duration | `20m` | Hard cap per delegation (not renewable by heartbeats). `0`/omitted → `20m`, **negative = explicitly no cap** (warns at startup) |
-| `max_parallel_readonly_tools` | int | `4` | Parallelism of a read-only tool run: `≤0` → 4, `>8` clamps to 8, **`1` = strictly serial (kill switch)** |
-| `max_exit_payload_bytes` | int | `32768` | Hard byte cap on the raw `agent_exit` arguments: `0`/omitted → 32768, negative clamps to `0` (= default). The deliverable belongs in the final assistant message body; an oversized `agent_exit` is rejected with a retry hint and never executed. `YAGENT_MAX_EXIT_PAYLOAD_BYTES` (positive integer) overrides the limit |
-| `lang` | string | `""` | Conversation language. Empty injects no instruction; e.g. `"Chinese"`, `"English"` |
+| `yolo_mode` | enum | `"off"` | `off` / `workspace` / `full`. Replaces the old `yolo_mode` + `full_yolo_mode` boolean pair; an unrecognised value is treated as `off` with a warning |
+| `lang` | string | `""` | `""` = no language instruction is injected |
+| `tool_result_max_tokens` | int | `4000` | Write-side budget for one tool result. `0` = no budget; a negative value is clamped to `0` with a warning |
+| `max_parallel_readonly_tools` | int | `4` | `1` = strictly serial; `≤0` = default; `>8` clipped to 8. `YAGENT_CONCURRENCY=0` forces `1` |
+| `max_parallel_delegations` | int | `2` | Same convention (`1` = serial, `≤0` = default, `>8` clipped to 8) |
+| `delegate_total_timeout` | duration | `"20m"` | Total wall-clock cap for one delegation. `0`/omitted → `20m`; a negative value explicitly disables the cap (with a warning) |
+| `meta_retry_count` | int | `5` | Shared by Meta (retry after invalid JSON) and plasma (regenerate after a failed compile) |
 
-Step caps: `0` or an omitted key falls back to the code defaults listed above — the same numbers.
-Meta is not in this list: it is a single LLM call with no step loop, so only `meta_retry_count` means
-anything for it (`meta_max_steps` used to be normalised to 50 and read by nobody).
+`[agent.max_steps]` recognises six names; an unwritten (or `≤0`) agent takes the built-in default:
+`director = 100`, `coding = 150`, `repo = 50`, `chat = 50`, `devops = 50`, `browser = 200`. Meta is not
+in the list — it is one LLM call with no step loop. An unrecognised name is ignored with a warning.
 
-Delegation watchdogs (`activity.WithIdleTimeout`): when `delegate_idle_timeout` is unset, the idle
-threshold is **derived** as `max(10m, [llm] timeout + 5m)`; it must stay well above the longest
-heartbeat-free step (one LLM call) or healthy long reasoning gets killed. Writing a value `≤ [llm]
-timeout` warns at startup; negative values normalise to 0, i.e. back to the derived value.
-`delegate_total_timeout` measures from delegation start and is **not** renewable by heartbeats —
-that is why it defaults to `20m` instead of "off": the 30s in-flight heartbeat keeps the idle
-watchdog alive, so an agent that never finishes could otherwise hold a concurrency slot forever.
-`0`/omitted → `20m`; a **negative** value means "explicitly no cap" (unlimited wait) and warns at
-startup. If it is smaller than the idle threshold, startup warns because the total cap fires first.
-
-> **YOLO warning**: `yolo_mode = true` skips every confirmation inside the workspace, and
-> `full_yolo_mode = true` additionally opens the filesystem outside it and removes the agent's last
-> escape hatch (`ask_user_for_help`). Use in controlled environments only.
-
-CLI equivalents: `--yolo` / `-y`, `--full-yolo` / `-Y`.
-
-### 5.2 `[llm]` — inference resilience
+### 5.2 `[llm]` — inference defaults
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
-| `timeout` | duration | `10m` | Per-call LLM timeout. Runtime precedence: the global value set from `/timeout` or the Alt+M panel > this setting > `DefaultLLMCallTimeout` (10m). Overriding it at runtime writes this line back. |
-| `max_retries` | int | `5` | Engine-level retries — the request count is `max_retries + 1`. The SDK's own retries are disabled so this is the only budget. `≤0` → 5. |
-| `step_retries` | int | `0` | Step-level LLM retries, `0` = off. Applies to the Director, Meta **and every sub-agent**. This pass wired it through: `ExecutorConfig.StepRetries` had no writer anywhere in the repo, so sub-agent loops always ran with 0 no matter what was configured |
-| `circuit_breaker_threshold` | int | `0` | Consecutive failures before the breaker opens; **`0` = breaker disabled**, it is not created at all |
-| `circuit_breaker_reset_timeout` | duration | `60s` when the breaker exists | Only defaulted when `circuit_breaker_threshold > 0` |
-| `enable_fallback` | bool | `false` | Master switch for provider-level failover |
-| `fallback_max_retries` | int | follows `max_retries` | Retries inside each fallback provider |
+| `use_provider` | string | — | **Required.** The last level of the resolution chain (§4.2) |
+| `timeout` | duration | `"10m"` | Per-call LLM budget. Priority: TUI model panel value > config > 10m |
+| `max_retries` | int | `5` | Retries per call (total requests = value + 1) |
+| `max_in_flight_requests` | int | `8` | Process-wide in-flight provider call cap; **an explicit `0` = unlimited** |
+| `stream_idle_timeout` | duration | `"90s"` | In-stream silence watchdog; values `<1s` are treated as unset (a unit typo) |
+| `task_timeout` | duration | `"0s"` | Task budget for the HTTP task manager (`main.go` + `internal/http`); `0s`/omitted = off. This was a root-level key before schema v2 |
 
-### 5.3 `[tools.deferred]` — deferred tool schemas
+The resilience keys are gone — `step_retries`, `circuit_breaker_threshold`,
+`circuit_breaker_reset_timeout`, `enable_fallback`, `fallback_max_retries`, `first_byte_timeout` and
+`retry_attempt_timeout` (§7). What is left of them is fixed in code: the retry policy is `max_retries`
+alone, there is no circuit breaker, the first-byte timeout is 60 s.
 
-Each step normally carries full JSON schemas only for "Hot" tools; "Cold" tools appear in a compact
-catalog and the model pulls the full schema back with `load_tool`. This block is read by
-`internal/agents/deps.go` and therefore shapes every agent's tool surface.
-
-| Field | Type | Default | Notes |
-|-------|------|---------|-------|
-| `disable` | bool | `false` | `true` = revert to "full schema on every step": no catalog, no `load_tool`. Troubleshooting / A-B comparison. |
-| `budget_tokens` | int | `2500` | Per-step declaration budget. **Omitted or `0` → 2500**; **negative = no budget at all** (only the registry's own tiers). Over budget, Warm tools are demoted to Cold, largest declaration first. |
-
-There is no per-tool list here any more: the `hot` / `cold` arrays were parsed, logged by length, and
-read by nobody. Moving a tool between tiers is a code-side decision, made through a profile's
-`Promote` / `Demote` lists in `internal/toolspec`.
-
-### 5.4 `[routing]` — benchmark-scored automatic routing
-
-With `mode = "auto"` (an empty value also means auto), startup scores **every model configured in any
-provider** against the embedded benchmark catalog (`dist/data/models.json`) and picks three tiers:
-highest score = high-IQ, median = balanced, lowest = fast. Each delegation runs one difficulty
-classification on the fast tier, and the sub-agent executes on the tier it picked; `deepthinking`
-always uses the high-IQ tier.
-
-Scoring: the **strict intersection** of the candidates' benchmark entries,
-`ai_score = Σ(score × weight)`, where DeepSWE, SWE-Bench Pro and GPQA Diamond weigh 1.5 and
-everything else 1.0. Fewer than three scorable candidates, or an empty intersection, disables `auto`
-and falls back to fixed-provider behaviour.
+### 5.3 `[llm.routing]` — automatic role-based routing
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
-| `mode` | string | `"auto"` | `"auto"` \| `"fixed"` (`fixed` turns routing off entirely) |
-| `[routing.baselines].<agent>` | string | per-role default | Tier used when the classifier fails. Values `fast` \| `balanced` \| `high` (`mid`/`cost` normalise to balanced, `smart` to high). Recognised agents: director, coding, repo, chat, devops, browser, meta |
+| `mode` | string | `"auto"` | `auto` picks a model by task role; `fixed` turns routing off. An empty value counts as `auto`. TUI `/route` switches it at runtime and writes the line back |
+| `baselines` | map | `{}` | Overrides the role baseline per agent: `fast` / `balanced` / `high` |
 
-Default baselines without this block: `director=high`, `meta=high`, `coding=balanced`,
-`repo=balanced`, `chat=balanced`, `browser=balanced`, `devops=fast`.
+Built-in baselines: `devops = fast`; `repo` / `chat` / `coding` / `browser` = `balanced`; `meta` /
+`director` = `high`. An unrecognised tier name falls back to `balanced`.
 
-```toml
-[routing]
-mode = "auto"
-[routing.baselines]
-coding = "high"
-repo = "balanced"
-```
-
-### 5.5 `[codeseek]` — code-analysis engine
+### 5.4 `[llm.codeseek]` — built-in CodeSeek server
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
-| `binary_path` | string | `""` | Empty → extract the embedded `dist/bin` to `~/.yagent/bin/codeseek`. Neither available = MCP off, agents fall back to plain file tools |
-| `mcp_args` | array | `["serve", "--mcp"]` | MCP launch arguments |
-| `request_timeout` | int | `30` | Request timeout, seconds (`≤0` → 30) |
-| `ready_timeout` | int | `120` | Budget for **one** `initialize` handshake, seconds (`≤0` → 120). Deliberately separate from `request_timeout`: a cold index build can take minutes, and the handshake is retried up to 3 times on timeout (`2s`/`4s` backoff), so the worst case is `3 × ready_timeout + 6s` |
+| `binary_path` | string | `""` | `""` = the binary extracted from the embedded resources at startup. If neither exists the built-in server is not started and agents fall back to plain file tools. Its argv and timeouts are code defaults now |
 
-`[codeseek.knowledge]` is deleted, not merely inert. The whole knowledge injection/consolidation
-mechanism was removed on 2026-10-22: `internal/knowledge/` (whose `Inject()` had been hardcoded off),
-the repo-level KV memory + background consolidation worker, and the `consolidate_knowledge` /
-`prune_history` tools. Repository-level knowledge now travels through exactly one channel: the
-blueprint (`~/.yagent/data/blueprint/{projectID}/blueprint.md`, `[blueprint]` section, `read_blueprint`).
-Nothing in this section needs a knowledge counterpart.
+### 5.5 `[tools.deferred]` and `[tools.ptc]`
 
-### 5.5a `[mcp]` and `[[mcp.servers]]` — generic MCP servers
+| Section | Field | Type | Default | Notes |
+|---------|-------|------|---------|-------|
+| `[tools.deferred]` | `enable` | bool | `true` | `false` = the historical behaviour: every tool carries its full schema each step, no catalog, no `load_tool` |
+| `[tools.deferred]` | `budget_tokens` | int | `2500` | Per-step tool-schema budget. `0` = take the default; negative = no budget |
+| `[tools.ptc]` | `enable` | bool | `false` | Master switch for the `ptc_*` tools |
+| `[tools.ptc]` | `python` | string | `"python3"` | Interpreter used to run PTC scripts |
 
-codeseek is the first built-in server; everything else comes from `[[mcp.servers]]`.
-Tools are named `mcp__<server>__<tool>` and enter the agents' tool surfaces through the
-deferred catalog (they are always Cold; the model fetches a schema with `load_tool`).
-For a worked example with the annotation-split rules and a probe script that generates the
-block, see `docs/rea-mcp-config.md`.
+`tools.deferred.disable` / `.hot` / `.cold`, `tools.ptc.enabled` and the other `[tools.ptc]` budget keys
+are removed keys (§7); their replacement is the code default.
+
+### 5.6 `[compression]` — context compression
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
-| `enable` | bool | `true` | Whole mechanism. Kill-switch: `YAGENT_MCP=0` |
-| `startup_timeout` | duration | `"30s"` | Bound for the `tools/list` discovery step. Startup never waits for MCP: `Start` spawns the child processes synchronously and initialize/`tools/list` run in the background |
-| `reconnect_backoff` | duration | `"5s"` | First retry delay; doubles up to 5m |
-| `max_reconnects` | int | `3` | Exhausted → terminal `offline` ("gave up after N") |
-| `max_tools_per_server` | int | `40` | Sorted by name; extras dropped with an account line |
-| `status_line` | bool | `true` | Inject one MCP status line into the Director prompt |
-| `status_max_lines` | int | `8` | Server lines allowed in the status account |
+| `level` | enum | `"full"` | `off` = nothing; `soft` = tool-result compaction only; `full` = tool results **plus** the ultimate (thinklink) rebuild. An unrecognised value is treated as `full` with a warning |
 
-Each `[[mcp.servers]]` entry:
+`[compression] level` replaces the whole `[enhanced_commander]` section: the old booleans
+`enable_context_compression` / `enable_ultimate_compression` are derived from this one enum, and the
+three threshold/keep keys fell back to their code defaults (§7).
+
+### 5.7 `[browser]` — Browser-Agent
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
-| `name` | string | — | Unique, `^[a-z0-9][a-z0-9_-]{0,31}$`; becomes the tool-name prefix. `codeseek` is reserved |
-| `command` | string | — | Executable; required when enabled |
+| `enable` | bool | `true` | Old key was `enabled` |
+| `binary_path` | string | `""` | `""` = `~/.yagent/bin/browser-control` → `$PATH` |
+| `chrome_path` | string | `""` | `""` = let the CLI auto-detect Chrome/Chromium |
+| `mode` | enum | `"headless"` | `headless` / `headful` / `attach` (`attach` only connects to `cdp_url`) |
+| `cdp_url` | string | `""` | Non-empty = take over a Chrome that is already running, e.g. `http://127.0.0.1:9222` |
+| `dialog_policy` | enum | `"accept"` | `accept` / `dismiss` / `ask` |
+| `allowed_domains` | array | `[]` | Allow list |
+| `denied_domains` | array | `*.local`, `localhost`, `127.0.0.1`, `::1`, `192.168.0.0/16`, `10.0.0.0/8`, `172.16.0.0/12`, `169.254.0.0/16` | Deny list |
+
+Every other budget key (`cdp_timeout` 65 s, `command_timeout` 75 s, `idle_ttl` 15 m, `max_chrome` 1,
+`cdp_port_base` 9333, `workspace_ttl` 72 h, `max_output_bytes` 24000) is deleted and fixed in code
+(`DefaultBrowserConfig`).
+
+### 5.8 `[mcp]` and `[[mcp.servers]]` — generic MCP servers
+
+| Field | Type | Default | Notes |
+|-------|------|---------|-------|
+| `enable` | bool | `true` | Master switch. `YAGENT_MCP=0` is the kill switch |
+| `status_line` | bool | `true` | Show the MCP status line |
+| `max_tools_per_server` | int | `40` | Cap on tools taken from one server |
+| `[[mcp.servers]]` | array of tables | — | One block per external server (see below) |
+
+| Field (`[[mcp.servers]]`) | Type | Default | Notes |
+|-------|------|---------|-------|
+| `name` | string | — | Required, `^[a-z0-9][a-z0-9_-]{0,31}$`, unique, and not `codeseek` (reserved for the built-in server). It becomes the tool-name prefix `mcp__<name>__<tool>` |
+| `command` | string | — | Required when the server is enabled |
 | `args` | array | `[]` | Passed through verbatim |
-| `env` | table | `{}` | Extra environment for the child process (tokens live here) |
-| `working_dir` | string | `""` | Empty = inherit the current process directory |
-| `enabled` | bool | `true` | Omitted ≠ false: it is a pointer so "not written" and "false" differ |
-| `request_timeout` | int | `30` | Seconds (`≤0` → 30, floored in one place only) |
-| `allow_write` | bool | `false` | Write-class tools are **not registered** unless this is true |
-| `read_only` | array | `[]` | Server-side tool names trusted as read-only despite missing annotations |
-| `tools` | array | `[]` | Empty = all; non-empty = whitelist |
-| `exclude` | array | `[]` | Blacklist |
+| `env` | table | `{}` | Added to the child environment (overrides same-named entries) |
+| `working_dir` | string | `""` | `""` = inherit the current process's directory |
+| `request_timeout` | int (seconds) | `30` | Per-request deadline; `≤0` → 30 |
+| `enabled` | bool | `true` | `false` = keep the block but do not start it |
+| `allow_write` | bool | `false` | Write tools never enter an agent's surface unless this is true |
+| `read_only` | array | `[]` | Extra tool names known to be read-only (no auth prompt, may run in parallel) |
+| `tools` / `exclude` | array | `[]` | Whitelist (empty = all) / blacklist, matched on the server's tool names |
 
-Because discovery is asynchronous, a server that is still initializing shows up as
-`starting — initializing, tools not discovered yet` and its tools appear from the next
-delegation onward. codeseek is the case that motivated this: a cold start builds an index
-and can take minutes, and a startup that waited for it made the terminal hang.
+`startup_timeout` / `reconnect_backoff` / `max_reconnects` / `status_max_lines` are removed keys with code
+defaults (§7).
 
-A tool with no `annotations` is treated as a **write** tool (serial + authorization required).
-Read-only tools are parallel-safe; write tools additionally need `allow_write = true` because
-they are third-party processes the workspace guard cannot inspect (they have no path parameters).
+### 5.9 `[skills]`, `[blackboard]`, `[resume]`, `[blueprint]`, `[plasma]`
 
-### 5.5b `[skills]` — user-authored procedures
+| Section | Field | Type | Default | Notes |
+|---------|-------|------|---------|-------|
+| `[skills]` | `enable` | bool | `true` | `YAGENT_SKILLS=0` is the kill switch |
+| `[skills]` | `dirs` | array | `[]` | Extra skill directories; the user-level and project `.yagent/skills` directories are always in |
+| `[blackboard]` | `index_max_notes` | int | `12` | Notes in the injected board index; **an explicit `0` turns index injection off** |
+| `[resume]` | `enable` | bool | `true` | Stop / resume. `YAGENT_RESUME=0` disables checkpoints and replay completely |
+| `[blueprint]` | `enable` | bool | `true` | `YAGENT_BLUEPRINT=0` is the kill switch |
+| `[blueprint]` | `inject_into` | array | `["director", "repo", "coding"]` | The only three injection sites. An explicit `[]` = inject nowhere; an unknown name is dropped with a warning |
+| `[plasma]` | `enable` | bool | `true` | `YAGENT_PLASMA=0` is the kill switch |
+| `[plasma]` | `python` | string | `""` | `""` = the `python3` on `$PATH` |
+| `[plasma]` | `store` | string | `""` | `""` = `~/.yagent/agents` |
+| `[plasma]` | `evolve_enable` | bool | `false` | Offline evolver switch |
 
-A skill is `<dir>/<name>/SKILL.md` (directory layout, wins on name collision) or `<dir>/<name>.md`
-(flat, legacy). Front-matter is JSON inside `---` fences; a flat `key: value` / `key: a, b` subset is
-accepted as a fallback. Without front-matter the first body line (minus `#`) becomes the description.
+Every other key of these sections (`blackboard.index_line_chars`, `resume.replay_token_budget`,
+`blueprint.index_max_tokens`, `plasma.auto_delegate_min_grade`, …) is a removed key (§7).
 
-| Field | Type | Default | Notes |
-|-------|------|---------|-------|
-| `enable` | bool | `true` | Whole mechanism. Kill-switch: `YAGENT_SKILLS=0` |
-| `dirs` | array | `[]` | Extra directories, applied after `~/.yagent/skills` and `.yagent/skills` |
-| `inject_into` | array | `["director","coding","repo","chat"]` | Which agents get the catalog. `[]` = inject nowhere |
-| `catalog_max_tokens` | int | `600` | Catalog budget; truncation marker is written into the text |
-| `catalog_line_chars` | int | `120` | Per-line description cap (runes) |
-| `body_max_tokens` | int | `4000` | `use_skill` body budget; longer bodies paginate via `offset` |
-
-Directories are **merged** (user → project → `dirs`, later wins), and every override/rejection
-appears in one account line at startup and in `/skills`. The catalog is a stable system-prompt
-prefix; the body is fetched on demand with `use_skill`. A skill's `allowed-tools` is **advisory**:
-it is printed back to the model and never enforced.
-
-### 5.6 `[browser]` — Browser-Agent
-
-The Browser Agent drives a real Chrome through the external `browser-control` CLI; Go never speaks
-CDP itself.
-
-> **Section-presence trap**: whether this section counts as "configured" is decided by *at least one
-> key the current schema recognises* — and `enabled` is never defaulted. **If you write this section,
-> write `enabled` too**, otherwise the browser capability is silently off. Legacy keys from the old
-> stack (`headless`, `browser_path`, ...) are named in a startup warning and ignored, as is the
-> deleted `enable_skills`.
+### 5.10 `[git_checkpoint]`
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
-| `enabled` | bool | `true` (only when the section is absent) | Off → `delegate_browser` degrades to "unavailable + reason + how to fix it" |
-| `binary_path` | string | `""` | Lookup order: this value → `~/.yagent/bin/browser-control` → `$PATH`; none found = capability off |
-| `chrome_path` | string | `""` | Empty → `browser-control` auto-detects Chrome/Chromium |
-| `mode` | string | `"headless"` | `headless` \| `headful` \| `attach` (attach connects only, reusing a signed-in browser) |
-| `cdp_url` | string | `""` | Required with `mode = "attach"`, e.g. `http://127.0.0.1:9222`; missing is an error |
-| `cdp_port_base` | int | `9333` | First auto-launch port, incremented until free. Deliberately avoids 9222/9223 — upstream hard-scans those two when no CDP env var is set |
-| `cdp_timeout` | duration | `65s` | Upstream's internal CDP round-trip budget; must cover the longest wait (`browser_wait` up to 60s); its factory default is only 15s. Lower values warn and floor at 65s |
-| `command_timeout` | duration | `75s` | Per tool-call cap; must exceed `cdp_timeout` or it is raised to `cdp_timeout + 10s`, otherwise the outer layer kills the process before the model sees the upstream reason |
-| `idle_ttl` | duration | `15m` | Close the Chrome we started after this much idleness (attached browsers are never closed) |
-| `max_chrome` | int | `1` | Max Chrome instances in this process |
-| `workspace_root` | string | `""` | Empty → `~/.yagent/data/browser` |
-| `workspace_ttl` | duration | `72h` | Expired workspace cleanup (traces and screenshots included) |
-| `max_output_bytes` | int | `24000` | Output budget handed to the model (stdout and stderr clipped separately) |
-| `dialog_policy` | string | `"accept"` | `accept` \| `dismiss` \| `ask` |
-| `allowed_domains` | array | `[]` | Allowlist; empty = no restriction on the public internet |
-| `denied_domains` | array | local + RFC-1918 ranges | Supports `*.domain` and CIDR. `file://` and private ranges are denied by default |
-| `profile_dir` | string | `""` → `~/.yagent/data/browser-profile` | Empty = the built-in shared profile, which keeps login state across tasks. A custom value must be absolute; it must live outside `workspace_root` or TTL cleanup would take the login state with it |
+| `enable` | bool | `true` | Old key was `enabled` |
+| `agent_branch_prefix` | string | `"agent"` | Prefix of the agent branch created per task |
+| `auto_merge_on_exit` | bool | `false` | Squash-merge the agent branch on exit |
 
-Browser workspaces land under `{workspace_root}/{delegation}/.browser-control/`; the CLI's state
-directory is CWD-relative, so every call goes through `internal/browserctl` with `cmd.Dir` set. Do
-not spawn `browser-control` from elsewhere.
-
-### 5.7 `[blackboard]` — cross-agent note board
-
-Each delegation's result is written as a note at
-`~/.yagent/notes/{boardID}/{agent}/*.md`; later delegations get those conclusions through
-`context_refs` plus the **automatically injected index**. Full design:
-[blackboard-handoff-design.md](./blackboard-handoff-design.md).
-
-| Field | Type | Default | Notes |
-|-------|------|---------|-------|
-| `index_max_notes` | int | `12` | Max notes listed in the index. **`0` = index injection off** (emergency valve); negative or omitted = default |
-| `index_line_chars` | int | `160` | Per-line rune budget. **Explicit `0` = do not clip lines**; negative or omitted = default |
-| `summary_max_runes` | int | `1200` | Handoff summary budget handed to the Director (same source as the ContextPack excerpt); `≤0` = default |
-| `ttl` | duration | `"168h"` | Delete a whole board directory after this long untouched. **`"0"` or `0` = never clean up**; negative is clamped to 0 |
-| `max_notes_per_board` | int | `200` | Newest notes kept per board; older ones are deleted. `0` or negative = default — this key has no "off" meaning, raise it with a bigger number |
-
-**Why presence, not zero values**: three keys here have a meaningful `0` (off index / no line clip /
-no TTL cleanup) while "section absent" also decodes to `0`. The code therefore consults
-`toml.MetaData.IsDefined` for those keys, and treats a section containing only unrecognised keys as
-absent — so a missing `index_max_notes` never silently switches the index off. Unrecognised keys in
-this section are named in a startup warning.
-
-**The master switch is not here**: the whole board is disabled with `YAGENT_BLACKBOARD=0` (no writes,
-no reads, no index injection). There is deliberately no `[blackboard] enabled` key — a boolean zero
-value would silently disable a new capability, exactly the hole `[browser] enabled` fell into.
-`YAGENT_NOTES_ROOT` overrides the notes root.
-
-Index size ceiling = `index_max_notes × index_line_chars` (1920 runes by default), and it is injected
-**every** Director round plus every delegation prefix — a standing cost. Trim `index_max_notes` if it
-feels expensive, or set it to `0` to switch the index off.
-
-### 5.7a `[artifact]` — artifact store budgets and cleanup
-
-Oversized sub-agent results and tool outputs are offloaded to the artifact store
-(`~/.yagent/data/artifacts/{projectID}/{id}.json`, v2 front-matter + raw body) and read back with
-`read_artifact` / `search_artifact`. Both tools are `ResultBudgetExempt` (they never pass through the
-write-side result gate), so each carries its own budget from this section.
-
-| Field | Type | Default | Notes |
-|-------|------|---------|-------|
-| `read_max_tokens` | int | `2000` | Token budget for **one** `read_artifact` page (the header line and the `[more: ...]` footer do not count against it). **Explicit `0` = legacy rune budget** (24000 runes, 4000 per line) — the kill switch; negative or omitted = 2000 |
-| `search_max_tokens` | int | `2500` | Token budget for the **whole** `search_artifact` answer (block headers/footers included). **Explicit `0` = no token cap** (still capped at 200 matches); negative or omitted = 2500 |
-| `ttl` | duration | `"0"` | Delete an artifact once it is older than this, at startup. **`"0"` or `0` = never delete** (the default); negative is clamped to 0. Age is measured from the artifact's **own** creation time (ID timestamp → front-matter `created_at` → file mtime) — *not* the project dir mtime, which every new write refreshes |
-| `max_files_per_project` | int | `0` | Keep only the newest N artifacts per project dir; oldest (by ID, i.e. by time) are deleted first. **`0` = no quota** (the default); negative is clamped to 0 |
-
-Both cleanup knobs are **off by default**, and the GC has no notion of references: an artifact still
-pointed at by a blackboard note (`artifact_ids`), a replayed message, or an `AgentResult.ArtifactRef`
-is deleted just the same (a later `read_artifact` then reports not found). Garbage collection runs
-once at startup inside `internal/app`'s `initOnce.Do`, next to `blackboard.GC`; a failure is only a
-`slog.Warn` and never blocks startup. `YAGENT_ARTIFACT_DISABLE=1` is the master switch — it stops
-writes *and* cleanup; `YAGENT_ARTIFACT_ROOT` relocates the store (cleanup uses the same root).
-
-`read_max_tokens = 0` and `search_max_tokens = 0` both mean something an omitted key does not, so
-those two are resolved by TOML **key presence**; `ttl` / `max_files_per_project` need no such marker
-because their default is already `0` = off.
-
-### 5.8 `[resume]` — stop / resume budgets
-
-Layer B of pause-resume: checkpoints recorded at a stop, and rollout replay on resume. Full design:
-[pause-resume-design.md](./pause-resume-design.md).
-
-| Field | Type | Default | Notes |
-|-------|------|---------|-------|
-| `enable` | bool | `true` | Off = no checkpoints written, no replay; a stopped task can only continue from the Director. **WARNING: writing this section without `enable = true` switches the mechanism off** — `enable` is not re-defaulted once the section exists |
-| `replay_token_budget` | int | `0` | Token ceiling for the replayed context; `0` = the model catalog's threshold. Over budget is not an error — it degrades to a handoff report. Negative → 0 |
-| `max_replay_messages` | int | `2000` | Max messages rebuilt. **Explicit `0` = unlimited**; negative or omitted = 2000 |
-| `degrade_on_workspace_change` | string | `"warn"` | `warn` = HEAD moved but replay proceeds, with a degradation note; `block` = refuse replay and emit the handoff report. An unrecognised value warns, then falls back to `warn` |
-| `checkpoint_workspace` | bool | `true` | Run `git status` at stop and record worktree facts in the checkpoint (switch off on enormous repos) |
-
-`warn` is the default rather than `block` because HEAD always moves after a pull or a machine switch;
-blocking by default would disable layer B in its main scenario. To opt out of the whole mechanism use
-`YAGENT_RESUME=0` — off means not even writing checkpoints, because a half-enabled switch turns "why
-does this rollout have no checkpoint" into a new question nobody can answer.
-
-### 5.9 `[enhanced_commander]` — context compression
-
-Three tiers, all in `internal/compression`:
-
-1. **Rule** — `TruncateToolResultsToBudget`: cut low-value tool results first by priority, keeping
-   `tool_result_keep_tokens` per result. Results marked `TruncProtected` are never truncated
-   (`deepthinking`, `design`, and the `load_tool` catalog entry itself).
-2. **Emergency** — move Thought & Plan blocks into thinklink, keep the last 3 messages verbatim,
-   summarise the rest through an LLM, rewrite memory as `[system, one user]`.
-3. **Ultimate** — if still over budget, rebuild the context from the thinklink log.
-
-Trigger measure = the previous step's provider-reported input tokens plus local estimates for messages
-added since (a provider-side count is trusted; missing or rewritten history invalidates it and falls
-back to full local estimation, which is the pre-change behaviour).
-
-Threshold = `min(model catalog limit.context × 0.75, context_compression_threshold)` — **both are
-ceilings**: the catalog answers "how much this model holds", the config answers "how much I am
-willing to pay". Omitted or `≤0` = catalog only; if neither gives a value, 120000. The provider's
-`context_window` plays no part in this path (it only drives the TUI bar).
-
-| Field | Type | Default | Notes |
-|-------|------|---------|-------|
-| `enable_context_compression` | bool | `false` | The **single** switch for all three tiers. There used to be a second boolean, `[enhanced_commander] enable`, that the code ANDed with this one — it is deleted, so writing one key no longer silently does nothing |
-| `context_compression_threshold` | int | none | Caps the catalog-derived threshold (see above) |
-| `tool_result_keep_tokens` | int | `200` | Tokens kept per tool result after tier-1 truncation (`0`/omitted → 200) |
-| `enable_ultimate_compression` | bool | `true` **when the key is absent** | Tier 3. `validate()` used to write `true` back whenever it saw `false`, which made tier 3 impossible to switch off; the value is respected now. Since the default is "on" while Go's zero value is `false`, the distinction is decided by **TOML key presence**: omit the key → on, write `false` → off |
-| `ultimate_compression_keep_plans` | int | `0` | Thought & Plan blocks kept when rebuilding; `0` = keep all. Reaches the Director and every compressed sub-agent — the Coding side used to hardcode `0`, so a configured value never got there |
-
-Delegation depth is not configurable: `max_delegation_depth` was normalised to 3 and read by nobody.
-
-Scope: Director + Repo / Coding / DevOps / Browser. Chat and Meta are never compressed.
-
-Debug valve: `YAGENT_COMPRESS_THRESHOLD`, when set, *is* the threshold and bypasses both the catalog
-and the config (re-read on every call, invalid values fall back silently). Never use it in production
-— compression would fire before the model is actually full, throwing away context.
-
-### 5.10 `[git_checkpoint]` — checkpoint and branch lifecycle
-
-Checkpoints are created by the agent itself, at milestones, through the `git_checkpoint_create` tool.
-
-| Field | Type | Default | Notes |
-|-------|------|---------|-------|
-| `enabled` | bool | `true` (only when the section is absent) | Master switch (the workspace must also be a git repo) |
-| `agent_branch_prefix` | string | `"agent"` | Working branch prefix → `agent/<session>` |
-| `checkpoint_tag_prefix` | string | `"checkpoint/coding"` | Checkpoint tag prefix |
-| `stash_dirty_worktree` | bool | `true` | Stash uncommitted changes at start |
-| `squash_on_exit` | bool | `true` | Squash the agent branch's commits into one at exit |
-| `auto_merge_on_exit` | bool | `false` | `false` = keep the branch squashed for manual review; `true` = squash-merge into the user branch |
-| `cleanup_agent_branch` | bool | `true` | Delete the agent branch at exit (only when it really was merged) |
-| `cleanup_checkpoint_tags` | bool | `true` | Delete checkpoint tags at exit |
-| `generate_commit_message` | bool | `true` | Use an LLM for checkpoint commit messages |
-
-**Section presence is all-or-nothing for booleans.** If `[git_checkpoint]` does not appear at all (or
-holds only keys the schema does not know), every field takes the default above. Once you write the
-section, **each boolean is yours to set** — omitting one means `false`, and only the two prefixes are
-filled in for you. The previous rule was different and worse: an empty `agent_branch_prefix` replaced
-the *entire* section with defaults, so `enabled = false` was silently flipped back to `true` and the
-one way to turn snapshots off was to write nothing at all.
-
-There is no automatic per-step checkpoint: `auto_checkpoint`, `checkpoint_interval` and
-`max_checkpoints` are deleted. The first one's only remaining effect was a deprecation warning printed
-every step, and nothing read the other two to trim tags or branches.
+The rest (`squash_on_exit`, `generate_commit_message` = true, `checkpoint_tag_prefix` =
+`checkpoint/coding`, `stash_dirty_worktree`, `cleanup_agent_branch`, `cleanup_checkpoint_tags`) is fixed
+in code. There is **no** automatic per-step checkpoint: `auto_checkpoint`, `checkpoint_interval` and
+`max_checkpoints` are removed keys.
 
 ### 5.11 `[tui]` — keybindings
 
-Anything omitted keeps the Go default; the values below *are* the current defaults. Format is
-Bubble Tea **v2** key-event strings, lowercase: modifiers `"ctrl+e"` / `"alt+s"` / `"alt+enter"`,
-plain keys `"j"` / `"?"`, special keys `"enter"` / `"esc"` / `"tab"` / `"space"`.
+Omitted keys keep the Go default; the values below *are* the defaults. Format is Bubble Tea **v2**
+key-event strings. **A binding replaces, it does not alias**: setting `submit_task = "ctrl+s"` binds
+`ctrl+s` *and* frees `alt+s`, which then does nothing. Two actions cannot share a key — the action
+declared first keeps it, the other stays on its default, and the dropped ones collapse into one startup
+warning.
 
-**A binding replaces, it does not alias.** Setting `submit_task = "ctrl+s"` makes `ctrl+s` submit the
-task **and** frees `alt+s`, which then does nothing. The old implementation only added
-`custom → default` to the translation table, so a "moved" action stayed reachable on its default key
-and that key could never be unbound — someone who relocated `quit` still got the program killed by
-`ctrl+c`.
+| Edit mode (`[tui.keybindings.edit]`) | Default | | Default |
+|-------|---------|-------|---------|
+| `submit_task` | `alt+s` | `command_mode` | `ctrl+e` |
+| `toggle_help` | `ctrl+h` | `toggle_timeline` | `ctrl+l` |
+| `toggle_dashboard` | `alt+d` | `switch_model` | `alt+m` |
+| `page_down` | `ctrl+f` | `page_up` | `ctrl+b` |
+| `quit` | `ctrl+c` | `clear_session` | `alt+c` |
+| `new_tab` | `ctrl+t` | `close_tab` | `alt+w` |
+| `prev_tab` | `alt+[` | `next_tab` | `alt+]` |
+| `tab_1` … `tab_9` | `alt+1` … `alt+9` | | |
 
-Two actions cannot share one key: on a conflict the action declared **first** in the table keeps it,
-the other stays on its own default, and everything dropped is collapsed into a single startup warning
-(`[tui.keybindings] 键位冲突，按声明顺序保留先者`). Keys that no action claims pass through untouched.
+Command mode (`[tui.keybindings.command]`): `scroll_down` = `j`, `scroll_up` = `k`, `page_down` = `f`,
+`page_up` = `b`, `edit_mode` = `i`, `toggle_help` = `?`, `toggle_dashboard` = `alt+d`,
+`switch_model` = `alt+m`, `quit` = `ctrl+c`.
 
-**Edit mode** (`[tui.keybindings.edit]`):
+### 5.12 Environment variables
 
-| Field | Default | Action |
-|-------|---------|--------|
-| `submit_task` | `"alt+s"` | Submit the task |
-| `command_mode` | `"ctrl+e"` | Enter command mode |
-| `toggle_help` | `"ctrl+h"` | Toggle help |
-| `toggle_timeline` | `"ctrl+l"` | Toggle the full-screen timeline |
-| `toggle_dashboard` | `"alt+d"` | Collapse / expand the sidebar dashboard |
-| `page_down` | `"ctrl+f"` | Page down |
-| `page_up` | `"ctrl+b"` | Page up |
-| `quit` | `"ctrl+c"` | Quit |
-| `switch_model` | `"alt+m"` | Model panel (also where the LLM timeout is set) |
-| `new_tab` | `"ctrl+t"` | New session tab |
-| `prev_tab` | `"alt+["` | Previous tab |
-| `next_tab` | `"alt+]"` | Next tab |
-| `clear_session` | `"alt+c"` | Clear the current session |
-| `close_tab` | `"alt+w"` | Close the current tab |
-| `tab_1` … `tab_9` | `"alt+1"` … `"alt+9"` | Jump to tab N |
-
-**Command mode** (`[tui.keybindings.command]`):
-
-| Field | Default | Action |
-|-------|---------|--------|
-| `scroll_down` | `"j"` | Scroll one line down |
-| `scroll_up` | `"k"` | Scroll one line up |
-| `page_down` | `"f"` | Page down |
-| `page_up` | `"b"` | Page up |
-| `edit_mode` | `"i"` | Enter edit mode |
-| `toggle_help` | `"?"` | Show help |
-| `toggle_dashboard` | `"alt+d"` | Collapse / expand the sidebar dashboard |
-| `switch_model` | `"alt+m"` | Model panel |
-| `quit` | `"ctrl+c"` | Quit |
-
-### 5.12 `task_timeout` — root field
-
-| Field | Type | Default | Notes |
-|-------|------|---------|-------|
-| `task_timeout` | duration | `"0s"` | Global task timeout — **only for http mode** (`http.NewTaskContext`, `TaskManager`). `"0s"`/omitted = off; e.g. `"30m"`. TUI and `--prompt` are not governed by it |
-
-### 5.13 Environment variables
-
-Out-of-band switches, useful for troubleshooting without editing the file (telemetry variables —
-including OTLP remote export — are in [§5.13a](#513a-telemetry-local-files-and-otlphttp-remote-export)):
+Out-of-band switches (telemetry variables are in §5.13). Each `YAGENT_*` kill switch only recognises the
+exact value `0` (except `YAGENT_ARTIFACT_DISABLE=1`); `[<section>] enable = false` is the file-level
+equivalent.
 
 | Variable | Effect |
 |----------|--------|
-| `YAGENT_BLACKBOARD=0` | Disable the note board completely |
-| `YAGENT_NOTES_ROOT=<path>` | Relocate the notes root |
+| `YAGENT_CONCURRENCY=0` | Force both concurrency layers serial (read-only tool batches + parallel delegations) |
+| `YAGENT_BLACKBOARD=0` / `YAGENT_NOTES_ROOT=<path>` | Disable the note board / relocate its notes root |
 | `YAGENT_RESUME=0` | Disable checkpoints and replay completely |
-| `YAGENT_ARTIFACT_DISABLE=1` | Disable oversized-result artifacts |
-| `YAGENT_ARTIFACT_ROOT=<path>` | Relocate the artifact store |
+| `YAGENT_BLUEPRINT=0` / `YAGENT_BLUEPRINT_ROOT=<path>` | Disable the repository blueprint / relocate its store |
+| `YAGENT_MCP=0`, `YAGENT_SKILLS=0`, `YAGENT_PLASMA=0` | Disable MCP, skills, or the generative agent layer |
+| `YAGENT_ARTIFACT_DISABLE=1` / `YAGENT_ARTIFACT_ROOT=<path>` | Disable oversized-result artifacts / relocate the store |
 | `YAGENT_COMPRESS_THRESHOLD=<tokens>` | Debug: force the compression threshold |
+| `YAGENT_MAX_EXIT_PAYLOAD_BYTES=<n>` | Override the `agent_exit` payload cap (default 32768) |
 | `YAGENT_LOG_LEVEL=<level>` | Log verbosity |
 | `YAGENT_BROWSER_DEBUG=<any>` | Extra browserctl debug output |
 
-### 5.13a Telemetry: local files and OTLP/HTTP remote export
+### 5.13 Telemetry: local files and OTLP/HTTP remote export
 
-Telemetry (spans + metrics) is written to local JSONL files and can additionally be shipped to a
-remote collector over **OTLP/HTTP (JSON encoding)**. Telemetry is environment-only — there is no
-`config.toml` section for it.
+Telemetry is environment-only — there is no `config.toml` section. Spans and metrics are written to local
+JSONL files and can additionally be shipped to a collector over **OTLP/HTTP with JSON encoding**.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `YAGENT_TELEMETRY` | `local` | `off` = every tracer/meter call is a no-op (no files, no goroutines); `local` = local files only; `otlp` = local files **plus** remote OTLP/HTTP export |
+| `YAGENT_TELEMETRY` | `local` | `off` = every tracer/meter call is a no-op; `local` = local files only; `otlp` = local files **plus** remote export |
 | `YAGENT_TELEMETRY_DIR` | `~/.yagent/data/traces` | Root directory of the local files |
-| `YAGENT_TELEMETRY_RETENTION_DAYS` | `7` | How long the local JSONL files are kept |
-| `YAGENT_TELEMETRY_CONTENT` | `full` | Opt-in prompt/completion content: `off` / `ref` / `full` |
-
-Remote export (only when `YAGENT_TELEMETRY=otlp`) reuses the standard OTel variable names — nothing
-custom:
-
-| Variable | Default | Effect |
-|----------|---------|--------|
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | — | Generic base URL; `/v1/traces` and `/v1/metrics` are appended automatically (`http://collector:9318` → `http://collector:9318/v1/traces`) |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | — | Traces URL, used **verbatim** (write the full path yourself). Wins over the generic base for traces |
-| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | — | Metrics URL, used verbatim; wins over the generic base for metrics |
-| `OTEL_EXPORTER_OTLP_HEADERS` | — | Comma-separated `k=v` headers sent with both signals, e.g. `Authorization=Bearer <token>,x-tenant=yagent`. Request-only: never written to the local files or to metric labels |
-| `OTEL_EXPORTER_OTLP_TRACES_HEADERS` | — | When non-empty, replaces the whole header set for traces (same `k=v` syntax) |
-| `OTEL_EXPORTER_OTLP_METRICS_HEADERS` | — | Same, for metrics |
-| `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Per-request timeout in **milliseconds** (also the `http.Client` timeout) |
-| `OTEL_EXPORTER_OTLP_COMPRESSION` | `none` | `gzip` compresses request bodies; anything else = no compression |
-| `OTEL_EXPORTER_OTLP_INSECURE` | `false` | Only applies when an endpoint carries **no scheme**: `true` → `http://`, `false` → `https://`. An endpoint with a scheme is used exactly as written |
-| `OTEL_EXPORTER_OTLP_CERTIFICATE` | — | Path to a PEM CA bundle trusted for the collector's TLS certificate |
-| `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` | — | Path to a PEM client certificate (mTLS) |
-| `OTEL_EXPORTER_OTLP_CLIENT_KEY` | — | Path to the matching client private key |
-| `OTEL_SERVICE_NAME` | `yagent` | `service.name` on every exported span and metric |
-| `OTEL_RESOURCE_ATTRIBUTES` | — | Extra resource attributes, `k=v,k=v`. Its `service.name` loses to `OTEL_SERVICE_NAME` |
-
-Minimal setup — two variables are enough:
+| `YAGENT_TELEMETRY_RETENTION_DAYS` | `7` | How long local JSONL files are kept |
+| `YAGENT_TELEMETRY_CONTENT` | `full` | Prompt/completion content: `off` / `ref` / `full` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | — | Generic base URL; `/v1/traces` and `/v1/metrics` are appended |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `..._METRICS_ENDPOINT` | — | Used **verbatim** (write the full path); wins over the generic base |
+| `OTEL_EXPORTER_OTLP_HEADERS` | — | Comma-separated `k=v` headers. Request-only: never written to local files or metric labels |
+| `OTEL_EXPORTER_OTLP_TRACES_HEADERS` / `..._METRICS_HEADERS` | — | When non-empty, replaces the whole header set for that signal |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Per-request timeout in **milliseconds** |
+| `OTEL_EXPORTER_OTLP_COMPRESSION` | `none` | `gzip` compresses request bodies; anything else = none |
+| `OTEL_EXPORTER_OTLP_INSECURE` | `false` | Only for an endpoint **without** a scheme: `true` → `http://`, `false` → `https://` |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE` / `..._CLIENT_CERTIFICATE` / `..._CLIENT_KEY` | — | PEM CA bundle, mTLS client certificate and key |
+| `OTEL_SERVICE_NAME` | `yagent` | `service.name` on every exported span and metric (beats `OTEL_RESOURCE_ATTRIBUTES`) |
+| `OTEL_RESOURCE_ATTRIBUTES` | — | Extra resource attributes, `k=v,k=v` |
 
 ```bash
 export YAGENT_TELEMETRY=otlp
@@ -905,189 +474,179 @@ export OTEL_EXPORTER_OTLP_ENDPOINT=http://collector.example.com:9318
 # → POST http://collector.example.com:9318/v1/traces and .../v1/metrics
 ```
 
-Notes:
-
-- `YAGENT_TELEMETRY=otlp` with no endpoint set at all does **not** fail startup: the exporter is
-  simply not wired up and telemetry degrades to `local`.
-- While the generic `OTEL_EXPORTER_OTLP_ENDPOINT` gets `/v1/traces` / `/v1/metrics` appended for
-  you, the signal-specific endpoints (`..._TRACES_ENDPOINT` / `..._METRICS_ENDPOINT`) are used
-  verbatim — a URL missing its path will be posted to as-is.
-- Only **OTLP/HTTP with JSON encoding** is implemented (see the
-  [design doc](./otel-remote-export-design.md)). A collector that only exposes OTLP/gRPC (4317)
-  cannot be used directly: give it an OTLP/HTTP receiver (4318 or any port) and let the collector
-  forward internally.
-- Export never blocks the agent: batches go through a bounded queue, failures are retried 3 times
-  (500ms → 1s → 2s) and anything that still cannot be delivered is counted in the
-  `yagent.telemetry.export_dropped` metric instead of being printed.
+- `YAGENT_TELEMETRY=otlp` with no endpoint does **not** fail startup: telemetry degrades to `local`. Only
+  OTLP/HTTP **JSON** is implemented ([design doc](./otel-remote-export-design.md)); a gRPC-only collector
+  (4317) cannot be used directly. Export never blocks the agent: batches go through a bounded queue,
+  failures are retried 3 times (500 ms → 1 s → 2 s), and undeliverable items are counted in
+  `yagent.telemetry.export_dropped`.
 
 ---
 
 ## 6. Scenario examples
 
-### 6.1 Day-to-day: several providers plus failover
+### 6.1 Day-to-day: several providers, failover, per-role selection
 
 ```toml
-[global.llm]
-use_provider = "aliyun"
-
 [llm]
-enable_fallback = true
-fallback_max_retries = 2
+use_provider = "aliyun"
+timeout = "10m"
 
-[global.llm.providers.aliyun]
-model = "qwen3-coder-plus"
-max_tokens = 28000
-api_base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-api_key = "sk-your-key"
-# Rate-limited on the primary: try deepseek first, then local
-fallback_providers = ["deepseek_v4_pro", "local"]
+[llm.providers.aliyun]
+model              = "qwen3-coder-plus"
+max_tokens         = 28000
+api_base_url       = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+api_key            = "sk-your-key"
+fallback_providers = ["deepseek_v4_pro"]   # rate-limited on the primary: try this next
 
-[global.llm.providers.deepseek_v4_pro]
-model = "deepseek-v4-pro"
-max_tokens = 3000
-api_base_url = "https://api.deepseek.com/v1"
-api_key = "sk-your-key"
+[llm.providers.deepseek_v4_pro]
+model            = "deepseek-v4-pro"
+max_tokens       = 3000
+api_base_url     = "https://api.deepseek.com/v1"
+api_key          = "sk-your-key"
 reasoning_effort = "max"
 
-[global.llm.providers.local]
-model = "Qwen3-30B-A3B"
-max_tokens = 3000
-api_base_url = "http://127.0.0.1:8000"
-api_key = "dummy-key"
+[llm.agents]                 # Director on the capable model, Coding on the cheap local one
+director = "aliyun"
+coding   = "local"
 
-# Director on the capable model, Coding on the cheap local one
-[agents.llm.director]
-use_provider = "aliyun"
-
-[agents.llm.coding]
-use_provider = "local"
+[llm.providers.local]        # vLLM / Ollama's OpenAI surface
+model        = "Qwen3-30B-A3B"
+max_tokens   = 3000
+api_base_url = "http://127.0.0.1:8000/v1"
+api_key      = "dummy-key"
 ```
 
 ### 6.2 Anthropic access
 
 ```toml
-[global.llm]
-use_provider = "anthropic"
+[llm]
+use_provider = "claude"
 
-[global.llm.providers.anthropic]
-api_format = "anthropic"
-model = "claude-sonnet-4-5"
-max_tokens = 16000
-api_base_url = "https://api.anthropic.com/v1"
-api_key_env = "ANTHROPIC_API_KEY"   # keeps the secret out of config.toml
-reasoning_effort = "high"    # Extended Thinking: budget 24576, max_tokens raised to 28672
+[llm.providers.claude]
+api_format       = "anthropic"
+model            = "claude-sonnet-4-5"
+max_tokens       = 28672
+api_base_url     = "https://api.anthropic.com"
+api_key_env      = "ANTHROPIC_API_KEY"   # keeps the secret out of config.toml
+reasoning_effort = "high"                # thinking budget 24576
 ```
 
-Note that `temperature` is not configurable while thinking is on — the engine sends `1.0`. With
-`api_key_env`, leaving that variable unset makes startup fail naming it (§4.1).
+With `api_key_env`, leaving that variable unset makes startup fail naming it (§4.1).
 
-### 6.3 Local models (vLLM / Ollama compatible endpoints)
+### 6.3 Compression and its debug valve
 
 ```toml
-[global.llm]
-use_provider = "local"
-
-[global.llm.providers.local]
-model = "Qwen3-30B-A3B"
-max_tokens = 3000
-api_base_url = "http://127.0.0.1:8000"   # vLLM endpoint
-api_key = "dummy-key"                      # local servers usually do not check it
+[compression]
+level = "soft"        # off | soft | full (default full)
 ```
 
-Make sure the server is up, listening on that port, and speaks the OpenAI chat-completions format.
+Catalog models have huge windows (1M tokens ⇒ threshold 750k), so a long task may never reach the first
+tier. `level = "soft"` keeps tool-result compaction but drops the ultimate rebuild; `"off"` turns
+compression off entirely. `YAGENT_COMPRESS_THRESHOLD=40000 ./yagent` bypasses catalog and config to force
+a threshold — debugging only, never in production.
 
-### 6.4 Verifying compression behaviour
+### 6.4 Keeping routing but pinning one role high
 
-Catalog models have huge windows (1M tokens ⇒ threshold 750k), so a long task may never reach tier 1.
-To exercise compression on a real run, either cap the threshold, or use the debug valve:
-
-```toml
-[enhanced_commander]
-enable_context_compression = true
-context_compression_threshold = 40000
-```
-
-```bash
-YAGENT_COMPRESS_THRESHOLD=40000 ./yagent   # bypasses catalog and config; never in production
-```
-
-To check that tier 3 really is switchable, write `enable_ultimate_compression = false` — the value is
-honoured now, and tiers 1 and 2 keep running without it (§5.9).
-
-### 6.5 Keeping routing but pinning one role high
-
-```toml
-[routing]
-mode = "auto"
-[routing.baselines]
-coding = "high"      # fallback tier when the classifier fails
-devops = "fast"
-```
+`[llm.routing] mode = "auto"` plus `[llm.routing.baselines] coding = "high"` / `devops = "fast"` — the
+baselines are the fallback tier used when the classifier cannot decide.
 
 ---
 
 ## 7. Removed keys: what to write instead
 
-Every key below used to decode without error and reach no consumer. They are deleted from the schema
-rather than documented — the honest fix for "I changed it and nothing happened" is to make the key
-unnameable. Change log: [config-trim-onboarding-design.md](./config-trim-onboarding-design.md).
-
-**Old files are not silently ignored.** The decoder's undecoded keys are matched against the registry in
-`internal/config/config.go` (`removedKeyHints` / `removedProviderKeyHints`), and every hit is named in a
-startup warning along with the hint shown below (the warning prints those hints verbatim, in Chinese). A
-whole removed block is reported once, not once per child key. `yagent setup` / `/setup` (§2.3) rewrites
-the file cleanly; `config/config.toml` in a checkout is the current annotated catalogue.
+**Old files are not silently ignored.** The decoder's undecoded keys are matched against
+`removedKeyHints` / `removedProviderKeyHints` in `internal/config/config.go`, and every hit is named in a
+startup warning along with the hint below (the warning prints those hints verbatim, in Chinese). A whole
+removed block is reported once, not once per child key. `yagent setup` / `/setup` (§2.3) rewrites the
+file cleanly; `config/config.toml` is the current annotated catalogue.
 
 | Removed key | What to write instead |
 |-------------|---------------------|
-| `app.enable_streaming` (and the whole `[app]` table) | Nothing — both engines always use the streaming API, and the key never had a reader |
-| `keywords.default_path` | Nothing — dictionary paths are fixed to `~/.yagent/keywords.txt` and `<project>/.yagent/keywords.txt` |
-| `keywords.hot_reload` | Nothing — the hot-reload code is removed |
-| `keywords.dict` (`[[keywords.dict]]`) | Nothing — the dictionary list is those two paths; custom entries had no reader |
-| `keywords.disable_completion` | Nothing — keyword completion was removed outright; completion while typing is now slash / skill completion only |
+| `[global]` (whole section) | `[llm]` (`use_provider` / `timeout` / …) plus `[llm.providers.<name>]` |
+| `[agents]` (whole section) | `[llm.agents]` map: `director = "provider"` |
+| `[tools.llm]` | `[llm.tools]` map: `deepthinking = "provider"` (its `timeout` key is gone) |
+| `[routing]` | `[llm.routing]` (`mode` / `baselines`) |
+| `[codeseek]` | `[llm.codeseek]`, `binary_path` only |
+| `[artifact]` | Nothing — the whole section is deleted; `read_artifact` / `search_artifact` budgets are code defaults |
+| `task_timeout` (root field) | `[llm] task_timeout` |
+| `[enhanced_commander]` | `[compression] level = "off" \| "soft" \| "full"` |
+| `llm.step_retries` | Deleted — the retry policy is `max_retries` alone |
+| `llm.circuit_breaker_threshold` | Deleted — the circuit breaker is gone |
+| `llm.circuit_breaker_reset_timeout` | Deleted — the circuit breaker is gone |
+| `llm.enable_fallback` | Deleted — whether there is a fallback is decided by the provider's `fallback_providers` |
+| `llm.fallback_max_retries` | Deleted — the fallback reuses `max_retries` |
+| `llm.first_byte_timeout` | Deleted — the first-byte timeout is fixed at 60 s |
+| `llm.retry_attempt_timeout` | Deleted — a single attempt is bounded by the total budget only |
+| `llm.providers` (other keys) | Only `model` / `api_base_url` / `api_key` / `api_key_env` / `temperature` / `max_tokens` / `reasoning_effort` / `api_format` / `fallback_providers` are read |
+| `llm.codeseek` (other keys) | Only `binary_path` is read; argv and timeouts are code defaults |
+| `llm` (any other child key) | `[llm]` reads `use_provider` / `timeout` / `max_retries` / `max_in_flight_requests` / `stream_idle_timeout` / `task_timeout` / `providers` / `agents` / `tools` / `routing` / `codeseek` |
+| `agent.full_yolo_mode` | `[agent] yolo_mode` is an enum now: `off` / `workspace` / `full` |
+| `agent.director_max_steps` | `[agent.max_steps] director = 100` |
+| `agent.coding_max_steps` | `[agent.max_steps] coding = 150` |
+| `agent.repo_max_steps` | `[agent.max_steps] repo = 50` |
+| `agent.chat_max_steps` | `[agent.max_steps] chat = 50` |
+| `agent.devops_max_steps` | `[agent.max_steps] devops = 50` |
+| `agent.browser_max_steps` | `[agent.max_steps] browser = 200` |
+| `agent.delegate_idle_timeout` | Deleted — derived from `[llm] timeout` as max(10m, timeout + 5m) |
+| `agent.delegate_queue_timeout` | Deleted — the queue cap is fixed at 10m |
+| `agent.max_exit_payload_bytes` | Deleted — fixed code default (32768) |
+| `agent.max_delegations_per_turn` | Deleted — no cap on delegate_* calls per turn any more |
 | `agent.meta_max_steps` | Nothing — Meta is one LLM call with no step loop; only `meta_retry_count` means anything |
-| `enhanced_commander.enable` | Nothing beyond `enable_context_compression` — compression used to require **both** booleans |
-| `enhanced_commander.max_delegation_depth` | Nothing — delegation depth is not config-driven |
-| `git_checkpoint.auto_checkpoint` | Nothing — checkpoints are created by the `git_checkpoint_create` tool at milestones |
+| `tools.deferred.disable` | Renamed `enable` (inverted): `enable = true` is the default |
+| `tools.deferred.hot` | Nothing — retiering goes through a toolspec profile's Promote / Demote lists |
+| `tools.deferred.cold` | Nothing — retiering goes through a toolspec profile's Promote / Demote lists |
+| `tools.deferred` (other keys) | Only `enable` and `budget_tokens` remain |
+| `tools.ptc.enabled` | Renamed `enable` |
+| `tools.ptc` (other keys) | Only `enable` and `python` remain |
+| `browser.enabled` | Renamed `enable` |
+| `browser.enable_skills` | Nothing — site playbook injection was never implemented |
+| `browser` (other keys) | Only `enable` / `binary_path` / `chrome_path` / `mode` / `cdp_url` / `dialog_policy` / `allowed_domains` / `denied_domains` remain |
+| `blackboard` (other keys) | Only `index_max_notes` remains |
+| `resume` (other keys) | Only `enable` remains |
+| `blueprint` (other keys) | Only `enable` / `inject_into` remain |
+| `skills` (other keys) | Only `enable` / `dirs` remain |
+| `plasma` (other keys) | Only `enable` / `python` / `store` / `evolve_enable` remain |
+| `mcp` (other keys) | Only `enable` / `status_line` / `max_tools_per_server` plus `[[mcp.servers]]` remain |
+| `git_checkpoint.enabled` | Renamed `enable` |
+| `git_checkpoint.auto_checkpoint` | Nothing — checkpoints come from the `git_checkpoint_create` tool at milestones |
 | `git_checkpoint.checkpoint_interval` | Nothing — the auto-checkpoint hook is deleted |
 | `git_checkpoint.max_checkpoints` | Nothing — no code read it to trim tags or branches |
-| `tools.deferred.hot` / `tools.deferred.cold` | Nothing — retiering goes through a toolspec profile's `Promote` / `Demote` lists |
-| `browser.enable_skills` | Nothing — site playbook injection was never implemented |
-| `[codeseek.knowledge]` (whole block) | Nothing — knowledge injection is hard-disabled (`injector.go` returns early), and `enabled` never took effect because `validate()` wrote `true` back |
-| `global.llm.providers.<name>.aws_region` | Point `api_base_url` + `api_key` at an OpenAI-compatible gateway — there is no Bedrock-specific client here |
-| `global.llm.providers.<name>.aws_profile` / `.model_provider` | Nothing — no reader |
+| `git_checkpoint` (other keys) | Only `enable` / `agent_branch_prefix` / `auto_merge_on_exit` remain |
+| `compression` (other keys) | Only `level` exists |
+| `app.enable_streaming` | Nothing — both engines always use the streaming API |
+| `keywords.default_path` | Nothing — fixed to `~/.yagent/keywords.txt` and `<project>/.yagent/keywords.txt` |
+| `keywords.hot_reload` | Nothing — the hot-reload code is removed |
+| `keywords.dict` | Nothing — the dictionary list is those two paths |
+| `keywords.disable_completion` | Nothing — keyword completion was removed; only slash / skill completion remains |
+| `enhanced_commander.max_delegation_depth` | Nothing — delegation depth is not config-driven |
+| `codeseek.knowledge` (whole block) | Nothing — knowledge injection was removed; repository knowledge goes through blueprint |
+| `tui.keybindings.command.toggle_token_panel` | Merged into `alt+d` — the token panel is a single-line row while the dashboard is collapsed |
+| `<provider>.aws_region` | Point `api_base_url` + `api_key` at an OpenAI-compatible gateway — there is no Bedrock-specific client |
+| `<provider>.aws_profile` | Nothing — no reader |
+| `<provider>.model_provider` | Nothing — no reader |
+| `<provider>.context_window` | Deleted — the context window is resolved from the model catalog |
 
-**Not removed, but easy to misread.** These values carry meaning that an omitted key does not, and the
-distinction is made by TOML *key presence*, not by zero values: `blackboard.index_max_notes = 0` (index
-injection off) · `blackboard.index_line_chars = 0` (do not clip lines) · `blackboard.ttl = "0"` (never
-clean up) · `artifact.read_max_tokens = 0` (legacy rune pagination) · `artifact.search_max_tokens = 0`
-(no token cap on search output) · `resume.max_replay_messages = 0` (unlimited) ·
-`tools.deferred.budget_tokens` negative (no
-budget) · `enhanced_commander.enable_ultimate_compression` absent (on) versus `= false` (off).
-
-**Keys that were alive but lying.** They behave as documented now, so if you already had them written
-the effect may differ from the last run: `[llm] step_retries` reaches every sub-agent (§5.2),
-`ultimate_compression_keep_plans` reaches Coding (§5.9), `enable_ultimate_compression = false` really
-switches tier 3 off (§5.9), `[agents.llm.browser]` is honoured (§4.3), and a written `[git_checkpoint]`
-section keeps its booleans as written instead of an empty prefix replacing the whole block — which used
-to flip `enabled = false` back to `true` (§5.10). Remapped TUI keys are bound *only* to the new key
-(§5.11).
+**Not removed, but easy to misread.** These values carry meaning an omitted key does not; the distinction
+is TOML *key presence*, not zero values: `blackboard.index_max_notes = 0` (index injection off) ·
+`agent.tool_result_max_tokens = 0` (no write-side budget) · `llm.max_in_flight_requests = 0` (no cap) ·
+`[llm] task_timeout = "0s"` (off) · `tools.deferred.budget_tokens` negative (no budget) ·
+`agent.delegate_total_timeout` negative (no total cap).
 
 ---
 
 ## 8. Sections the code never had
 
 These names have no struct at all, so they are not in the removed-key registry either (§7) — a file
-carrying them produces **no** startup warning, and the lines just sit there. Delete them by hand.
+carrying them produces **no** startup warning; the lines just sit there. Delete them by hand.
 
 | Section | Why it is gone |
 |---------|----------------|
-| `[messaging]` | The event bus is built with hardcoded values (`BufferSize=1000` etc.); nothing maps to config |
-| `[codexray]` (and sub-sections) | Removed; code analysis is provided by `[codeseek]` |
+| `[messaging]` | The event bus is built with hardcoded values; nothing maps to config |
+| `[codexray]` (and sub-sections) | Removed; code analysis is provided by `[llm.codeseek]` |
 | `[director]` | No matching struct; fields were never read |
 | `[tools_registry]` | Placeholder for "phase 2"; zero references |
-| `[context]` | Present in old generated files: `enable_auto_compact`, `max_context_tokens`, `summarization_*`, `keep_recent_rounds` — `Config` has no such struct. Compression is configured in `[enhanced_commander]` (§5.9) |
-| `[app]` | Struct deleted with its only key (§7) |
+| `[context]` | In old generated files (`enable_auto_compact`, `max_context_tokens`, `summarization_*`) — no such struct. Compression is `[compression] level` (§5.6) |
+| `[app]` | Struct deleted with its only key `enable_streaming` (§7) |
 
 ---
 
@@ -1095,24 +654,19 @@ carrying them produces **no** startup warning, and the lines just sit there. Del
 
 ### Q: My change had no effect
 
-1. **Check which file you edited** — only one file is loaded (§1.1). `config/config.toml` in a checkout
-   is an example, not an active layer; run `yagent -c ./config/config.toml` to use it deliberately.
-2. **Check the precedence chain** (§4.2) — a `[tools.llm.*]` or `[agents.llm.*]` override will beat the
-   global `use_provider` you just changed, and with `mode = "auto"` the routing tier beats the per-agent
-   one (§4.3).
-3. **Check whether the key still exists** — §7 lists the deleted ones, §8 the sections that never had a
-   struct. A deleted key is named on every startup; a §8 section is not.
-4. **Check the startup log** — `Loading configuration config_path=... created=...` names the file,
-   `[browser]` / `[blackboard]` / `[resume]` warn about keys they did not recognise, and removed keys are
-   listed with what to write instead.
-5. **Check section presence** — writing `[git_checkpoint]`, `[browser]`, `[blackboard]` or `[resume]`
-   with a key missing can mean `false` / "section absent" rather than a default (§5.6, §5.7, §5.8, §5.10).
-6. **Validate the TOML**: `python3 -c "import tomllib; tomllib.load(open('config.toml','rb'))"`.
+1. **Check which file you edited** — only one file is loaded (§1.1). `config/config.toml` in a checkout is
+   an example, not an active layer; `yagent -c ./config/config.toml` uses it deliberately.
+2. **Check the precedence chain** (§4.2) — a `[llm.tools]` or `[llm.agents]` entry beats the
+   `[llm] use_provider` you just changed, and with `mode = "auto"` routing sits on top of both.
+3. **Check whether the key still exists** — §7 lists the deleted ones, §8 the never-existing sections. A
+   deleted key is named on every startup; a §8 section is not.
+4. **Check the startup log** — `Loading configuration config_path=... profile=... created=...` names the
+   file, and removed keys are listed with what to write instead.
+5. **Validate the TOML**: `python3 -c "import tomllib; tomllib.load(open('config.toml','rb'))"`.
 
-### Q: startup prints `yagent: configuration is not usable`
+### Q: Startup prints `yagent: configuration is not usable`
 
-That is the whole failure report for non-interactive entries — before it, the error went to
-`~/.yagent/logs` and the process exited without printing anything on the terminal:
+That is the whole failure report for non-interactive entries (exit code 2):
 
 ```
 yagent: configuration is not usable
@@ -1123,49 +677,26 @@ yagent: configuration is not usable
   logs:   ~/.yagent/logs
 ```
 
-`profile:` names the selected profile (§1.4) — the file name is not always `config.toml`, so it cannot
-be inferred from the `file:` line alone when a profile is active.
-
-In TUI mode with a terminal available you get the wizard instead (§2.3); `--prompt` and `http` get these
-lines and exit code 2. The reason is one of: the file was just created, the effective provider's key is
-still a placeholder, or loading failed.
+In TUI mode with a terminal you get the wizard instead (§2.3). The reason is one of: the file was just
+created, the effective provider's key is still a placeholder, or loading failed.
 
 ### Q: `provider 'xxx' not found in configuration`
 
-The `use_provider` value (in `global.llm`, `agents.llm` or `tools.llm`) has no matching
-`[global.llm.providers.xxx]` section. Names are case-sensitive and exact.
+The `use_provider` value (in `[llm]`, `[llm.agents]` or `[llm.tools]`) has no matching
+`[llm.providers.xxx]` section. Names are case-sensitive and exact.
 
 ### Q: How do I switch models?
 
-- Globally: `[global.llm].use_provider`
-- Per agent: `[agents.llm.<agent>].use_provider` (seven names, `browser` included — §4.3)
-- Per tool: `[tools.llm.<tool>].use_provider`
-- At runtime: `/model` (or Alt+M), which can persist the choice back into the file
-- Through the wizard: `yagent setup` / `/setup`, with a live probe available before anything is written (§2.3)
+- Globally `[llm] use_provider` · per agent `[llm.agents] <agent> = "<provider>"` (seven names) · per tool
+  `[llm.tools] <tool> = "<provider>"`
+- At runtime: `/model` (or Alt+M), which persists the choice back into the file (§1.3)
+- Through the wizard: `yagent setup` / `/setup`, with a live probe before anything is written (§2.3)
 
-### Q: How do I get a fresh config after corrupting the file?
+### Q: How do I reset a corrupt config? How do I disable an agent? Is there hot reload?
 
-Delete it and start Yagent; the embedded template is written atomically, mode `0600` (§1.2), and the
-wizard opens because its key is still the placeholder. Or run the wizard against the damaged file
-directly — it reads the file as text and does not need it to load:
+Delete the file and start Yagent: the embedded template is written atomically, mode `0600` (§1.2), and the
+wizard opens because its key is still the placeholder. `yagent setup` works on a damaged file without it
+loading first. Agents are disabled at startup, not in the file: `yagent --disable-agents browser,devops`.
 
-```bash
-rm ~/.yagent/config/config.toml
-yagent
-# or, keeping the file:
-yagent setup
-```
-
-### Q: How do I disable an agent?
-
-`--disable-agents` / `-d` at startup:
-
-```bash
-yagent --disable-agents browser,devops
-```
-
-### Q: Does hot reload exist?
-
-No. The file is parsed once at startup. Only the three runtime controls in §1.3 take effect mid-session,
-and each writes its own key back into the file. Restart for anything else — which also means editing the
-file while Yagent runs cannot race the loader.
+There is **no hot reload**: the file is parsed once at startup; only the three runtime controls in §1.3
+take effect mid-session, each writing its own key back. Restart for anything else.

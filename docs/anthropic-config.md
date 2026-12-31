@@ -1,6 +1,9 @@
 # Anthropic API 配置指南
 
 > Yagent 支持使用 **Anthropic Messages API 原生格式** 进行推理，包括 Claude 模型的 Extended Thinking（扩展思考）功能。本文档说明如何配置 Anthropic 作为 LLM 提供商。
+>
+> 键路径按 **schema v2**（全部在 `[llm]` 树下）：旧 schema 的 `[global.llm]` / `[agents.llm.*]` /
+> `[tools.llm.*]` 已删除，残留时启动会逐条点名旧→新（见 [config-guide.md](./config-guide.md) §7）。
 
 ---
 
@@ -25,7 +28,7 @@
 在 Yagent 的 `config.toml` 文件中，按以下格式配置 Anthropic 提供商：
 
 ```toml
-[global.llm.providers.anthropic]
+[llm.providers.anthropic]
 api_format = "anthropic"
 model = "claude-sonnet-4-20250514"
 temperature = 0.0
@@ -37,7 +40,7 @@ api_key = "sk-ant-xxxxxxxxxxxx"
 然后设置默认使用此提供商：
 
 ```toml
-[global.llm]
+[llm]
 use_provider = "anthropic"
 ```
 
@@ -51,7 +54,7 @@ use_provider = "anthropic"
 | `model` | **是** | — | Anthropic 模型名称，如 `claude-sonnet-4-20250514`、`claude-3-5-sonnet-20241022` 等。 |
 | `api_key` | **是** | — | Anthropic API 密钥，以 `sk-ant-` 开头。 |
 | `api_base_url` | **是** | — | API 端点，固定为 `https://api.anthropic.com/v1`（如需代理可自定义）。 |
-| `temperature` | 否 | `0.0` | 生成随机性，范围 0.0~1.0。**启用 Extended Thinking 时自动设为 1.0**（Anthropic 强制要求）。 |
+| `temperature` | 否 | 不发送 | 生成随机性，范围 0.0~1.0；**`0` 一律按"没配"处理**（字段被省略）。**启用 Extended Thinking 时自动设为 1.0**（Anthropic 强制要求）。 |
 | `max_tokens` | 否 | `8192` | 最大输出 token 数。Anthropic 要求此值为必填。 |
 | `reasoning_effort` | 否 | `""` | 控制 Extended Thinking 强度，见下文。 |
 
@@ -66,7 +69,7 @@ Extended Thinking 是 Anthropic Claude 模型的推理能力（即"思考"过程
 设置 `reasoning_effort` 字段即可启用：
 
 ```toml
-[global.llm.providers.anthropic]
+[llm.providers.anthropic]
 api_format = "anthropic"
 model = "claude-sonnet-4-20250514"
 reasoning_effort = "high"
@@ -101,10 +104,10 @@ reasoning_effort = "high"
 ### 1. 基础配置（非流式）
 
 ```toml
-[global.llm]
+[llm]
 use_provider = "anthropic"
 
-[global.llm.providers.anthropic]
+[llm.providers.anthropic]
 api_format = "anthropic"
 model = "claude-sonnet-4-20250514"
 temperature = 0.0
@@ -116,10 +119,10 @@ api_key = "sk-ant-xxxxxxxxxxxx"
 ### 2. 启用 Extended Thinking
 
 ```toml
-[global.llm]
+[llm]
 use_provider = "anthropic"
 
-[global.llm.providers.anthropic]
+[llm.providers.anthropic]
 api_format = "anthropic"
 model = "claude-sonnet-4-20250514"
 api_base_url = "https://api.anthropic.com/v1"
@@ -133,7 +136,7 @@ max_tokens = 32000             # 需 > budget_tokens(24576)
 可为不同 Agent 指定不同的 Anthropic 模型：
 
 ```toml
-[global.llm.providers.anthropic_sonnet]
+[llm.providers.anthropic_sonnet]
 api_format = "anthropic"
 model = "claude-sonnet-4-20250514"
 api_base_url = "https://api.anthropic.com/v1"
@@ -141,18 +144,16 @@ api_key = "sk-ant-xxxxxxxxxxxx"
 reasoning_effort = "high"
 max_tokens = 32000
 
-[global.llm.providers.anthropic_haiku]
+[llm.providers.anthropic_haiku]
 api_format = "anthropic"
 model = "claude-3-5-haiku-20241022"
 api_base_url = "https://api.anthropic.com/v1"
 api_key = "sk-ant-xxxxxxxxxxxx"
 max_tokens = 4096
 
-[agents.llm.director]
-use_provider = "anthropic_sonnet"    # Director 用 Sonnet（深度推理）
-
-[agents.llm.coding]
-use_provider = "anthropic_haiku"     # Coding 用 Haiku（快速编码）
+[llm.agents]
+director = "anthropic_sonnet"    # Director 用 Sonnet（深度推理）
+coding   = "anthropic_haiku"     # Coding 用 Haiku（快速编码）
 ```
 
 ### 4. 工具级覆盖
@@ -160,7 +161,7 @@ use_provider = "anthropic_haiku"     # Coding 用 Haiku（快速编码）
 为 thinking 和 deepthinking 工具指定比主引擎更强大的模型：
 
 ```toml
-[global.llm.providers.anthropic_sonnet]
+[llm.providers.anthropic_sonnet]
 api_format = "anthropic"
 model = "claude-sonnet-4-20250514"
 api_base_url = "https://api.anthropic.com/v1"
@@ -168,11 +169,9 @@ api_key = "sk-ant-xxxxxxxxxxxx"
 reasoning_effort = "high"
 max_tokens = 32000
 
-[tools.llm.thinking]
-use_provider = "anthropic_sonnet"
-
-[tools.llm.deepthinking]
-use_provider = "anthropic_sonnet"
+[llm.tools]
+thinking     = "anthropic_sonnet"
+deepthinking = "anthropic_sonnet"
 ```
 
 ---
@@ -205,7 +204,7 @@ Creating engine for provider provider=anthropic model=claude-sonnet-4-20250514
 确保 `api_key` 以 `sk-ant-` 开头。如需使用环境变量，可配置：
 
 ```toml
-api_key = "sk-ant-${ANTHROPIC_API_KEY}"  # 从环境变量读取
+api_key_env = "ANTHROPIC_API_KEY"   # 密钥不进文件；变量没设 → 生效 provider 启动即失败并点名
 ```
 
 ### 常见错误

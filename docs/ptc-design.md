@@ -142,7 +142,7 @@ const ptcRoot = "/tmp/ptc"
 
 ### 4.5 根位置不可用时的处置
 
-`Available()` 判否：`/tmp` 不存在或不可写、`/tmp/ptc` 非目录、或任一级校验失败 → 六个 `ptc_*` 工具**全部不进工具面**（写入 `Surface.Skipped()`，与缺 python3 时 `delegate_meta` 不进工具面的先例一致）。`[tools.ptc] enabled` 仍是总开关。
+`Available()` 判否：`/tmp` 不存在或不可写、`/tmp/ptc` 非目录、或任一级校验失败 → 六个 `ptc_*` 工具**全部不进工具面**（写入 `Surface.Skipped()`，与缺 python3 时 `delegate_meta` 不进工具面的先例一致）。`[tools.ptc] enable` 仍是总开关（schema v2 前叫 `enabled`）。
 
 ---
 
@@ -379,7 +379,7 @@ def main() -> None:
 - `init / source / check_failed / tool_call / tool_result / emit / done` 帧不变；
 - `ptc` 模块 API（工具函数 / `emit` / `log` / `ARGS` / `ToolError`）不变；
 - 脚本、六个 PTC 工具、`ptc.pyi` 存根、路径约束、编辑原语全部不变；
-- 护栏保留，作为沙箱内的纵深防御；`require_auth` 可以关掉。
+- 护栏保留，作为沙箱内的纵深防御；`require_auth` 可以关掉（该键在 schema v2 已从 TOML 删除，现固定为 true）。
 
 ### 11.5 残余风险
 
@@ -445,20 +445,17 @@ def main() -> None:
 
 ```toml
 [tools.ptc]
-enabled            = false     # 默认关闭；回滚 = 关开关
-require_auth       = true      # ptc_run 首次执行需用户确认（会话内记住）
-timeout            = "60s"     # ptc_run 专用
-max_script_bytes   = 8192
-max_lines          = 300
-max_tool_calls     = 32
-max_emit_bytes     = 16384
-max_result_bytes   = 262144    # 单次内部工具结果硬上限（超限返错，不截断）
-max_diagnostics    = 20
-max_diag_bytes     = 4096
-max_check_failures = 5         # 连续失败触发「先复核接口」软提示
-memory_limit_mb    = 0         # 0 = 不设（>0 时用 RLIMIT_AS）
-python             = "python3"
+enable = false     # 默认关闭；回滚 = 关开关（旧键是 enabled）
+python = "python3"
 ```
+
+**schema v2 之后 `[tools.ptc]` 只剩这两个键**。下面这些旧键已从 TOML 删除，值固定取 `internal/config/ptc.go`
+的代码默认（与 `internal/ptc/check.go` 的 `DefaultLimits()` 逐项对齐）：
+`require_auth = true`（`ptc_run` 首次执行需用户确认，会话内记住）、`timeout = 60s`（`ptc_run` 专用）、
+`max_script_bytes = 8192`、`max_lines = 300`、`max_tool_calls = 32`、`max_emit_bytes = 16384`、
+`max_result_bytes = 262144`（单次内部工具结果硬上限，超限返错不截断）、`max_diagnostics = 20`、
+`max_diag_bytes = 4096`、`max_check_failures = 5`（连续失败触发「先复核接口」软提示）、
+`memory_limit_mb = 0`（0 = 不设，>0 时用 `RLIMIT_AS`）。
 
 **没有 `root` 键**（根目录写死 `/tmp/ptc`，避免变成绕过约束的配置口）；**没有 `script_ttl`**（/tmp 自清）。
 
@@ -470,7 +467,7 @@ python             = "python3"
 - **Phase 1（MVP）**：`ptc_runner.py`（注入 + 护栏 + L0–L5 校验 + JSON-lines RPC + exec）、六个工具、`ptc_help` 存根、校验缓存、原子编辑、`entry` / `args` 局部试跑、首次授权确认、`[tools.ptc]`。默认关闭。
 - **Phase 2**：`parallel_map(fn, items)`（子进程内线程 + 主机侧 `NormalizeMaxParallelReadOnlyTools` 限流）；`.hist/` 快照 + `ptc_revert`；更多工具补 output schema；嵌套 span 观测（新事件 `ptc_tool_call`，不污染现有 `tool_call_start/result` 事件流）。
 - **Phase 3（I-PTC）**：`last_result` 落盘供下一轮脚本读取；部分执行 / 断点；跨轮变量复用。
-- **Phase 4（沙箱）**：把 spawn 换成沙箱化执行（§11.4），护栏降级为纵深防御，`require_auth` 可关。
+- **Phase 4（沙箱）**：把 spawn 换成沙箱化执行（§11.4），护栏降级为纵深防御，`require_auth` 可关（该键现已不在 TOML schema 内）。
 
 ---
 
@@ -481,6 +478,6 @@ python             = "python3"
 - **Python 单测（ptc_runner.py）**：L0–L5 每层正/反用例；完整 Python 特性回归（`try/except`、`class`、`dataclass`、生成器、推导式在脚本里可用）；`try/except ToolError` 降级路径。
 - **护栏拦截用例**：`import os`、`import subprocess`、`import socket`、`open("/etc/passwd")`、`__import__("os")`、`getattr(...)`、`x.__class__`、`eval(...)`、`import importlib` —— 全部断言 check 失败。
 - **schema 断言**：六个工具的 properties 不含 `path / file / file_path / dir / cwd / root`；六个工具的 `PathParams` 为空。
-- **授权**：`ptc_run` 首次触发确认，同一会话第二次不弹；`require_auth = false` 时不弹。
+- **授权**：`ptc_run` 首次触发确认，同一会话第二次不弹；旧配置键 `require_auth = false` 时不弹（该键已不在 TOML schema 内，现固定为 true）。
 - **端到端**：mock LLM 依次 `ptc_write → ptc_check(失败) → ptc_edit → ptc_run(entry=…) → ptc_run`，断言两条循环（executor / director）都跑通、内部工具调用次数 > 1 而上下文里只有 1 条 `RoleTool` 消息。
 - **回归**：`go test ./...`；`YAGENT_CONCURRENCY=0` 下仍正确串行。

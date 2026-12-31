@@ -208,7 +208,8 @@ LLM **调用**在 Go（引擎栈只有一份、密钥不出边界、`StreamHandl
 `exit 4` 只是"我需要一次采样"的信号，不是协议。
 
 **在线止于 `provisional`**：行为验证（5b）需真 LLM（10–60s/夹具）且出题在离线，
-在线无题可跑；5b 的耗时也会撞 `delegate_idle_timeout`（默认 60s）。
+在线无题可跑；5b 的耗时也会撞委派空闲超时（旧配置键 `[agent] delegate_idle_timeout` 已删除，
+现由 `[llm] timeout` 推导 `max(10m, timeout + 5m)`）。
 
 ### 3.2 离线路径：一次性子进程（批处理）
 
@@ -311,7 +312,7 @@ Python 的 `generate` 可产出**最小 spec**（沿用今天 Meta 的 5 字段�
 | — | `runtime.stop_on_finish` | 默认 true |
 | — | `runtime.llm_timeout` | 从 `[llm] timeout` 读 |
 | — | `runtime.tier` | 默认 `"balanced"` |
-| — | `runtime.compression` | 从 `[enhanced_commander]` 读 |
+| — | `runtime.compression` | 从 `[compression] level` 读（`off` → false，`soft`／`full` → true；旧节 `[enhanced_commander]` 已删除） |
 | — | `contract.must_exit_with` | 默认 `["reason"]`——`agent_exit` schema 的 `required` 只有 `reason`（top-level props = `reason`/`handoff`/`blueprint`）。`handoff.conclusion` 是**可选但强烈推荐**，走 lint（PLS-301）而非 required |
 | — | `contract.thought_format` | 默认 true |
 | — | `fixtures.structural` | **自动生成**（§4.3） |
@@ -392,8 +393,8 @@ Python 的 `generate` 可产出**最小 spec**（沿用今天 Meta 的 5 字段�
 
 - **问题**：脚本引擎的 `Model()` 返回 `"scripted-mock"`（`e2e_engine_test.go:96`），
   生成的 prompt 根本没被执行——只用脚本测的是接线，不是质量。只用真 LLM 则贵且非确定。
-- **在线不跑 5b**：在线 `fixtures.behavioral` 为空（无题可跑），且 10–60s 会撞
-  `delegate_idle_timeout`（默认 60s）。在线止于 provisional。
+- **在线不跑 5b**：在线 `fixtures.behavioral` 为空（无题可跑），且 10–60s 会撞委派空闲超时
+  （旧配置键 `[agent] delegate_idle_timeout` 已删除，现由 `[llm] timeout` 推导）。在线止于 provisional。
 - **补偿控制**：5b 有 token 与墙钟双预算；超预算 ⇒ 停 provisional 并点名，绝不静默通过。
 
 ### ADR-4：PlasmaPalette + 升级门
@@ -886,7 +887,8 @@ meta_retry_count = 5               # 既有键，语义改为"编译失败重生
 ### 9.3 token 成本与缓存
 
 - 每个加载的 plasma Agent ≈ 清单行 80–150 token + `delegate_<name>` 声明 100–200 token。
-  12 个 ⇒ **约 2–4k token 每轮固定前缀**，与 blackboard 的 `index_max_notes × index_line_chars`
+  12 个 ⇒ **约 2–4k token 每轮固定前缀**，与 blackboard 的 `index_max_notes`（旧键 `index_line_chars`
+  已删除，行宽固定取代码默认 160 rune）
   同类，必须同样有预算与省略账。
 - manifest 约 15KB，**只写文件不进 LLM 上下文**。
 - bundle hash 未变 ⇒ 跳过阶段 1–4 复用 `report.json`；5b 结果按 hash 缓存（不重复烧 token）。

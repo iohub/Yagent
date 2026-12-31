@@ -228,16 +228,17 @@ System prompt 与实现同目录，各自 `//go:embed`；统一导出器是 `int
 Director 独有机制：
 
 - **未委派提醒**：检测到连续只答不做时提醒委派，配额 3；耗尽后以 `plain_text` 收尾而非报错。
-- **熔断器**：`internal/recovery`（closed／open／half-open），阈值由 `[llm] circuit_breaker_threshold`
-  控制，**0 = 关闭**（默认关闭）。
+- **熔断器**：`internal/recovery`（closed／open／half-open），阈值不再可配 —— 旧键
+  `[llm] circuit_breaker_threshold` 已删除，只剩代码默认 **0 = 关闭**。
 - **活动看门狗**：每次委派包在 `activity.WithIdleTimeout` 中（见 §3.9）。
-- **每轮预算**：`[agent] max_delegations_per_turn`（0 = 无上限）、`max_parallel_delegations`。
+- **每轮预算**：`[agent] max_parallel_delegations`；旧键 `max_delegations_per_turn` 已删除，
+  一个 turn 内的 `delegate_*` 次数不再设闸门。
 
 ### 3.3 子 Agent 执行循环
 
 `internal/agents/executor.go` 的 `RunAgentLoop(ctx, ExecutorConfig)` 是唯一执行循环：
 
-1. 步级重试（`[llm] step_retries`）＋指数退避；
+1. 步级重试（旧键 `[llm] step_retries` 已删除，重试策略只剩 `max_retries`）＋指数退避；
 2. 步级压缩检查（`executor.go` 内两处 `OverThreshold`，位于重试循环内部）；
 3. 带 `llmTimeout` 的 LLM 调用，流式回调经 `ai_chunk` 事件推出；
 4. 抽 `<thought>` 块写入 thinklink；
@@ -247,8 +248,8 @@ Director 独有机制：
 
 `Surface`（`internal/tools/surface.go`）是子 Agent 的**唯一**工具来源（旧的 `Adapters`
 列表已删除）。`agent_exit` 的终止判定只有一处：`exitpolicy.Terminate`
-（`internal/agents/exitpolicy/exitpolicy.go`）。`agent_exit` 的原始参数受
-`[agent] max_exit_payload_bytes`（默认 32768）硬上限约束，超限被拒绝并回提示让模型重写；
+（`internal/agents/exitpolicy/exitpolicy.go`）。`agent_exit` 的原始参数受代码默认 **32768 字节**硬上限约束（旧键 `[agent] max_exit_payload_bytes`
+已删除；`YAGENT_MAX_EXIT_PAYLOAD_BYTES` 环境变量仍可覆盖），超限被拒绝并回提示让模型重写；
 `exit_payload.go` 做解析，`toolresult` 做收尾卸载。
 
 其它执行期文件：`executor_steer.go`（步边界消费转向）、`spawn.go`/`spawner.go`
@@ -274,8 +275,9 @@ Planner 的 toolbatch 调用 → directorToolRunner.Call（internal/agents/direc
 - **并发槽**：`max_parallel_delegations` 默认 2，≤0 归一 2、>8 归一 8；嵌套委派
   （Repo → devops）拥有自己的池子，父 Agent 不会等自己持有的槽。`YAGENT_CONCURRENCY=0`
   是两层并发的统一关闭开关。
-- **超时**：`delegate_idle_timeout` 省略时推导为 `max(10m, [llm] timeout + 5m)`；
-  `delegate_total_timeout`（省略/0 → 20m，负值 = 显式不设上限）；排队等待上限 `delegate_queue_timeout`（默认 10m）
+- **超时**：委派空闲超时恒由 `[llm] timeout` 推导为 `max(10m, timeout + 5m)`（旧键
+  `[agent] delegate_idle_timeout` 已删除）；`delegate_total_timeout`（省略/0 → 20m，负值 = 显式不设上限）
+  是 `[agent]` 段里唯一保留的委派超时键；排队等待上限固定 10m（旧键 `delegate_queue_timeout` 已删除），
   **只让排队的那一次调用失败**，已运行的委派继续且结果仍可用。
 - **生命周期**：`internal/agents/delegate_lifecycle.go`、`internal/llm/delegate_lifecycle.go`、
   `internal/llm/delegate_queue_progress.go` 负责进度与事件。
@@ -455,8 +457,8 @@ JSON 解析 → WorkspaceGuard.Check / RequestAuth（internal/tools/workspace_gu
 - 6 个工具 `ptc_help` / `ptc_write` / `ptc_edit` / `ptc_read` / `ptc_check` / `ptc_run`
   （Spec 在 `internal/tools/specs_ptc.go`，实现在 `ptc_operations.go`）；
   宿主内核在 `internal/ptc`（18 项），**本包不实现工具、不做 Gate**。
-- 开关：`[tools.ptc] enabled`（默认 false = 任何工具面都没有 `ptc_*`）；
-  `require_auth`（`ptc_run` 执行前要用户确认）、`timeout`（默认 60s）。
+- 开关：`[tools.ptc] enable`（默认 false = 任何工具面都没有 `ptc_*`；旧键是 `enabled`）与
+  `python`（解释器，默认 `python3`）。`require_auth`（代码默认 true）与 `timeout` 等旧键已从 TOML 删除。
 - 路径：`internal/ptc/paths.go` 的 `rootDir = "/tmp/ptc"`（包内 var，**不是配置键**）→
   `/tmp/ptc/u<euid>/<projectID>/<name>.py`，`namePattern ^[a-z0-9_]{1,40}$`（保留名 `ptc`）；
   同目录另有 `<Dir>/.lock` 与自动生成的 `<Dir>/ptc.pyi`（`stub.go` 的 `RenderStub`，
@@ -486,8 +488,8 @@ JSON 解析 → WorkspaceGuard.Check / RequestAuth（internal/tools/workspace_gu
 
 ### 4.10 deferred tools 与 load_tool
 
-`[tools.deferred]` 段：`disable`（true = 每步都给全量声明，无目录、无 `load_tool`）、
-`budget_tokens`（每步声明预算，默认 2500；负值 = 不设预算仅按 `Frequency` 分档）。
+`[tools.deferred]` 段：`enable`（false = 每步都给全量声明，无目录、无 `load_tool`；旧键是**反义**的
+`disable`）、`budget_tokens`（每步声明预算，默认 2500；负值 = 不设预算仅按 `Frequency` 分档）。
 超预算的 `Warm` 工具按声明体积从大到小降级为 `Cold`。`Cold` 工具的声明只在 `load_tool`
 里按需加载；`flowEffects` 永远 `Hot`。目录条目由 `internal/config/deferred_tools.go` 与
 `internal/toolspec/queries.go` 提供，`load_tool` 的 `Spec` 与实现都在 `internal/tools/surface.go`
@@ -522,15 +524,16 @@ JSON 解析 → WorkspaceGuard.Check / RequestAuth（internal/tools/workspace_gu
   `max_tokens` 抬到 budget+4096、`temperature` 强制 1.0）。
 - `temperature = 0` 恒等于「未设置」（字段被省略，交给服务端默认值）。
 - `max_tokens`：调用级覆盖 > provider 级 > 省略（anthropic 侧必填，兜底 8192）。
-- `context_window` **只影响 TUI 上下文进度条**；压缩阈值来自模型目录。
+- 上下文窗口只来自模型目录（`models.ContextWindow`）—— provider 的 `context_window` 旧键已删除；
+  TUI 上下文进度条与压缩阈值读的是同一份目录值。
 
 ### 5.3 自动路由 RoutingEngine
 
 `internal/llm/router.go`：`TierFast` / `TierBalanced` / `TierHigh`、`ParseTier`、`WithTier` /
 `TierFrom`（ctx 传档）。`defaultBaselines`：devops = fast；repo／chat／coding／browser = balanced；
-meta／director = high（可被 `[routing.baselines]` 覆盖）。
+meta／director = high（可被 `[llm.routing.baselines]` 覆盖）。
 
-`[routing] mode = "auto"`（空值也是 auto）启动时按内嵌 benchmark 目录给所有已配置模型打分，
+`[llm.routing] mode = "auto"`（空值也是 auto）启动时按内嵌 benchmark 目录给所有已配置模型打分，
 取 top = high-IQ、median = balanced、最低 = fast；每次委派先分类任务难度再选档，
 `deepthinking` 恒用高智档。打分口径是候选模型 benchmark 条目的严格交集、
 `ai_score = Σ(score × weight)`（DeepSWE / SWE-Bench Pro / GPQA Diamond 权重 1.5）。
@@ -541,13 +544,18 @@ TUI 可在运行期切换并把该行写回配置。`app` 侧入口：`SetRoutin
 
 | 文件 | 机制 |
 |---|---|
-| `fallback.go` | provider／模型回退链：`fallback_providers` 支持简写（按声明顺序）与带 `weight` 的完整形式；需 `[llm] enable_fallback = true` |
+| `fallback.go` | provider／模型回退链：`fallback_providers` 支持简写（按声明顺序）与带 `weight` 的完整形式；旧键 `[llm] enable_fallback` 已删除（见下注） |
 | `netretry.go` | 瞬时网络错误分类 + 指数退避（引擎级 `max_retries`，总请求数 = 值 + 1；SDK 内建重试被禁用） |
 | `call_timeout.go` | 单次调用超时（`[llm] timeout`，默认 10m；运行期优先级 TUI Alt+M 面板 > 配置 > 10m） |
 | `slow_call.go` | 慢调用观测 |
 | `stream_watchdog.go` | 流式看门狗（分层覆盖不同种类的静默，见 `[llm]` 的流式存活说明） |
 | `provider_error.go` | provider 错误归类，供压缩判据（`CompactionReasonProviderError`）与 Director 的 `planner_provider_error.go` 使用 |
 | `inflight.go` | 全进程在飞请求上限 `max_in_flight_requests`（默认 8；重试与流式都占槽） |
+
+> ⚠️ **已知缺口**：`[llm] enable_fallback` 已从 schema 删除，但 `internal/llm/llm.go` 仍以内部字段
+> `Config.LLM.EnableFallback` 判定是否包 `FallbackEngine`，而该字段现在只会取 `defaults.go` 的 `false`
+> —— 配了 `fallback_providers` 也**不会真正生效**。待代码侧修（旧→新对照见
+> [config-guide.md](./config-guide.md) §7）。
 
 ### 5.5 模型目录 models.json
 
@@ -561,10 +569,10 @@ TUI 可在运行期切换并把该行写回配置。`app` 侧入口：`SetRoutin
 ### 5.6 provider 三级覆盖
 
 `config.Config.ResolveProvider(agentName, toolName)`（`internal/config/config.go`）：
-① `resolveToolProvider`（`[tools.llm.<tool>]`）→ ② `resolveAgentProvider`
-（`[agents.llm.<agent>]`，识别 director／coding／repo／chat／devops／browser／meta 七个名字）
-→ ③ `GetProvider`（`[global.llm]` 的 `use_provider`）。
-`[routing]` 的自动路由在这些静态设置之上；TUI 里手选的模型又在其上。
+① `resolveToolProvider`（`[llm.tools] <tool>`）→ ② `resolveAgentProvider`
+（`[llm.agents] <agent>`，识别 director／coding／repo／chat／devops／browser／meta 七个名字）
+→ ③ `GetProvider`（`[llm]` 的 `use_provider`）。
+`[llm.routing]` 的自动路由在这些静态设置之上；TUI 里手选的模型又在其上。
 
 ### 5.7 scripted 引擎
 
@@ -643,7 +651,7 @@ JSON-RPC 通道吃掉。
 
 | 项 | 事实 |
 |---|---|
-| 软阈值 | `min(模型目录 limit.context × 0.75, context_compression_threshold)`；都无值才 120000。解析优先级：`YAGENT_COMPRESS_THRESHOLD`（调试覆盖）→ 配置 → 目录 → `DefaultContextCompressionThreshold`（120000） |
+| 软阈值 | `min(模型目录 limit.context × 0.75, context_compression_threshold)`；都无值才 120000。解析优先级：`YAGENT_COMPRESS_THRESHOLD`（调试覆盖）→（旧键 `[enhanced_commander] context_compression_threshold` 已删除，无配置层，恒为 0）→ 目录 → `DefaultContextCompressionThreshold`（120000） |
 | 硬阈值 | `min(180000, limit.context × 0.90)`（`DefaultContextCompressionHardThreshold`）；低于软阈值时被抬到软阈值 |
 | API | `ResolveThreshold(model, configured)`、`ResolveThresholdInfo(model, configured) *ThresholdInfo{Soft,Hard,SoftSource,HardSource,Window}`、`ResolveThresholds`；`Source ∈ {env, configured, catalog, default, soft}` |
 | 触发判定 | **唯一实现 `truncate.go` 的 `OverThreshold(messages, prefix, threshold)`（严格大于）**；调用点 4 处：`internal/agents/executor.go` 两处、`internal/agents/director/planner_compress.go` 两处 |
@@ -663,13 +671,14 @@ JSON-RPC 通道吃掉。
 
 | 配置键 | 说明 |
 |---|---|
-| `[enhanced_commander] enable_context_compression` | 总开关（默认 **true**；显式 false 关闭主动压缩） |
-| `[enhanced_commander] context_compression_threshold` | 软阈值覆盖（省略 = 120000） |
-| `[enhanced_commander] tool_result_keep_tokens` | 一档截断后保留的 token（默认 200） |
-| `[enhanced_commander] enable_ultimate_compression` | 第三档开关（默认 true；显式 false 真正关闭） |
-| `[enhanced_commander] ultimate_compression_keep_plans` | 重建时保留的 Thought & Plan 数（0 = 全部） |
+| `[compression] level` | **唯一**压缩开关：`off` = 不压缩 · `soft` = 只压工具结果 · `full` = 工具结果 + 终极压缩（缺省 `full`） |
 | `YAGENT_COMPRESS_THRESHOLD` | 调试用环境变量，优先级最高 |
 | `[agent] tool_result_max_tokens` | 单条工具结果写入侧预算（默认 4000，超则落 artifact） |
+
+旧 `[enhanced_commander]` 整节已删除（`enable_context_compression` / `context_compression_threshold` /
+`tool_result_keep_tokens` / `enable_ultimate_compression` / `ultimate_compression_keep_plans` 全都没了）：
+`level` 折成两个布尔（见 `internal/config/raw.go` 的 `normalizeCompression`），其余三项固定取
+`internal/compression` 的代码默认值（软阈值 120000、截断保留 200 token、keep_plans 0 = 全保留）。
 
 ---
 
@@ -700,8 +709,8 @@ JSON-RPC 通道吃掉。
 | 格式 | `schemaVersion = 2`：写侧恒 2、读侧 1／2 都认；v2 = front-matter（JSON）+ 原文 body（`encodeArtifact` / `decodeArtifact` / `splitFrontMatter`） |
 | ID 形态 | `Ref{ID, CharCount}`；ID 形如 `{8 位日期}-{6 位时间}-{8 位 hex}`（`idPattern`）；落盘路径 `{root}/{projectID}/{id}.json`，`projectIDPattern ^[A-Za-z0-9_]{1,128}$` 防目录穿越 |
 | 读写 | `NewStore(root)` / `DefaultStore()`、`Save` / `SaveWithKind` / `UpdateSummary` / `Load` / `LoadMeta` / `List` / `LoadFullText` / `TotalLines`；流式读避免大文件全量进内存 |
-| 取回 | 工具 `read_artifact`（按 `[artifact] read_max_tokens` 默认 2000 分页）与 `search_artifact`（整答 `search_max_tokens` 默认 2500，最多 200 命中） |
-| GC | `gc.go`：按 `[artifact] ttl`（0 = 永不删）与 `max_files_per_project`（0 = 无配额）清理，两者默认都关；**仍被便签或消息引用的 artifact 不豁免 GC** |
+| 取回 | 工具 `read_artifact`（按 token 预算分页，默认 2000）与 `search_artifact`（整答默认 2500，最多 200 命中）；`[artifact]` 整节已删除，这两个预算固定取 `internal/config/artifact.go` 的代码默认值 |
+| GC | `gc.go`：按 TTL（0 = 永不删）与每项目文件配额（0 = 无配额）清理，两者默认都关（`[artifact] ttl` / `max_files_per_project` 旧键已删除）；**仍被便签或消息引用的 artifact 不豁免 GC** |
 | 卸载点 | ① 委派结果超摘要预算（`internal/agents/result.go`）；② 单条工具结果超 `tool_result_max_tokens`（`internal/agents/toolresult/budget.go`） |
 
 ---
@@ -718,7 +727,7 @@ JSON-RPC 通道吃掉。
 | 索引常量 | 锚点前缀 `IndexHeaderPrefix = "## Board Index ("`（幂等识别）；`DefaultIndexMaxNotes = 12`、`DefaultIndexLineChars = 160`；`IndexOptions{MaxNotes, LineChars}`，`IndexOptionsFromConfig` 负责 0 语义换算（`MaxNotes == 0` 表示**不生成索引**） |
 | 读写 API | `WriteNote(NoteInput)`、`ReadNote(boardID, ref)`、`ListNotes(boardID, agent, maxEntries)`；目录 `NotesRootDir()` / `BoardDir` / `AgentDir`，写入走 `AtomicWrite` |
 | 工具面 | `read_note` / `list_notes`（`context` 族，`Warm`，`Callers: CallerAll`；`read_note` 结果豁免结果预算闸门，`list_notes` 不豁免） |
-| 配置 | `[blackboard] index_max_notes`（0 关索引）、`index_line_chars`（0 不裁剪）、`summary_max_runes`（默认 1200）、`ttl`（默认 168h）、`max_notes_per_board`（默认 200） |
+| 配置 | TOML 只认 `[blackboard] index_max_notes`（0 关索引）；`index_line_chars`（160）、`summary_max_runes`（1200）、`ttl`（168h）、`max_notes_per_board`（200）**旧键已删除**，固定取代码默认值 |
 | 清理 | `gc.go` 按 ttl 与每板上限回收，`context.go` 负责注入用的索引上下文 |
 
 `context_refs` 在委派参数里是**强调而非准入**：引用指向不存在的便签不会被拒绝，只是被忽略。
@@ -736,7 +745,7 @@ JSON-RPC 通道吃掉。
 | 唯一写通道 | `agent_exit.blueprint[]` → `internal/agents/blueprint_commit.go`；落盘只发生在 Repo/Coding 完成接缝 |
 | 版本轮转 | `revisions.go`：`RevisionsKeep = 5`，文件名 `20060102T150405Z-<4 位随机 hex>.md`（字典序即时间序）；`SaveRevision` / `ListRevisions` / `RevisionsDir`；失败只告警不 panic（「删错了必须有 Undo」） |
 | 位置 | 真相源 `~/.yagent/data/blueprint/{projectID}/blueprint.md`；工作区副本只在 `export_path` 非空时写出，且那份是幂等导出，**永不是可写源** |
-| 读通道 | `read_blueprint` 工具（`internal/agents/blueprint_tool.go`、`blueprint_view.go`）+ 常驻注入 `[blueprint] inject_into = ["director","repo","coding"]`（`index_max_tokens` 默认 1000，`prose_budget_tokens` 默认 1500） |
+| 读通道 | `read_blueprint` 工具（`internal/agents/blueprint_tool.go`、`blueprint_view.go`）+ 常驻注入 `[blueprint] inject_into = ["director","repo","coding"]`（`[]` = 一处都不注入）；`index_max_tokens`（1000）与 `prose_budget_tokens`（1500）**旧键已删除**，固定取代码默认值 |
 | 守卫 | `guard.go`（写入前校验）、`gc.go`、`display.go`、`prosepath.go` |
 | 叶子性 | 只依赖 `internal/projectid` 与 `internal/util`，由 `scripts/check_blueprint_leaf.sh` 守卫 |
 
@@ -819,7 +828,7 @@ Go，Python 全程不接触 provider、不持密钥、不碰工作区**。设计
 | 形态 | Rust 子模块 `codeseek/`（独立的 Cargo + TypeScript 工程）：代码索引、语义检索、调用图 |
 | 通信 | MCP（stdio JSON-RPC）。服务端每个 MCP 工具都**重新 exec 自身二进制**跑对应 CLI 子命令：stdout/stderr 分离捕获，成功只取 stdout 再 `from_str` → pretty 重排进单个 text 块；日志全部走 stderr 保证 stdout 纯 JSON |
 | 分发 | `dist/bin/codeseek` 由 `//go:embed dist/bin/*` 内嵌，启动时解到 `~/.yagent/bin/codeseek` |
-| 配置 | `[codeseek] binary_path`（空 = 用解出的内嵌二进制；两者都没有则 MCP 关闭，Agent 退回纯文件工具）、`mcp_args = ["serve","--mcp"]`、`request_timeout`（秒，≤0 → 30） |
+| 配置 | `[llm.codeseek] binary_path`（空 = 用解出的内嵌二进制；两者都没有则 MCP 关闭，Agent 退回纯文件工具）；`mcp_args` / `request_timeout` / `ready_timeout` 等旧键已删除，固定取代码默认值（argv `serve --mcp`） |
 | 暴露给模型的工具 | 6 个：`semantic_search`、`query_code_skeleton`、`query_code_snippet`、`find_function_callee`、`find_function_caller`、`query_call_graph`（`RepoAll` 能力位） |
 | 索引未就绪 | 见 §14.3 的 `ErrIndexBuilding` |
 
@@ -828,7 +837,8 @@ Go，Python 全程不接触 provider、不持密钥、不碰工作区**。设计
 `dist/bin/browser-control`（内嵌，解到 `~/.yagent/bin/`）是独立子进程，负责启动与控制真 Chrome
 （CDP）。Yagent 侧封装在 `internal/browserctl`（`manager.go`、`session.go`、`spawn.go`、
 `binary.go`、`policy.go`、`render.go`、`config.go`、`context.go`、`interfaces.go`）。
-`[browser]` 段**必须显式写 `enabled`**（布尔无默认值），且两个二进制都存在；否则
+`[browser] enable` 缺省 **true**（schema v2 把旧键 `enabled` 改名 `enable`，也修掉了"布尔无默认值、
+必须显式写"的零值坑），`Manager.Probe` 只看它和 browser-control 二进制能否解析；任一不满足则
 `delegate_browser` 降级为「不可用 + 原因 + 修复建议」。
 
 ### 14.3 MCP 客户端（internal/mcp）
@@ -839,7 +849,7 @@ Go，Python 全程不接触 provider、不持密钥、不碰工作区**。设计
 |---|---|
 | 传输 | 只经 stdin/stdout 的 JSON-RPC 与子进程通信，带握手重试退避；**代码里没有 HTTP／SSE transport** |
 | 启动 | `Manager.Start` 只**同步 spawn** 子进程；`initialize` / `tools/list` 异步，启动绝不等 MCP |
-| 配置 | `[mcp] enable`（kill-switch `YAGENT_MCP=0`）、`startup_timeout`（只限 tools/list 发现）、`reconnect_backoff`（5s 起倍增到 5m）、`max_reconnects`（默认 3，耗尽即 offline）、`max_tools_per_server`（默认 40，按名字排序截断）、`status_line`/`status_max_lines` |
+| 配置 | TOML 只认 `[mcp] enable`（kill-switch `YAGENT_MCP=0`）、`status_line`、`max_tools_per_server`（默认 40，按名字排序截断）；`startup_timeout` / `reconnect_backoff`（5s 起倍增到 5m）/ `max_reconnects`（默认 3，耗尽即 offline）/ `status_max_lines` 等**旧键已删除**，固定取代码默认值 |
 | 每 server | `[[mcp.servers]]`：`name`（成为工具名前缀，`codeseek` 保留）、`command`/`args`/`env`、`enabled`、`request_timeout`、`working_dir`、`allow_write`（写类工具默认**根本不注册**）、`read_only`（无 annotations 也信任为只读的名字）、`tools`/`exclude` 白名单 |
 | 未就绪语义 | `IsAlive` 只反映 `alive && !stopped`；`initialized=false` 时 `CallTool` 直接返回 `ErrIndexBuilding` + `IndexBuildingMessage`（提示改用 `read_file`/`list_dir`/`search_by_regex`/`print_dir_tree`）。因此**「正在建索引」与「initialize 永久失败」在客户端层不可区分** |
 
@@ -994,7 +1004,7 @@ TUI 退出路径：`stopSignals()` → `datamanager.FlushAll()` → `Stop()`（`
 
 | 项 | 事实 |
 |---|---|
-| Config 结构 | `Config`（`config.go`）聚合 `global.llm` / `agents.llm` / `tools.llm` / `routing` / `agent` / `llm` / `codeseek` / `mcp` / `browser` / `blackboard` / `artifact` / `resume` / `blueprint` / `skills` / `plasma` / `enhanced_commander` / `git_checkpoint` / `tui` / `task_timeout` 等段 |
+| Config 结构 | `Config`（`config.go`）的运行时字段仍是 `Global.LLM` / `Agents.LLM` / `Tools.LLM` / `Routing` / `Agent` / `LLM` / `CodeSeek` / `MCP` / `Browser` / `Blackboard` / `Artifact` / `Resume` / `Blueprint` / `Skills` / `Plasma` / `EnhancedCommander` / `GitCheckpoint` / `TUI` / `TaskTimeout` 等；**TOML 面由 `raw.go` 重新定义**（`[llm]` / `[agent]` / `[tools]` / `[compression]` / `[browser]` / `[mcp]` / `[skills]` / `[blackboard]` / `[resume]` / `[blueprint]` / `[plasma]` / `[git_checkpoint]` / `[tui]`），`normalizeConfig` 一对一映射并填默认值 |
 | profile | `profile.go`、`profile_create.go`、`active_profile.go`：**每个 profile 是一整份 `config.toml`，互不继承**；当前 profile 记在 `~/.yagent/active_profile` |
 | 写回内核 | `persist.go` 的 `SetKeyInSection(path, section, key, renderedValue)` —— **全仓唯一运行期写回内核**，文本级替换、逐字节保留注释与顺序（禁止整档 TOML 重编码）；`PersistUseProvider` 是其上层 |
 | 首次引导 | `setup.go`：`ProviderDraft`、`WriteProvider`、`DeleteProvider`、`providerNameRe ^[A-Za-z0-9_-]{1,64}$`、`SetupReason`（含 `SetupNotNeeded`）、`NeedsSetup(cfg, path, fileCreated, loadErr)` |
@@ -1167,97 +1177,87 @@ flowchart LR
 
 ## 附录 B. 配置示例
 
-> 完整带注释的键目录见 `config/config.toml`；下面只列常用键，**键名与默认值均取自
-> `internal/config/default_config.toml`**。
+> 完整带注释的键目录见 `config/config.toml`；下面只列常用键，**键名与默认值取自 `internal/config/raw.go`
+> + `config/config.toml`（schema v2）**。
 
 ```toml
-task_timeout = "30m"                      # 仅 HTTP 模式受它约束
-[global.llm]
+[llm]
 use_provider = "aliyun"
-[global.llm.providers.aliyun]
+timeout = "10m"                           # 单次 LLM 调用预算
+max_retries = 5
+max_in_flight_requests = 8                # 0 = 不限
+stream_idle_timeout = "90s"
+task_timeout = "30m"                      # 单任务总预算（原根级 task_timeout）
+[llm.providers.aliyun]
 model = "qwen3-coder-plus"
 api_base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 api_key_env = "DASHSCOPE_API_KEY"
 max_tokens = 28000
-[global.llm.providers.claude]
+[llm.providers.claude]
 model = "claude-sonnet-4-5"
 api_format = "anthropic"
 api_base_url = "https://api.anthropic.com"
 api_key_env = "ANTHROPIC_API_KEY"
 reasoning_effort = "high"                 # → thinking.budget_tokens = 24576
-[agents.llm.director]
-use_provider = "claude"
-[tools.llm.deepthinking]                   # 工具级覆盖 outranks 所有 Agent 级设置
-use_provider = "claude"
-[routing]
+[llm.agents]                              # agent → provider（原 [agents.llm.<agent>]）
+director = "claude"
+[llm.tools]                               # tool → provider（原 [tools.llm.<tool>]）
+deepthinking = "claude"                   # 工具级覆盖 outranks 所有 Agent 级设置
+[llm.routing]
 mode = "auto"                             # auto | fixed
+baselines = { director = "high" }
+[llm.codeseek]
+binary_path = ""                          # 空 = 用解出的内嵌二进制
 [agent]
-yolo_mode = false
-director_max_steps = 100
+yolo_mode = "off"                         # off | workspace | full（取代两个 YOLO 布尔键）
+lang = ""
+tool_result_max_tokens = 4000             # 0 = 不设写入侧预算
 max_parallel_readonly_tools = 4
 max_parallel_delegations = 2
-tool_result_max_tokens = 4000
-max_exit_payload_bytes = 32768
-[llm]
-timeout = "10m"
-max_retries = 5
-circuit_breaker_threshold = 0              # 0 = 熔断器关闭
-enable_fallback = false
-max_in_flight_requests = 8
+delegate_total_timeout = "20m"
+meta_retry_count = 5
+[agent.max_steps]                         # 取代 6 个 *_max_steps 键
+director = 100
+coding = 150
+repo = 50
+chat = 50
+devops = 50
+browser = 200
 [tools.deferred]
-disable = false
+enable = true                             # 旧键是反义的 disable
 budget_tokens = 2500
 [tools.ptc]
-enabled = false                            # 关 → 所有工具面都没有 ptc_*
-require_auth = true
-timeout = "60s"
-[enhanced_commander]
-enable_context_compression = true
-enable_ultimate_compression = true
-[blackboard]
-index_max_notes = 12                       # 0 = 不注入索引
-index_line_chars = 160
-summary_max_runes = 1200
-ttl = "168h"
-[artifact]
-read_max_tokens = 2000
-search_max_tokens = 2500
-ttl = "0"                                  # 0 = 永不清理
-max_files_per_project = 0
-[resume]
+enable = false                            # 关 → 所有工具面都没有 ptc_*
+python = "python3"
+[compression]
+level = "full"                            # off | soft | full（取代整节 [enhanced_commander]）
+[browser]
 enable = true
-replay_token_budget = 0                    # 0 = 用模型目录阈值
-degrade_on_workspace_change = "warn"
-[blueprint]
-enable = true
-inject_into = ["director", "repo", "coding"]
-index_max_tokens = 1000
-prose_budget_tokens = 1500
-[skills]
-enable = true
-inject_into = ["director", "coding", "repo", "chat"]
-[plasma]
-enable = true
-store = ""                                 # 空 = ~/.yagent/agents
-auto_delegate_min_grade = "verified"
-workdir_ttl = "1h"
+mode = "headless"                         # headless | headed
+denied_domains = ["localhost", "127.0.0.1", "169.254.169.254"]
 [mcp]
 enable = true
-startup_timeout = "30s"
-reconnect_backoff = "5s"
-max_reconnects = 3
+status_line = true
 max_tools_per_server = 40
-[codeseek]
-binary_path = ""                           # 空 = 用解出的内嵌二进制
-mcp_args = ["serve", "--mcp"]
-request_timeout = 30
-[browser]
-enabled = true                             # 布尔无默认值，必须显式写
-mode = "headless"
-max_chrome = 1
+[skills]
+enable = true
+dirs = []
+[blackboard]
+index_max_notes = 12                      # 0 = 不注入索引
+[resume]
+enable = true
+[blueprint]
+enable = true
+inject_into = ["director", "repo", "coding"]   # [] = 一处都不注入
+[plasma]
+enable = true
+python = ""                               # 空 = PATH 上的 python3
+store = ""                                # 空 = ~/.yagent/agents
+evolve_enable = false
 [git_checkpoint]
-enabled = true
+enable = true
 agent_branch_prefix = "agent"
+auto_merge_on_exit = false
 ```
 
 ## 附录 C. 与旧版的差异
@@ -1276,7 +1276,9 @@ agent_branch_prefix = "agent"
 | 多个 messaging consumer | **已删到只剩 2 个** | `consumers/tui.go`、`consumers/websock.go`；ACP 自建 consumer |
 | `protocol/schema/` 目录 | **不存在** | `protocol/agent-events.schema.json` + `go/` + `ts/` |
 | 内建 Meta-Agent 角色（`MetaAgent` 门面与 `delegate_meta` 旧实现） | **已删** | `delegate_meta` 现为 plasma trampoline 驱动器；生成职责在 Python |
-| `[enhanced_commander] enable` 双开关 | **已删** | 只剩 `enable_context_compression` / `enable_ultimate_compression` |
+| 配置面：`[global.llm]` / `[agents.llm.*]` / `[tools.llm.*]` / `[routing]` / `[codeseek]` | **已删**（schema v2 合并） | `[llm]` 一棵树：`[llm.providers.*]`、`[llm.agents]`、`[llm.tools]`、`[llm.routing]`、`[llm.codeseek]` |
+| 配置面：`[enhanced_commander]` 整节（含 `enable` 双开关） | **已删** | `[compression] level = "off" \| "soft" \| "full"` |
+| 配置面：`[artifact]` 整节、`[agent]` 6 个 `*_max_steps`、`[agent]` 的 `full_yolo_mode` | **已删** | 预算固定取代码默认值；步数改 `[agent.max_steps]`；YOLO 折成 `[agent] yolo_mode` 枚举 |
 | 工具级 hot/cold 配置列表 | **已删** | 重分档只在 `profiles.go` 的 `Promote`/`Demote` |
 | 嵌套 `internal/**/AGENTS.md` | **已删**（2026-12-27） | 开发规范与坑索引统一在根 `AGENTS.md` |
 

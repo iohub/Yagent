@@ -247,8 +247,10 @@ REA 最长的一条 6865 字符（`inspect_analysis_view`）≈ 1.7k token。物
   外部工具的超时豁免出现，别指望调配置能救。
 - **状态行注入 Director**（`agents/external.go:12-17` + `[mcp] status_line = true`）：一次配坏
   的 server 会把 `offline — …` 那句话印进每次委派的 prompt。不想要就 `status_line = false`。
-- **`startup_timeout`（30s）只管 `tools/list`**，等 `initialize` 的预算是另一个默认 15 分钟的
-  `ReadyTimeout`（`mcp/manager.go:26`），且**没有配置键**。REA 秒回，codeseek 冷索引时才需要它。
+- **`startup_timeout`（30s）只管 `tools/list`**（该键在 schema v2 已从 TOML 删除，值固定取
+  `internal/mcp/manager.go:22` 的 `defaultStartupTimeout = 30s`），等 `initialize` 的预算是另一个默认
+  120 秒的 `ReadyTimeout`（`mcp/client.go:47` 的 `defaultMCPReadyTimeout`），且**没有配置键**。REA 秒回，
+  codeseek 冷索引时才需要它。
 - **改这份配置不会让 golden 变红**：外部工具不进 `internal/toolspec/schemas.json`，也不进
   `internal/agents/testdata/tool_surfaces.golden`——探针那份 Deps 由
   `toolspec/profile.go:35-69` 的 `testDeps()` 逐字段写死（入口是 `Profile.ProbeDeps()`，

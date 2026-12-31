@@ -213,7 +213,7 @@ Provider 选择是**三级覆盖：工具 → Agent → 全局**，所以可以�
 | **运行中转向** | 任务运行期间在 TUI 输入框提交的话不会被吞掉——它进入挂在任务 ctx 上的 **steering 邮箱**，在下一个 step 边界（以及流式生成中途）被注入成一条 user 消息，单条上限 8000 rune。HTTP 侧是 `POST /api/steer_task`。既不取消也不重开。 |
 | **暂停 / 继续** | TUI 的 `:pause` / `:continue`，或 `POST /api/pause_task` / `POST /api/continue_task`。暂停是 step 边界上的闸门而不是取消 ctx，所以继续时在原地接着跑。 |
 | **LLM 抖动** | 每步指数退避重试（≤30s）→ 带权重的 provider 故障转移 → 熔断器 + 复位超时。 |
-| **任务卡死** | 用**活动感知超时**替代固定 deadline：每个在跑的工具发心跳，区分「闲着」和「很慢」（`delegate_idle_timeout` / `delegate_total_timeout`），取消信号会传播进子 Agent。 |
+| **任务卡死** | 用**活动感知超时**替代固定 deadline：每个在跑的工具发心跳，区分「闲着」和「很慢」（空闲超时由 `[llm] timeout` 推导 `max(10m, timeout + 5m)`，另有 `delegate_total_timeout`），取消信号会传播进子 Agent。 |
 | **会话丢失** | **同步写入的 rollout JSONL 是事实来源**：`/resume` 重建会话记忆（并修复工具调用配对）、thinklink 条目、各 Agent token 统计、压缩历史、模型与上下文窗口，并重新接管便签板。被打断的任务会弹窗列出未完成的 plan 项与悬空的工具调用，并询问是否续跑。当重放不可信（某次委派的 rollout 缺失或损坏）时，兜底是一张显式的 **degraded handoff**——`status = degraded` 并带上判据，绝不静默报错。 |
 | **体积炸弹** | 读取上限 500 MB、单次 `read_file` 1500 行 / 50 KB、`list_dir` 单次 200 条、shell 输出 10 MB、工具结果预算、超大交付物落盘卸载。 |
 
@@ -293,7 +293,7 @@ go build -o yagent .    # 只构建 Go 侧，复用已编译好的 dist/bin
 ### 配置
 
 不用手写 TOML：**`./yagent setup`** 会打开向导，帮你加 provider、用一次真实请求测通端点，并问完
-首启五问（回答语言、自治程度 yolo / full-yolo、路由、浏览器、单次调用超时）。它写 `config.toml`
+首启五问（回答语言、自治程度 off / workspace / full、路由、浏览器、单次调用超时）。它写 `config.toml`
 时保留注释，而且在确认页按下确认之前什么都不会落盘。同一个向导在 TUI 里就是 **`/setup`**，
 在新机器上还会自动打开（模板刚生成、`api_key` 仍是占位符，或配置根本读不起来）。
 
@@ -303,38 +303,37 @@ go build -o yagent .    # 只构建 Go 侧，复用已编译好的 dist/bin
 （`yagent profile list|create|delete|path|use`）。
 
 ```toml
-[global.llm]
+[llm]
 use_provider = "siliconflow"
 
-[global.llm.providers.siliconflow]
+[llm.providers.siliconflow]
 model           = "deepseek-ai/DeepSeek-V3.2"
 api_base_url    = "https://api.siliconflow.cn/v1"
 api_key         = "your-api-key"
 # api_key_env   = "SILICONFLOW_API_KEY"   # 也可以从环境变量取 key
 temperature     = 0.0
 max_tokens      = 23000
-# context_window = 262144        # 只影响 TUI 上下文进度条（压缩阈值走模型目录）
 # api_format     = "anthropic"   # 原生 Messages + Extended Thinking
 # reasoning_effort = "high"      # openai 透传 · anthropic 映射为 thinking budget
 # fallback_providers = ["mimo", { provider = "local", weight = 2 }]
 
-[agents.llm.coding]              # Agent 级 / 工具级 provider 覆盖
-use_provider = "local"
-[tools.llm.micro_agent]
-use_provider = "local"
+[llm.agents]                     # agent 名 → provider 名
+coding = "local"                 # director / coding / repo / chat / devops / browser / meta
+[llm.tools]                      # 工具名 → provider 名（优先级高于所有 Agent 级设置）
+micro_agent = "local"
 
-[routing]
+[llm.routing]
 mode = "auto"                    # 基准打分的 fast/balanced/high 自动路由
-[routing.baselines]
+[llm.routing.baselines]
 coding  = "high"
 repo    = "balanced"
 
-[codeseek]                       # Rust 代码智能（MCP）
+[llm.codeseek]                   # Rust 代码智能（MCP）
 binary_path = ""                 # 留空 → 自动从二进制内嵌资源解出
 
 [browser]                        # Browser-Agent（需要 browser-control + Chrome）
-enabled = true
-mode    = "headless"             # headless | headful | attach
+enable = true
+mode   = "headless"              # headless | headful | attach
 ```
 
 ### 运行

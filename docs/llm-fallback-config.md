@@ -1,67 +1,61 @@
 # LLM 故障转移（Fallback）配置指南
 
-当主 LLM Provider 因限流（429）、服务器故障（5xx）、网络超时等原因调用失败时，Yagent 可以自动将请求切换至备选 Provider，保障 Agent 任务不中断。
+> **schema v2**：provider 全部挂在 `[llm]` 树下（`[llm.providers.<name>]` / `[llm.agents]` / `[llm.routing]`）。
+> 旧路径 `[global.llm]`、`[agents.llm.*]` 与旧开关 `enable_fallback` / `fallback_max_retries` 均已删除，
+> 残留时启动会逐条点名（见 [config-guide.md](./config-guide.md) §7）。
+
+当主 LLM Provider 因限流（429）、服务器故障（5xx）、网络超时等原因调用失败时，Yagent 会自动把请求切换到
+备选 Provider，保障 Agent 任务不中断。
+
+> ⚠️ **已知缺口（当前构建）**：`internal/llm/llm.go:396` 仍用内部字段 `Config.LLM.EnableFallback`
+> 判定是否包 `FallbackEngine`，而该字段在 schema v2 之后没有任何配置入口（只有 `defaults.go` 写它，
+> 值为 `false`）。所以**本文描述的 fallback 行为目前不会真正生效**，等代码侧修复。
 
 ---
 
 ## 快速开始
 
-### 最小配置（3 步启用）
-
-**第 1 步**：打开全局开关
+**第 1 步**：在 `[llm]` 里指定主 provider，并在它自己的表里声明备选列表
 
 ```toml
 [llm]
-enable_fallback = true
-```
+use_provider = "aliyun"
 
-**第 2 步**：在主 Provider 中声明备选列表
-
-```toml
-[global.llm.providers.aliyun]
+[llm.providers.aliyun]
 model = "qwen3-coder-plus"
 api_base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 api_key = "your-key"
-# ✅ 添加这一行
+# ✅ 添加这一行 —— 有它就等于启用了 fallback
 fallback_providers = ["deepseek_v4_pro", "local"]
 ```
 
-**第 3 步**：确保备选 Provider 已定义
+**第 2 步**：确保备选 provider 已定义（同样是 `[llm.providers.<name>]`）
 
 ```toml
-[global.llm.providers.deepseek_v4_pro]
+[llm.providers.deepseek_v4_pro]
 model = "deepseek-v4-pro"
 api_base_url = "https://api.deepseek.com/v1"
 api_key = "your-key"
 
-[global.llm.providers.local]
-model = "qwen3-30b-a3b"
-api_base_url = "http://127.0.0.1:8000"
+[llm.providers.local]
+model = "Qwen3-30B-A3B"
+api_base_url = "http://127.0.0.1:8000/v1"
 api_key = "dummy-key"
 ```
 
 至此启用完成。当 `aliyun` 调用失败时，系统自动按 `deepseek_v4_pro` → `local` 的顺序尝试。
 
+**没有全局开关**：`fallback_providers` 写在哪个 provider 上，那个 provider 就有 fallback；不写就没有。
+旧的 `[llm] enable_fallback` / `fallback_max_retries` 已删除。
+
 ---
 
 ## 配置详解
 
-### 全局开关 `[llm]`
-
-| 字段 | 类型 | 默认值 | 说明 |
-|:---|:---|:---|:---|
-| `enable_fallback` | `bool` | `false` | 总开关。`false` 时忽略所有 `fallback_providers` |
-| `fallback_max_retries` | `int` | 使用 `max_retries` 的值 | 每个备选 Provider 的内部重试次数 |
-
-```toml
-[llm]
-enable_fallback = true
-fallback_max_retries = 2     # 每个备选最多重试 2 次（即最多尝试 3 次）
-```
-
 ### Provider 级降级列表
 
-在任意 `[global.llm.providers.<name>]` 中添加 `fallback_providers`。
+在任意 `[llm.providers.<name>]` 中添加 `fallback_providers`。整个键是 `FallbackProvider` 数组，
+由 `internal/llm/fallback.go` 消费。
 
 #### 格式一：简写（推荐）
 
@@ -82,7 +76,15 @@ fallback_providers = [
 
 权重越大越优先，与书写顺序无关。适合需要精确控制优先级的多 Provider 场景。
 
-> **两种格式可以混用吗？** 可以，TOML 解析器会正确处理。但建议统一使用一种以保持可读性。
+> **两种格式可以混用吗？** 可以：同一数组里可以既有裸字符串（等价 `weight = 0`）又有表项，
+> 排序是稳定排序，权重相同的条目保持书写顺序。
+
+### 重试次数
+
+| 字段 | 说明 |
+|:---|:---|
+| `[llm] max_retries` | 一次调用的重试次数（默认 `5`）。主 provider 与 fallback provider **共用**这一个值 |
+| ~~`fallback_max_retries`~~ | 已删除。加载期 `normalizeLLM` 把内部字段 `FallbackMaxRetries` 设成 `max_retries`，所以备选的重试预算就是 `max_retries` |
 
 ---
 
@@ -103,13 +105,13 @@ Agent 发起 LLM 调用
 │  FallbackEngine   │
 │                   │
 │  1. 过滤非法条目  │  ← 跳过不存在的、自引用的 provider
-│  2. 排序候选列表  │  ← 有非零权重时按 weight 降序，否则保持书写顺序
+│  2. 排序候选列表  │  ← 按 weight 稳定降序（全为 0 时保持书写顺序）
 │  3. 逐个尝试      │
 └──────┬────────────┘
        │
        ▼
 ┌───────────────────┐
-│  备选 #1          │  ← 内部重试 fallback_max_retries 次
+│  备选 #1          │  ← 内部重试同样受 max_retries 约束
 │  deepseek_v4_pro  │
 └──────┬────────────┘
        │ 成功 → ✅ 返回结果（记录日志）
@@ -131,24 +133,20 @@ Agent 发起 LLM 调用
 
 ```toml
 # ══════════════════════════════════════════════
-# LLM 故障转移全局配置
+# 推理默认值（原来的 [global.llm] 与根级 task_timeout 都合并进了 [llm]）
 # ══════════════════════════════════════════════
 [llm]
+use_provider = "aliyun"
 timeout = "5m"
-max_retries = 5
-enable_fallback = true
-fallback_max_retries = 2
+max_retries = 5            # 主 provider 与每个 fallback provider 共用
 
 # ══════════════════════════════════════════════
 # Provider 定义
 # ══════════════════════════════════════════════
-[global.llm]
-use_provider = "aliyun"
 
 # --- 主 Provider ---
-[global.llm.providers.aliyun]
+[llm.providers.aliyun]
 model = "qwen3-coder-plus"
-temperature = 0.0
 max_tokens = 28000
 api_base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 api_key = "sk-your-key"
@@ -156,35 +154,39 @@ api_key = "sk-your-key"
 fallback_providers = ["deepseek_v4_pro", "local"]
 
 # --- 备选 #1（带 thinking 模式）---
-[global.llm.providers.deepseek_v4_pro]
+[llm.providers.deepseek_v4_pro]
 model = "deepseek-v4-pro"
-temperature = 0.0
 max_tokens = 3000
 api_base_url = "https://api.deepseek.com/v1"
 api_key = "sk-your-key"
 reasoning_effort = "max"
 
 # --- 备选 #2（本地模型，兜底）---
-[global.llm.providers.local]
-model = "qwen3-30b-a3b"
-temperature = 0.0
+[llm.providers.local]
+model = "Qwen3-30B-A3B"
 max_tokens = 3000
-api_base_url = "http://127.0.0.1:8000"
+api_base_url = "http://127.0.0.1:8000/v1"
 api_key = "dummy-key"
 
 # --- 使用权重的高级示例 ---
-[global.llm.providers.production]
-model = "claude-sonnet-4-20250514"
-temperature = 0.0
-max_tokens = 8192
-api_base_url = "https://api.anthropic.com/v1"
+[llm.providers.production]
+model = "claude-sonnet-4-5"
+max_tokens = 28672
+api_base_url = "https://api.anthropic.com"
 api_key = "sk-ant-your-key"
 api_format = "anthropic"
 fallback_providers = [
-    { provider = "gpt4_fallback",    weight = 100 },
-    { provider = "deepseek_v4_pro",  weight = 50  },
-    { provider = "local",            weight = 10  },
+    { provider = "deepseek_v4_pro", weight = 100 },
+    { provider = "aliyun",          weight = 50  },
+    { provider = "local",           weight = 10  },
 ]
+
+# ══════════════════════════════════════════════
+# 按 Agent 选不同 provider（各自带自己的 fallback 链）
+# ══════════════════════════════════════════════
+[llm.agents]
+director = "aliyun"        # 走 aliyun → deepseek_v4_pro → local
+coding   = "local"         # 没有 fallback_providers，失败即报错
 ```
 
 ---
@@ -195,7 +197,8 @@ fallback_providers = [
 |:---|:---|:---|
 | 引用不存在的 Provider | 跳过，继续尝试下一个 | `WARN` |
 | 自引用（A 的 fallback 包含 A） | 跳过自身 | `WARN` |
-| 所有备选均失败 | 返回聚合错误（含各 Provider 失败原因） | `ERROR` |
+| 没有配置任何 fallback | 直接返回主 provider 的错误 | `WARN` |
+| 所有备选均失败 | 返回聚合错误（主错误 + 最后一个备选错误） | `ERROR` |
 | Context 被取消 | 立即终止转移，返回取消错误 | — |
 
 ---
@@ -217,13 +220,14 @@ WARN  Fallback provider also failed
       error="context deadline exceeded"
 
 INFO  Attempting fallback provider
-      primary=aliyun fallback=local model=qwen3-30b-a3b weight=0
+      primary=aliyun fallback=local model=Qwen3-30B-A3B weight=0
 
 INFO  Fallback provider succeeded
-      primary=aliyun fallback=local model=qwen3-30b-a3b
+      primary=aliyun fallback=local model=Qwen3-30B-A3B
 ```
 
 同时在 `llm-YYYY-MM-DD.log` 中会记录 `Fallback Success` 事件。
+fallback 引擎与主引擎共用同一套装饰链（Logging 在外、Tracing 在内），所以被真正调到时同样出 chat span / 指标。
 
 ---
 
@@ -235,17 +239,16 @@ INFO  Fallback provider succeeded
 
 ### Q: 可以给不同 Agent 配置不同的 fallback 链吗？
 
-可以。每个 Agent 可能使用不同的 Provider（通过 `agents.llm.<agent>.use_provider`），而每个 Provider 都有独立的 `fallback_providers`。
+可以。每个 Agent 用 `[llm.agents] <agent> = "<provider>"` 选自己的 provider，而每个 provider 都有独立的
+`fallback_providers`。
 
 ```toml
-# Director 使用 aliyun，其 fallback 链为 deepseek → local
-[agents.llm.director]
-use_provider = "aliyun"
-
-# Coding 使用 local，不配置 fallback（失败即报错）
-[agents.llm.coding]
-use_provider = "local"
+[llm.agents]
+director = "aliyun"        # 走 aliyun，其 fallback 链为 deepseek_v4_pro → local
+coding   = "local"         # 走 local，没配 fallback_providers（失败即报错）
 ```
+
+> 工具级覆盖 `[llm.tools]`（`thinking` / `deepthinking` / `design` / `micro_agent`）优先级更高，同样适用这条规则。
 
 ### Q: 简写格式的权重是多少？
 
@@ -253,16 +256,13 @@ use_provider = "local"
 
 ### Q: 如何关闭某个 Provider 的 fallback？
 
-两种方式：
-1. 全局关闭：`enable_fallback = false`
-2. 单个 Provider 不配置：删除或注释 `fallback_providers` 行
+删除或注释该 provider 的 `fallback_providers` 行即可 —— 没有全局开关，配了才生效。
 
 ---
 
 ## 配置校验清单
 
-- [ ] `[llm]` 中 `enable_fallback = true`
-- [ ] 主 Provider 的 `fallback_providers` 不为空
-- [ ] 所有备选 Provider 在 `[global.llm.providers]` 中已定义
+- [ ] 主 provider（`[llm.providers.<name>]`）的 `fallback_providers` 不为空
+- [ ] 所有备选 provider 在 `[llm.providers.<name>]` 中已定义（名字大小写完全一致）
 - [ ] 无自引用（A 的 fallback 不包含 A）
-- [ ] `fallback_max_retries` 已设置合理值（建议 1~3）
+- [ ] `[llm] max_retries` 取值合理（默认 5；主 provider 与备选共用）
