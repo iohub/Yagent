@@ -105,7 +105,7 @@ delegation, verification first, traceable and resumable.
 | Event types | **22** | `internal/protocol/agent_events.go` |
 | Layered guards | **14** guard scripts | `scripts/check_all.sh` |
 | Top-level `internal/` packages | **38** | `internal/` |
-| Compression thresholds | window ×0.75 / ×0.90, fallback 120000 / 180000 | `internal/compression/threshold.go` |
+| Compression thresholds | window ×0.75 / ×0.90, fallback 256000 / 180000 | `internal/compression/threshold.go` |
 | Artifact summary budget | 500 tokens | `internal/artifact/summary.go` |
 | Blueprint revisions kept | 5 | `internal/blueprint/revisions.go` |
 | Steering text limit | 8000 runes per entry | `internal/steering/steering.go` |
@@ -698,7 +698,7 @@ The runtime source of truth is `internal/protocol/agent_events.go`.
 
 | Item | Fact |
 |---|---|
-| Soft threshold | `min(model catalog limit.context × 0.75, context_compression_threshold)`; only when neither is available does it fall back to 120000. Resolution precedence: `YAGENT_COMPRESS_THRESHOLD` (debug override) → (the old `[enhanced_commander] context_compression_threshold` key is gone, so there is no config layer and the value stays 0) → catalog → `DefaultContextCompressionThreshold` (120000) |
+| Soft threshold | `min(model catalog limit.context × 0.75, context_compression_threshold)`; only when neither is available does it fall back to 256000. Resolution precedence: `YAGENT_COMPRESS_THRESHOLD` (debug override) → (the old `[enhanced_commander] context_compression_threshold` key is gone, so there is no config layer and the value stays 0) → catalog → `DefaultContextCompressionThreshold` (256000) |
 | Hard threshold | `min(180000, limit.context × 0.90)` (`DefaultContextCompressionHardThreshold`); raised to the soft threshold when it falls below it |
 | API | `ResolveThreshold(model, configured)`, `ResolveThresholdInfo(model, configured) *ThresholdInfo{Soft,Hard,SoftSource,HardSource,Window}`, `ResolveThresholds`; `Source ∈ {env, configured, catalog, default, soft}` |
 | Trigger predicate | **the single implementation is `OverThreshold(messages, prefix, threshold)` in `truncate.go` (strictly greater)**; 4 call sites: two in `internal/agents/executor.go`, two in `internal/agents/director/planner_compress.go` |
@@ -726,7 +726,7 @@ The whole `[enhanced_commander]` section is gone (`enable_context_compression` /
 `context_compression_threshold` / `tool_result_keep_tokens` / `enable_ultimate_compression` /
 `ultimate_compression_keep_plans` no longer exist): `level` folds into two booleans (see
 `normalizeCompression` in `internal/config/raw.go`) and the rest take the `internal/compression` code
-defaults (soft threshold 120000, tier-1 keeps 200 tokens, keep_plans 0 = keep all).
+defaults (soft threshold 256000, tier-1 keeps 200 tokens, keep_plans 0 = keep all).
 
 ---
 

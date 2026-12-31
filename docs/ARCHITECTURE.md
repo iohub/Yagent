@@ -102,7 +102,7 @@ Yagent 是用 Go 编写的 **Hub-and-Spoke（中心与分支）** 多 Agent 编�
 | 事件类型 | **22** | `internal/protocol/agent_events.go` |
 | 分层校验 | **14** 道守卫 | `scripts/check_all.sh` |
 | internal 一级包 | **38** | `internal/` |
-| 压缩阈值 | 窗口 ×0.75／×0.90，兜底 120000／180000 | `internal/compression/threshold.go` |
+| 压缩阈值 | 窗口 ×0.75／×0.90，兜底 256000／180000 | `internal/compression/threshold.go` |
 | artifact 摘要预算 | 500 token | `internal/artifact/summary.go` |
 | blueprint 版本保留 | 5 份 | `internal/blueprint/revisions.go` |
 | steering 单条上限 | 8000 rune | `internal/steering/steering.go` |
@@ -652,7 +652,7 @@ JSON-RPC 通道吃掉。
 
 | 项 | 事实 |
 |---|---|
-| 软阈值 | `min(模型目录 limit.context × 0.75, context_compression_threshold)`；都无值才 120000。解析优先级：`YAGENT_COMPRESS_THRESHOLD`（调试覆盖）→（旧键 `[enhanced_commander] context_compression_threshold` 已删除，无配置层，恒为 0）→ 目录 → `DefaultContextCompressionThreshold`（120000） |
+| 软阈值 | `min(模型目录 limit.context × 0.75, context_compression_threshold)`；都无值才 256000。解析优先级：`YAGENT_COMPRESS_THRESHOLD`（调试覆盖）→（旧键 `[enhanced_commander] context_compression_threshold` 已删除，无配置层，恒为 0）→ 目录 → `DefaultContextCompressionThreshold`（256000） |
 | 硬阈值 | `min(180000, limit.context × 0.90)`（`DefaultContextCompressionHardThreshold`）；低于软阈值时被抬到软阈值 |
 | API | `ResolveThreshold(model, configured)`、`ResolveThresholdInfo(model, configured) *ThresholdInfo{Soft,Hard,SoftSource,HardSource,Window}`、`ResolveThresholds`；`Source ∈ {env, configured, catalog, default, soft}` |
 | 触发判定 | **唯一实现 `truncate.go` 的 `OverThreshold(messages, prefix, threshold)`（严格大于）**；调用点 4 处：`internal/agents/executor.go` 两处、`internal/agents/director/planner_compress.go` 两处 |
@@ -679,7 +679,7 @@ JSON-RPC 通道吃掉。
 旧 `[enhanced_commander]` 整节已删除（`enable_context_compression` / `context_compression_threshold` /
 `tool_result_keep_tokens` / `enable_ultimate_compression` / `ultimate_compression_keep_plans` 全都没了）：
 `level` 折成两个布尔（见 `internal/config/raw.go` 的 `normalizeCompression`），其余三项固定取
-`internal/compression` 的代码默认值（软阈值 120000、截断保留 200 token、keep_plans 0 = 全保留）。
+`internal/compression` 的代码默认值（软阈值 256000、截断保留 200 token、keep_plans 0 = 全保留）。
 
 ---
 

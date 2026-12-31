@@ -254,7 +254,7 @@
   <line x1="494.5" y1="1161.2" x2="805.5" y2="1161.2" stroke="#e5e7eb" stroke-width="0.6"/>
   <text x="650.0" y="1172.8" font-size="8.6" fill="#4b5563" text-anchor="middle">3 tiers: rule truncate → emergency → ultimate</text>
   <text x="650.0" y="1185.4" font-size="8.6" fill="#4b5563" text-anchor="middle">OverThreshold (0.75 / 0.90 window;</text>
-  <text x="650.0" y="1198.0" font-size="8.6" fill="#4b5563" text-anchor="middle">120000 / 180000 fallback)</text>
+  <text x="650.0" y="1198.0" font-size="8.6" fill="#4b5563" text-anchor="middle">256000 / 180000 fallback)</text>
   <rect x="822.0" y="1139.2" width="323.0" height="70.8" rx="6.0" fill="#ffffff" stroke="#5eead4" stroke-width="1"/>
   <text x="983.5" y="1158.2" font-size="11.0" fill="#0f766e" text-anchor="middle" font-weight="700">Memory &amp; Rollout</text>
   <line x1="828.0" y1="1161.2" x2="1139.0" y2="1161.2" stroke="#e5e7eb" stroke-width="0.6"/>

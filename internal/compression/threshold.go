@@ -92,7 +92,7 @@ func ResolveThreshold(model string, configured int) int {
 //   - env：调试覆盖 YAGENT_COMPRESS_THRESHOLD；
 //   - configured：配置项 context_compression_threshold；
 //   - catalog：模型目录窗口推导（soft = 窗口×0.75，hard = 窗口×0.90）；
-//   - default：兜底常量（soft 120000 / hard 180000）；
+//   - default：兜底常量（soft 256000 / hard 180000）；
 //   - soft：hard 被 soft 抬高（硬门不能比软门更早触发）。
 //
 // 来源是给会话启动的配置快照取证用的：事后看 rollout 就能知道"这次会话按什么阈值跑的、为什么是这个数"。
@@ -109,7 +109,7 @@ type ThresholdInfo struct {
 // 软阈值 soft（第一档：工具结果规则截断的门）：
 //  0. env YAGENT_COMPRESS_THRESHOLD（>0 生效，调试用）；
 //  1. configured（context_compression_threshold，>0 生效）；
-//  2. DefaultContextCompressionThreshold（120000）；
+//  2. DefaultContextCompressionThreshold（256000）；
 //     再与模型目录取小：窗口已知时 soft = min(soft, 窗口 × 0.75)。目录是**上限**，不是默认值 ——
 //     旧口径在 configured=0 时直接拿目录值（1M 窗口 → 750k），现场 194K–237K 的会话因此永不触发。
 //

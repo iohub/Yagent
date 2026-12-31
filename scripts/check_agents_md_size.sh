@@ -2,7 +2,7 @@
 # check_agents_md_size.sh — AGENTS.md 体积棘轮（docs/agents-md-slimming-design.md §6）
 #
 # 背景：仓库根 AGENTS.md 被 internal/agents/director/project_context.go 逐字、无上限地注入
-# 每一次 Director 会话。它长到 84,484 字符（≈53k token）时，120k 档的压缩阈值有四成在第一条
+# 每一次 Director 会话。它长到 84,484 字符（≈53k token）时，256k 档的压缩阈值有两成在第一条
 # 用户消息之前就被吃掉——文档膨胀在这个仓库里不是整洁问题，是运行时行为问题。
 # 2026-10-24 那轮把它压到 31k 字符，本脚本钉住"不许再长回去"。
 #

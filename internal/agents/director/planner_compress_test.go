@@ -26,7 +26,7 @@ import (
 
 // loadCompressionCatalog 注入测试用模型目录：
 //   - deepseek/deepseek-v4-pro（1M 窗口）：旧口径在 configured=0 时拿目录值 750000，
-//     现场 194K 的会话因此永不触发；现在目录只是上限（soft=120000）；
+//     现场 194K 的会话因此永不触发；现在目录只是上限（soft=256000）；
 //   - acme/mid-window（128k）：目录推导值小于默认软阈值，钉住"目录是上限"；
 //   - acme/half-m（500k）：hard 被软阈值抬高的那条路径。
 //
@@ -55,19 +55,21 @@ type namedPlannerLLM struct {
 func (n *namedPlannerLLM) Model() string { return n.name }
 
 // TestThresholdPrecedence 钉住软/硬两级阈值的优先级：
-// soft = env > configured > 默认 120000，再被目录窗口 ×0.75 封顶；
+// soft = env > configured > 默认 256000，再被目录窗口 ×0.75 封顶；
 // hard = min(180000, 窗口 ×0.90)，且不得低于 soft。
-// 关键回归：目录 750K 不再是 194K 会话被放行的理由。
+// 关键回归：目录 750K 不再是 300K 会话被放行的理由。
 func TestThresholdPrecedence(t *testing.T) {
 	loadCompressionCatalog(t)
 	clearEnv := func(t *testing.T) { t.Setenv(compression.EnvThreshold, "") }
 
 	t.Run("env > configured > default", func(t *testing.T) {
 		clearEnv(t)
-		// 未收录模型：目录那一路不参与，阶梯是干净的
-		if soft, hard := compression.ResolveThresholds("acme/unknown-model", 0); soft != compression.DefaultContextCompressionThreshold || hard != compression.DefaultContextCompressionHardThreshold {
-			t.Errorf("默认：soft/hard = %d/%d, want %d/%d",
-				soft, hard, compression.DefaultContextCompressionThreshold, compression.DefaultContextCompressionHardThreshold)
+		// 未收录模型：目录那一路不参与，阶梯是干净的。
+		// 默认软阈值 256000 已高于硬阈值兜底 180000 → hard 必须被抬到 soft（硬门不得比软门更早触发）。
+		wantHard := max(compression.DefaultContextCompressionHardThreshold, compression.DefaultContextCompressionThreshold)
+		if soft, hard := compression.ResolveThresholds("acme/unknown-model", 0); soft != compression.DefaultContextCompressionThreshold || hard != wantHard {
+			t.Errorf("默认：soft/hard = %d/%d, want %d/%d（hard 被 soft 抬高）",
+				soft, hard, compression.DefaultContextCompressionThreshold, wantHard)
 		}
 		if soft, _ := compression.ResolveThresholds("acme/unknown-model", 50000); soft != 50000 {
 			t.Errorf("configured=50000：soft = %d, want 50000", soft)
@@ -84,7 +86,7 @@ func TestThresholdPrecedence(t *testing.T) {
 		}
 	})
 
-	t.Run("1M 目录窗口不再放行 194K 的会话", func(t *testing.T) {
+	t.Run("1M 目录窗口不再放行 300K 的会话", func(t *testing.T) {
 		clearEnv(t)
 		const model = "deepseek/deepseek-v4-pro"
 		info := compression.ResolveThresholdInfo(model, 0)
@@ -98,16 +100,17 @@ func TestThresholdPrecedence(t *testing.T) {
 		if info.SoftSource != "default" {
 			t.Errorf("soft 来源 = %q, want default", info.SoftSource)
 		}
-		// ResolveThreshold（重放预算那条，语义不动）仍是纯目录值 —— 正是它放行了 194K。
+		// ResolveThreshold（重放预算那条，语义不动）仍是纯目录值 —— 正是它放行了 300K。
 		if got := compression.ResolveThreshold(model, 0); got != int(1000000*compression.ContextWindowRatio) {
 			t.Errorf("ResolveThreshold = %d, want %d（重放预算语义不得被本批改动）",
 				got, int(1000000*compression.ContextWindowRatio))
 		}
-		// 现场规模 194K：soft=120000 下必须判超阈。
+		// 规模 300K：大于默认软阈值 256000、小于目录推导的 750000 —— 必须判超阈，
+		// 证明生效的是 default 而非目录值。
 		msgs := []llm.Message{{Role: llm.RoleSystem, Content: "s"}, {Role: llm.RoleUser, Content: "u"}}
-		prefix := compression.Prefix{Tokens: 194000, Len: 2, LastInput: 194000}
+		prefix := compression.Prefix{Tokens: 300000, Len: 2, LastInput: 300000}
 		if !compression.OverThreshold(msgs, prefix, info.Soft) {
-			t.Error("194K 的计量在 soft=120000 下没判超阈（750K 的目录阈值还在放行）")
+			t.Error("300K 的计量在 soft=256000 下没判超阈（750K 的目录阈值还在放行）")
 		}
 	})
 
@@ -448,9 +451,11 @@ func TestCompressionConfigSnapshotAndTokenDiagInRollout(t *testing.T) {
 		`"compression_explicitly_disabled":true`,
 		`"ultimate_enabled":true`,
 		`"context_window":0`,
-		`"soft_threshold":120000`,
+		`"soft_threshold":256000`,
 		`"soft_source":"default"`,
-		`"hard_threshold":180000`,
+		// 窗口未知（context_window=0）时 hard 兜底 180000 < soft 256000，
+		// ResolveThresholdInfo 会把 hard 抬到 soft（硬门不得比软门更早触发）。
+		`"hard_threshold":256000`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("rollout 里缺少 %s", want)

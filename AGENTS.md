@@ -235,7 +235,7 @@ getter/setter。**任何重建 Agent 引擎的地方都必须保留 `*RoutingEng
 
 ### 6.5 三档上下文压缩（`internal/compression`）
 
-**阈值** = `min(120000, 模型目录 limit.context × 0.75)`（目录是上限；`YAGENT_COMPRESS_THRESHOLD` 可压过）。
+**阈值** = `min(256000, 模型目录 limit.context × 0.75)`（目录是上限；`YAGENT_COMPRESS_THRESHOLD` 可压过）。
 旧键 `[enhanced_commander] context_compression_threshold` 与 provider 的 `context_window` 都已删除
 （schema v2），代码里的 configured 分支恒为 0。
 判定口径 = 上一步 provider 报的 `Usage.TotalInputTokens` 打底 + 此后新增消息的本地估算；计量缺失、还没跑过

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"yagent/internal/compression"
 	"yagent/internal/config"
 	"yagent/internal/models"
 	"yagent/internal/tui/common"
@@ -470,7 +471,7 @@ func (w *setupWizard) catalogHint(model string) string {
 		return fmt.Sprintf("catalog ✓ %s · context %s", model, common.ContextLabel(cw))
 	}
 	return fmt.Sprintf("catalog ✗ %s is not in the embedded catalog: context_window stays unset "+
-		"and the compression threshold falls back to 120000", model)
+		"and the compression threshold falls back to %d", model, compression.DefaultContextCompressionThreshold)
 }
 
 // ── 4 连通性探测 ──
