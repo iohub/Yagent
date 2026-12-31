@@ -5,6 +5,14 @@
 // 三件只有 darwin 才需要操心的事：绝对路径的 sandbox-exec（防 PATH 注入）、
 // SBPL 字符串转义、以及 /tmp → /private/tmp 这类符号链接变体（SBPL 的 subpath
 // 比对的是内核解析后的真实路径，不同时给出两种写法就匹配不上）。
+//
+// **与设计稿 §4 的偏差（本机适配，用户已决策采用）**：设计稿把 FSRead 编译成
+// `(deny default)` 之上的过滤式读白名单，本机 macOS 26.4.1（Darwin 25.4.0 arm64）实测
+// 不可用 —— deny default 下任何过滤式规则（`(subpath …)` / `(literal …)` 的 allow）
+// 都会让 sandbox-exec 直接 SIGABRT（exit 134，无 stderr）。可行结构只有「读先全域放行、
+// 再用过滤式 deny-list 收窄、最后 re-allow 白名单」；写与网络仍是严格白名单。
+// 语义后果：默认敏感路径（~/.ssh / ~/.yagent/config 等）的读保护由 deniedReadRoots
+// 提供（它们在 /Users 或 /private/var 这类根目录下，且不在 FSRead 里）。
 package sandbox
 
 import (
@@ -27,9 +35,11 @@ const sandboxExecPath = "/usr/bin/sandbox-exec"
 // 超时即视为不可用（fail-closed）。
 const probeTimeout = 5 * time.Second
 
-// sbplHeader 是固定段（§4 模板，顺序即语义）：deny default 打底，只放行起子进程、
-// 同沙箱内信号 / 进程信息、路径元数据（stat 不该被拦，否则 ls / git status 满屏
-// EACCES，模型会误判工具坏了）、少量 mach / iokit / ipc 与 /dev 设备的 ioctl。
+// sbplHeader 是固定段（§4 模板，顺序即语义）：deny default 打底，只放行起子进程
+// （process-exec 之外 process-fork 也必须显式放行 —— deny default 下 fork 默认被拒，
+// 缺它所有 shell 负载直接 exit 128）、同沙箱内信号 / 进程信息、路径元数据（stat 不该被拦，
+// 否则 ls / git status 满屏 EACCES，模型会误判工具坏了）、少量 mach / iokit / ipc
+// 与 /dev 设备的 ioctl。读 / 写 / 网络段由 compileSBPL 追加。
 const sbplHeader = `(version 1)
 (deny default (with message "yagent-sandbox"))
 (allow process-exec)
@@ -48,6 +58,33 @@ const sbplHeader = `(version 1)
 
 // devLiterals 是 file-read* 里必须附上的四个 /dev 字面量：进程启动与终端交互要读它们。
 const devLiterals = `(literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/fd")`
+
+// deniedReadRoots 是读隔离的 deny 根目录表（本机适配的关键，见文件头）。
+//
+// 本机 sandbox-exec 在 `(deny default)` 下拒绝任何过滤式规则，读只能「先全域放行、
+// 再按根目录 deny 掉敏感区域」，所以这张表就是读隔离的唯一事实源：/Users 盖住 ~/.ssh、
+// ~/.aws、~/.yagent/config 这些缺省敏感集，/private/var 与 /private/tmp 盖住临时目录
+// 里的他人残留。真正需要读的路径由紧随其后的 FSRead re-allow 段用 last-match-wins 放回。
+//
+// /System/Volumes/Data/* 是 firmlink 别名：同一份文件在 SBPL 里可能出现两种写法，
+// 只写 /Users 会漏掉 /System/Volumes/Data/Users（反之亦然）。
+//
+// 用 var 而不是 const：golden 测试要把这张表换成不存在的假路径，否则 EvalSymlinks
+// 会把 /home 解析成 /System/Volumes/Data/home，期望值随环境漂移。
+var deniedReadRoots = []string{
+	"/Users",
+	"/Volumes",
+	"/Applications",
+	"/cores",
+	"/private/var",
+	"/private/tmp",
+	"/home",
+	"/Network",
+	"/System/Volumes/Data/Users",
+	"/System/Volumes/Data/private",
+	"/System/Volumes/Data/Applications",
+	"/System/Volumes/Data/Volumes",
+}
 
 // escapeSBPL 转义 SBPL 字符串字面量里的 \ 与 "，并拒绝控制字符（含换行）。
 //
@@ -119,9 +156,18 @@ func sbplSubpathList(paths []string) (string, error) {
 // compileSBPL 把 Policy 编译成 SBPL 文本（字节稳定：输入顺序已由 Normalize 定死，
 // 这里再各自排序一次，golden 测试依赖这一点）。
 //
-// 顺序即语义 —— SBPL 是 last-match-wins，所以末尾的 deny 块必须最后，
-// 才能压住前面 `(allow file-write* (subpath <workspace>))`：workspace 里恰好存在
-// .ssh / .yagent 之类的子目录时，那条 allow 会把它们一起放行。
+// 顺序即语义 —— SBPL 是 last-match-wins，本机适配后的四段各有必须待的位置：
+//  1. 读：**未过滤**的 `(allow file-read*)` 最前（本机 sandbox-exec 在 deny default 下
+//     遇过滤式规则即 SIGABRT 134，只有先全域放行才跑得动），随后 `(deny file-read* …按根目录)`
+//     收窄敏感区域，再 `(allow file-read* (subpath <FSRead>))` 把 workspace、工具链缓存、
+//     ~/.gitconfig 等从 deny 根里 re-allow 回来；
+//  2. 写：blanket `(deny file-write*)` 之后按 FSWrite 严格白名单放行（附 /dev 字面量，
+//     否则 `> /dev/null` 会失败）；
+//  3. 网络：只有 pol.Network 为真才出现（deny default 已覆盖"不给网络"）；
+//  4. 末尾 `(deny file-write* …)` 必须最后，才能压住前面的 `(allow file-write* <workspace>)`：
+//     workspace 里恰好存在 .ssh / .yagent 之类的子目录时，那条 allow 会把它们一起放行。
+//     刻意**不**在末尾 deny file-read*：PTC 的 FSRead 含 ~/.yagent/bin 而 Deny 含 ~/.yagent，
+//     末尾读 deny 会把它盖掉（读隔离已由第 1 段的 deny 根承担）。
 func compileSBPL(pol Policy) (string, error) {
 	reads, err := sbplPaths(pol.FSRead)
 	if err != nil {
@@ -134,6 +180,14 @@ func compileSBPL(pol Policy) (string, error) {
 	denies, err := sbplPaths(pol.Deny)
 	if err != nil {
 		return "", fmt.Errorf("编译 Deny 失败: %w", err)
+	}
+	readDenies, err := sbplPaths(deniedReadRoots)
+	if err != nil {
+		return "", fmt.Errorf("编译读隔离 deny 根目录失败: %w", err)
+	}
+	// 读是全域放行的，deny 根表空了就等于读隔离整体消失 —— fail-closed，不编译。
+	if len(readDenies) == 0 {
+		return "", errors.New("读隔离的 deny 根目录表为空：读已被全域放行，空表等于取消读隔离")
 	}
 
 	// workspace（及其解析变体）不进 file-map-executable：可写目录的二进制也能拿到
@@ -156,7 +210,13 @@ func compileSBPL(pol Policy) (string, error) {
 	var b strings.Builder
 	b.WriteString(sbplHeader)
 
-	b.WriteString("; ---- 只读（FSRead）----\n")
+	b.WriteString("; ---- 读：先全域放行（本机适配），再按根目录 deny 收窄，最后 re-allow FSRead ----\n")
+	b.WriteString("(allow file-read*)\n")
+	readDenyList, err := sbplSubpathList(readDenies)
+	if err != nil {
+		return "", err
+	}
+	b.WriteString("(deny file-read* " + readDenyList + ")\n")
 	readList, err := sbplSubpathList(reads)
 	if err != nil {
 		return "", err
@@ -177,14 +237,21 @@ func compileSBPL(pol Policy) (string, error) {
 		b.WriteString("(allow file-map-executable " + list + ")\n")
 	}
 
-	if len(writes) > 0 {
-		b.WriteString("; ---- 可写（FSWrite）----\n")
-		list, err := sbplSubpathList(writes)
-		if err != nil {
-			return "", err
-		}
-		b.WriteString("(allow file-write* " + list + ")\n")
+	// 写只能是白名单：blanket deny 之后按 FSWrite 放行，/dev 字面量必须跟着，
+	// 否则重定向 `> /dev/null` 会被拒（read-only 画像下 FSWrite 为空时同样需要它）。
+	b.WriteString("; ---- 写：blanket deny 之后按 FSWrite 白名单放行 ----\n")
+	b.WriteString("(deny file-write*)\n")
+	writeList, err := sbplSubpathList(writes)
+	if err != nil {
+		return "", err
 	}
+	b.WriteString("(allow file-write* ")
+	if writeList != "" {
+		b.WriteString(writeList)
+		b.WriteString(" ")
+	}
+	b.WriteString(devLiterals)
+	b.WriteString(")\n")
 
 	// 网络：false 时整段不出现（(deny default) 之下即全拒），注释也不能提 network- 字样，
 	// 否则"缺省无网络"的闸门断言就被文案骗过去了。
@@ -233,8 +300,10 @@ func wrapPlatform(cmd *exec.Cmd, pol Policy) error {
 	return nil
 }
 
-// platformProbe 用**真实生成的 profile** 探测：已知回归（macOS 27 的 SIGABRT、
-// 嵌套沙箱的 exit 71）只在窄 deny-default subpath profile 上触发，空 profile 探不出来。
+// platformProbe 用**真实生成的 profile** 探测：回归（嵌套沙箱的 exit 71、窄 profile 的
+// SIGABRT 134）只在带过滤式规则的 deny-default profile 上触发，空 profile 探不出来。
+// 当前模板（deny-list 读隔离）在 macOS 26.4.1 上应当探到 TierOS（闸门：
+// TestDarwinProbeReturnsOSTier）；134 分支留着是因为 macOS 更新仍可能再次收紧。
 //
 // 探针刻意用 DefaultPolicy（不读 GlobalSandbox）：配置写坏了不该让探针结果也跟着变，
 // 而且这个结果整个进程只算一次。
@@ -297,7 +366,7 @@ func probeFailure(code int, stderr string, err error) ProbeResult {
 	case 71:
 		return ProbeResult{Tier: TierNone, Reason: "检测到嵌套沙箱（exit 71）：sandbox-exec 不能在已沙箱化的进程里再起一层"}
 	case 134:
-		return ProbeResult{Tier: TierNone, Reason: "macOS 窄 profile 回归（SIGABRT/134）：本机 sandbox-exec 拒绝了 deny-default 的精确路径策略；可用 [tools.sandbox] min_tier = \"none\" 显式降级"}
+		return ProbeResult{Tier: TierNone, Reason: "macOS 过滤式规则回归（SIGABRT/134）：本机 sandbox-exec 拒绝了带过滤式规则的 deny-default profile；可用 [tools.sandbox] min_tier = \"none\" 显式降级"}
 	}
 
 	reason := fmt.Sprintf("sandbox-exec 探针失败（exit %d）", code)
