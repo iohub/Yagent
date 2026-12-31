@@ -207,7 +207,11 @@ type LLMConfig struct {
 
 	CircuitBreakerResetTimeout time.Duration `toml:"circuit_breaker_reset_timeout" json:"circuit_breaker_reset_timeout" yaml:"circuit_breaker_reset_timeout"`
 
-	EnableFallback bool `toml:"enable_fallback" json:"enable_fallback" yaml:"enable_fallback"`
+	// EnableFallback 是 provider 级 failover 的总闸门（llm.Client 的 getOrCreateEngine 读它）。
+	// **没有 toml tag**：TOML 键 [llm] enable_fallback 已删除，值由 raw 层根据「任一 provider
+	// 是否配了非空 fallback_providers」推导（raw.go 的 anyFallbackProviders），
+	// 留着 toml tag 只会让人以为还能从 TOML 配。
+	EnableFallback bool `json:"enable_fallback" yaml:"enable_fallback"`
 
 	FallbackMaxRetries int `toml:"fallback_max_retries" json:"fallback_max_retries" yaml:"fallback_max_retries"`
 

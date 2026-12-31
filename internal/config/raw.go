@@ -208,7 +208,8 @@ func normalizeLLM(cfg *Config, rc *rawConfig) {
 	}
 
 	// 起点是 DefaultLLMConfig：被删掉的韧性键（step_retries / circuit_breaker_* /
-	// enable_fallback / first_byte_timeout / retry_attempt_timeout）从此只有默认值。
+	// first_byte_timeout / retry_attempt_timeout）从此只有默认值。
+	// enable_fallback 同属被删的键，但它不是"取默认值"就能完事的：见下方 providers 循环后的推导。
 	cfg.LLM = *DefaultLLMConfig()
 	if sec.Timeout != 0 {
 		cfg.LLM.Timeout = sec.Timeout
@@ -242,6 +243,12 @@ func normalizeLLM(cfg *Config, rc *rawConfig) {
 		}
 	}
 	cfg.Global.LLM = &GlobalLLMConfig{UseProvider: sec.UseProvider, Providers: providers}
+
+	// enable_fallback 已从 TOML 删除（schema v2 迁移说明：有 fallback_providers 即生效）：
+	// 字段留在 Config 上是因为消费方（llm.Client 的 getOrCreateEngine）仍以它做总闸门，
+	// 所以这里由「任一 provider 配了非空兜底链」推导出它 —— 否则该字段只有 defaults.go
+	// 的 false 一个来源，fallback_providers 会白配。
+	cfg.LLM.EnableFallback = anyFallbackProviders(providers)
 
 	// [llm.agents]：agent 名 → provider 名（原 [agents.llm.<agent>] 的 7 个具名表）。
 	for _, name := range sortedKeys(sec.Agents) {
@@ -293,6 +300,19 @@ func normalizeLLM(cfg *Config, rc *rawConfig) {
 	if sec.CodeSeek != nil {
 		cfg.CodeSeek.BinaryPath = sec.CodeSeek.BinaryPath
 	}
+}
+
+// anyFallbackProviders 报告是否有任一 provider 配了非空兜底链 —— 这是
+// LLMConfig.EnableFallback 唯一的来源（TOML 键 [llm] enable_fallback 已删除）。
+// 兜底链里的名字是否存在不在这里判：NewFallbackEngine 自己跳过不存在的 provider，
+// 这里只看"配没配"。
+func anyFallbackProviders(providers map[string]ProviderConfig) bool {
+	for _, p := range providers {
+		if len(p.FallbackProviders) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeAgent(cfg *Config, rc *rawConfig) {
