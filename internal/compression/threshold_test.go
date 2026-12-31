@@ -59,7 +59,7 @@ func TestResolveThreshold(t *testing.T) {
 // ResolveThreshold 有两个语义不同的调用方 —— 压缩触发传配置值，而重放预算
 // （internal/agents/resume_delegation.go:187 的 ResolveThreshold(model, 0)）传 0，
 // 要的是"这个模型装得下多少"。取小一旦让 0 也参与，重放预算就会从 786432 掉到
-// 兜底的 120000，表现是"能重放的委派突然全部降级成交接报告"——那与压缩无关，
+// 兜底的 256000，表现是"能重放的委派突然全部降级成交接报告"——那与压缩无关，
 // 却会被误当成压缩改动的一部分。
 func TestResolveThreshold_ReplayBudgetUnaffected(t *testing.T) {
 	loadCatalog(t)
