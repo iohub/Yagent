@@ -65,8 +65,8 @@ DUNDER_RE = re.compile(r"^__.*__$")
 RANGE_WARN_LIMIT = 200
 
 DEFAULT_LIMITS = {
-    "max_script_bytes": 8192,
-    "max_lines": 300,
+    "max_script_bytes": 24576,
+    "max_lines": 800,
     "max_tool_calls": 32,
     "max_emit_bytes": 16384,
     "max_result_bytes": 262144,
@@ -1088,7 +1088,7 @@ def check_budget(source, tree, limits):
     if max_bytes and size > max_bytes:
         issues.append(_issue(
             "TooLarge", "脚本体积 %d 字节超过上限 %d 字节" % (size, max_bytes), 1, 1,
-            "精简脚本：上限 %d 字节（约 300 行）；公共逻辑合并，重复代码用循环表达" % max_bytes,
+            "精简脚本：上限 %d 字节（约 800 行）；公共逻辑合并，重复代码用循环表达" % max_bytes,
         ))
     max_lines = int(limits.get("max_lines", 0) or 0)
     line_count = len(source.splitlines())

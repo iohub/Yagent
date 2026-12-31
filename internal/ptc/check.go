@@ -26,8 +26,8 @@ type Limits struct {
 func DefaultLimits() Limits {
 	return Limits{
 		Timeout:          60 * time.Second,
-		MaxScriptBytes:   8192,
-		MaxLines:         300,
+		MaxScriptBytes:   24576,
+		MaxLines:         800,
 		MaxToolCalls:     32,
 		MaxEmitBytes:     16384,
 		MaxResultBytes:   262144,

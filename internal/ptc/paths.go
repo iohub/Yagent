@@ -287,7 +287,7 @@ func checkFileIdentity(st os.FileInfo) error {
 	return nil
 }
 
-// maxScriptReadBytes 是宿主读脚本的硬上限：合法脚本 ≤ 8 KiB（max_script_bytes），
+// maxScriptReadBytes 是宿主读脚本的硬上限：合法脚本 ≤ 24 KiB（max_script_bytes），
 // 1 MiB 只是「有人绕过 ptc_* 直接把文件改得巨大」的兜底，别把巨文件读进内存。
 const maxScriptReadBytes = 1 << 20
 
@@ -312,7 +312,7 @@ func readScriptSource(p *Paths) (source, sha string, err error) {
 		return "", "", &Error{Code: CodeUnsafeFile, Message: fmt.Sprintf("读 %s 失败: %v", filepath.Base(p.Script), readErr), Hint: hintUnsafeFile, Err: readErr}
 	}
 	if len(data) > maxScriptReadBytes {
-		return "", "", &Error{Code: CodeTooLarge, Message: fmt.Sprintf("脚本超过 %d 字节的读取上限", maxScriptReadBytes), Hint: "脚本本体应 ≤ max_script_bytes（默认 8 KiB）；重写一份精简版"}
+		return "", "", &Error{Code: CodeTooLarge, Message: fmt.Sprintf("脚本超过 %d 字节的读取上限", maxScriptReadBytes), Hint: "脚本本体应 ≤ max_script_bytes（默认 24 KiB）；重写一份精简版"}
 	}
 	return string(data), sha256Hex(data), nil
 }

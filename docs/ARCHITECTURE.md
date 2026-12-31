@@ -467,7 +467,7 @@ JSON 解析 → WorkspaceGuard.Check / RequestAuth（internal/tools/workspace_gu
   `CheckSource` 只跑 L0–L5（`spawn runner --check`，**不执行**），`run.go` 的 `precheckSize`
   是写入前 L5 预检。
 - 预算值（`internal/ptc/check.go` 的 `DefaultLimits()`，与 `internal/config/ptc.go`
-  的默认值逐项对齐）：`MaxScriptBytes=8192`、`MaxLines=300`、`MaxToolCalls=32`、
+  的默认值逐项对齐）：`MaxScriptBytes=24576`、`MaxLines=800`、`MaxToolCalls=32`、
   `MaxEmitBytes=16384`、`MaxResultBytes=262144`、`MaxDiagnostics=20`、`MaxDiagBytes=4096`、
   `MaxCheckFailures=5`。
 - 子进程协议：`proc.go`（JSON-lines RPC 帧 + `frameLimit`）、`run.go`、`cache.go`（校验缓存）、

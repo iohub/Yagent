@@ -273,7 +273,7 @@ def main() -> None:
 | **L2 结构** | 每个 `FunctionDef` 的参数与返回必须有注解；必须有零参 `-> None` 的入口函数（默认 `main`）；须至少调用一次 `emit` | `MissingAnnotation` / `Structure` |
 | **L3 调用点** | 工具名 ∈ manifest；参数必须全关键字、名 ∈ `properties`、`required` 齐全；字面量参数匹配 `type/enum/minimum/maximum/minLength/maxLength` | `UnknownTool` / `BadArgument` / `TypeMismatch` |
 | **L4 结果字段** | `r["字段"]` 的**字面量 key** 必须 ∈ 该工具 output schema 的 `properties` | `UnknownResultField` |
-| **L5 预算预检** | 脚本 ≤ `max_script_bytes`（8 KiB）、≤ 300 行；静态可见 `range(N)` 上界 > 200 → warning（不拒） | `TooLarge` / `Warning` |
+| **L5 预算预检** | 脚本 ≤ `max_script_bytes`（24 KiB）、≤ 800 行；静态可见 `range(N)` 上界 > 200 → warning（不拒） | `TooLarge` / `Warning` |
 
 诊断格式（按 line 排序，上限 `max_diagnostics = 20` 条 / `max_diag_bytes = 4096`，超出计入 `elided`）：
 
@@ -356,7 +356,7 @@ def main() -> None:
 | 工具调用次数 | 32 | 宿主侧计数 |
 | emit 总字节 | 16 KiB | 宿主侧计数 |
 | 单次内部结果 | 256 KiB | 宿主侧计数（超限返 `ResultTooLarge` 错误给脚本，不截断） |
-| 脚本体积 / 行数 | 8 KiB / 300 行 | 静态预检 |
+| 脚本体积 / 行数 | 24 KiB / 800 行 | 静态预检 |
 | 递归深度 | runner `sys.setrecursionlimit(1000)` | 子进程内 |
 | 内存（可选） | 默认不设 | `RLIMIT_AS`，`memory_limit_mb > 0` 时生效 |
 
@@ -401,7 +401,7 @@ def main() -> None:
 | 拿旧视图改错位置 | 不用行号；`find` 唯一命中 + `base_sha256` 拒绝过期编辑 |
 | 诊断爆炸吃上下文 | `max_diagnostics = 20` / `max_diag_bytes = 4096`；同类聚合；`ptc_edit` 的 diff 截断 4 KiB |
 | 反复改不到点上 | `state.json.fail_streak`；连续 check 失败 ≥ 5 → 诊断尾部附「先 `ptc_read` + `ptc_help` 复核签名」的**软提示**，不硬阻断 |
-| 压缩后不知道脚本长啥样 | `ptc_read` 一次拿回（行号 + sha256）；脚本 ≤ 8 KiB，一次装得下 |
+| 压缩后不知道脚本长啥样 | `ptc_read` 一次拿回（行号 + sha256）；脚本 ≤ 24 KiB，一次装得下 |
 | `ptc_run` 中途失败 | 丢弃部分 emit，**脚本保留**；返回带行号的运行时诊断 + `stats`；脚本内可用 `try/except ToolError` 自己降级 |
 | 超时 | `ptc_run` 专用 `timeout = 60s`，进程组 SIGKILL，state 里记超时 |
 | 多实例并发 | `flock` on `.lock`，整条 write / edit / check / run 临界区 |
@@ -452,7 +452,7 @@ python = "python3"
 **schema v2 之后 `[tools.ptc]` 只剩这两个键**。下面这些旧键已从 TOML 删除，值固定取 `internal/config/ptc.go`
 的代码默认（与 `internal/ptc/check.go` 的 `DefaultLimits()` 逐项对齐）：
 `require_auth = true`（`ptc_run` 首次执行需用户确认，会话内记住）、`timeout = 60s`（`ptc_run` 专用）、
-`max_script_bytes = 8192`、`max_lines = 300`、`max_tool_calls = 32`、`max_emit_bytes = 16384`、
+`max_script_bytes = 24576`、`max_lines = 800`、`max_tool_calls = 32`、`max_emit_bytes = 16384`、
 `max_result_bytes = 262144`（单次内部工具结果硬上限，超限返错不截断）、`max_diagnostics = 20`、
 `max_diag_bytes = 4096`、`max_check_failures = 5`（连续失败触发「先复核接口」软提示）、
 `memory_limit_mb = 0`（0 = 不设，>0 时用 `RLIMIT_AS`）。

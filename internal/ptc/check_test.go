@@ -16,7 +16,7 @@ func TestDefaultLimitsMatchDesign(t *testing.T) {
 	if d.Timeout != 60*time.Second {
 		t.Errorf("Timeout=%v，期望 60s", d.Timeout)
 	}
-	if d.MaxScriptBytes != 8192 || d.MaxLines != 300 || d.MaxToolCalls != 32 {
+	if d.MaxScriptBytes != 24576 || d.MaxLines != 800 || d.MaxToolCalls != 32 {
 		t.Errorf("脚本/调用预算不对：%+v", d)
 	}
 	if d.MaxEmitBytes != 16384 || d.MaxResultBytes != 262144 {

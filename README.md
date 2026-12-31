@@ -189,7 +189,7 @@ Classic function calling is a loop with the LLM in it: every intermediate result
 - **Six tools, off by default** (`[tools.ptc] enabled = false`): `ptc_help` (the API stub), `ptc_write` / `ptc_read` / `ptc_edit` (atomic edits guarded by a content hash), `ptc_check` (static validation) and `ptc_run` (execute — user authorization on by default).
 - **Scripts never land in your repo**: `/tmp/ptc/u<uid>/<projectID>/<name>.py`, every level owned by you, mode 0700, never a symlink. A generated `ptc.pyi` stub hands the model typed signatures for every callable tool.
 - **Static gates L0–L5 before anything executes** — compile (a real `compile()`, never executed) → guardrails (no imports, no builtins, no dunders) → structure (annotations, zero-arg entry function, at least one `emit`) → call sites (tool in the manifest, keyword args matching the schema) → result fields (`r["key"]` must exist in that tool's output schema) → budget precheck.
-- **Budgets**: 8 KB / 300 lines per script, 32 tool callbacks and 16 KB of emitted output per run.
+- **Budgets**: 24 KB / 800 lines per script, 32 tool callbacks and 16 KB of emitted output per run.
 - **Eligibility is a contract, not a name list**: a tool enters the manifest only if it declares the programmatic caller bit and is non-mutating, non-serial, non-blocking, has an output schema, and carries no shell / delegate / browser-eval effect — so a script cannot loop over shells or spawn agents behind the scheduler's back.
 
 Details: [docs/ptc-design.md](docs/ptc-design.md).

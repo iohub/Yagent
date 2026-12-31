@@ -82,8 +82,8 @@ TOOLS = [
 ]
 
 LIMITS = {
-    "max_script_bytes": 8192,
-    "max_lines": 300,
+    "max_script_bytes": 24576,
+    "max_lines": 800,
     "max_tool_calls": 32,
     "max_emit_bytes": 16384,
     "max_result_bytes": 262144,
@@ -690,11 +690,13 @@ class ResultFieldTest(_RunnerTestCase):
 
 class BudgetTest(_RunnerTestCase):
     def test_too_many_lines(self):
-        filler = "\n".join("_value_%d = %d" % (i, i) for i in range(310))
+        # 缺省上限 800 行（24576 字节）：801 行 filler + GOOD_TAIL 必然超行数，
+        # 但字节量远低于 24576，所以只会命中「行数」那一条 TooLarge。
+        filler = "\n".join("_value_%d = %d" % (i, i) for i in range(801))
         issues = self.assert_check_failed(filler + GOOD_TAIL)
         too_large = [item for item in issues if item["kind"] == "TooLarge"]
         self.assertTrue(too_large, issues)
-        self.assertTrue(any("300" in item["hint"] for item in too_large), too_large)
+        self.assertTrue(any("800" in item["hint"] for item in too_large), too_large)
 
     def test_too_many_bytes(self):
         limits = dict(LIMITS)

@@ -499,7 +499,7 @@ authorization; the `[browser]` section configures the launch parameters.
   fields · L5 budget precheck; `CheckSource` only runs L0–L5 (`spawn runner --check`, **no
   execution**), and `precheckSize` in `run.go` is the L5 precheck before writing.
 - Budget values (`DefaultLimits()` in `internal/ptc/check.go`, aligned item by item with the defaults
-  in `internal/config/ptc.go`): `MaxScriptBytes=8192`, `MaxLines=300`, `MaxToolCalls=32`,
+  in `internal/config/ptc.go`): `MaxScriptBytes=24576`, `MaxLines=800`, `MaxToolCalls=32`,
   `MaxEmitBytes=16384`, `MaxResultBytes=262144`, `MaxDiagnostics=20`, `MaxDiagBytes=4096`,
   `MaxCheckFailures=5`.
 - Subprocess protocol: `proc.go` (JSON-lines RPC frames + `frameLimit`), `run.go`, `cache.go`

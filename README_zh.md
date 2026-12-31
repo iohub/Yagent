@@ -187,7 +187,7 @@ Provider 选择是**三级覆盖：工具 → Agent → 全局**，所以可以�
 - **六个工具，默认关闭**（`[tools.ptc] enabled = false`）：`ptc_help`（API 存根）、`ptc_write` / `ptc_read` / `ptc_edit`（带内容哈希校验的原子编辑）、`ptc_check`（静态校验）、`ptc_run`（执行——默认需要用户授权）。
 - **脚本不会落进你的仓库**：`/tmp/ptc/u<uid>/<projectID>/<name>.py`，每一级都归你所有、0700、不能是符号链接。自动生成的 `ptc.pyi` 存根给模型提供每个可调工具的带类型签名。
 - **执行前先过 L0–L5 静态闸门**——编译（真 CPython `compile()`，不执行）→ 护栏（禁 import / 禁内建 / 禁 dunder）→ 结构（必须有类型注解、零参入口函数、至少一次 `emit`）→ 调用点（工具名在 manifest 内、参数全关键字且匹配 schema）→ 结果字段（`r["字段"]` 必须存在于该工具 output schema）→ 预算预检。
-- **预算**：单个脚本 8 KB / 300 行，单次 `ptc_run` 最多 32 次工具回调、16 KB emit 输出。
+- **预算**：单个脚本 24 KB / 800 行，单次 `ptc_run` 最多 32 次工具回调、16 KB emit 输出。
 - **可调用资格看契约、不看名字**：工具须声明 programmatic caller 位、非写、非串行、不阻塞用户、有 output schema，且效果里没有 shell / delegate / browser_eval——所以脚本无法绕过调度器去批量起 shell 或偷偷委派 Agent。
 
 详见 [docs/ptc-design.md](docs/ptc-design.md)。
