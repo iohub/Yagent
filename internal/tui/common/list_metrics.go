@@ -26,10 +26,15 @@ func PanelWidths(maxWidth, minWidth, termWidth int) (panelWidth, innerWidth int)
 }
 
 // ListBudget 返回列表可占用的行数，以及是否渲染上下滚动指示行。
-// 终端高度扣除 chrome 行后受 maxRows 限制；需要滚动且扣掉指示行后仍有余量时
-// 预留 2 行，否则放弃指示行 —— 保证表面永远不会高出终端。
+// chrome 是除列表本身外固定占用的行数（边框、内边距、标题、表头、提示条等）。
+// maxRows > 0 时再封一个上限，避免长列表把整屏占满；**maxRows <= 0 = 不设额外上限**，
+// 按终端剩余高度铺满 —— 需要"终端够高就把条目全展示出来"的面板用这个语义。
+// 需要滚动且扣掉指示行后仍有余量时预留 2 行，否则放弃指示行 —— 保证表面永远不会高出终端。
 func ListBudget(chrome, maxRows, height, needed int) (rows int, showMore bool) {
-	rows = max(min(height-chrome, maxRows), 1)
+	rows = max(height-chrome, 1)
+	if maxRows > 0 {
+		rows = min(rows, maxRows)
+	}
 	if needed <= rows {
 		return rows, false
 	}

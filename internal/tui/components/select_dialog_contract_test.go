@@ -171,7 +171,9 @@ func runListDialogRenderContract(t *testing.T, name string,
 
 	t.Run("FitsTerminal", func(t *testing.T) {
 		for _, count := range []int{1, 3, 9, 15, 20, 24, 40} {
-			for _, size := range [][2]int{{120, 30}, {100, 24}, {80, 20}, {60, 16}, {44, 12}} {
+			// {120, 40} 是"高终端"档：AgentSelectDialog 的列表预算不设行数上限，
+			// 这里钉住它铺满高度时也不会溢出（矮终端档钉住滚动时的预算）。
+			for _, size := range [][2]int{{120, 40}, {120, 30}, {100, 24}, {80, 20}, {60, 16}, {44, 12}} {
 				w, h := size[0], size[1]
 				d := newList(count)
 				d.SetBounds(w, h)

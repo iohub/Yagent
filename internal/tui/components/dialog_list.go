@@ -37,6 +37,17 @@ func listBudget(height, needed int) (rows int, showMore bool) {
 	return common.ListBudget(dialogListChrome, dialogMaxListRows, height, needed)
 }
 
+// listBudgetFill 是"按终端剩余高度铺满列表"的预算：不设行数上限（maxRows<=0），
+// 终端够高时条目全部展示、不出现 "N more"；真的放不下时才让出 2 行给 ↑/↓ 指示行。
+//
+// 与 listBudget 的分工：dialogMaxListRows 那套上限是给条目数固定的短列表准备的
+// （ModelSelect / ProfileSelect / info 面板），多出来的条目要点着滚动看；
+// 而"设置项"这类会随配置增长的面板必须让终端高度说了算，否则就是"屏幕够高却展示不全"。
+// chrome 由调用方按自己的固定行数给出（不再借用 dialogListChrome）。
+func listBudgetFill(chrome, height, needed int) (rows int, showMore bool) {
+	return common.ListBudget(chrome, 0, height, needed)
+}
+
 // windowRange 返回可见区间的 [start, end)，focus 所在行尽量居中。见 common.WindowRange。
 func windowRange(n, focus, rows int) (start, end int) {
 	return common.WindowRange(n, focus, rows)
