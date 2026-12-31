@@ -251,6 +251,9 @@ type ToolsConfig struct {
 	// PTC 是程序化工具调用（docs/ptc-design.md §14）的开关与预算。
 	// 放在 [tools] 下面而不是顶层：它是工具面的属性，与 [tools.deferred] 同族。
 	PTC PTCConfig `toml:"ptc"`
+	// Sandbox 是 run_bash / PTC 的 OS 级隔离配置（docs/sandbox-implementation-design.md §7.1）。
+	// 同属工具面：它约束的正是 [tools.deferred]/[tools.ptc] 这两条代码执行面。
+	Sandbox SandboxConfig `toml:"sandbox"`
 }
 
 type LLMConfig struct {
@@ -639,6 +642,10 @@ func LoadFromFile(path string) (*Config, error) {
 	// [tools.ptc] 必须在**这里**灌：schematic/工具面装配（internal/tools 的 NewSurface 与
 	// WorkspaceGuard）并不经过 internal/llm 的加载路径，只靠那条路径会让 enabled 恒为 false。
 	SetGlobalPTC(cfg.Tools.PTC, PTCPresence{})
+	// [tools.sandbox] 同理必须在**这里**灌：run_bash 与 PTC 的 spawn 都发生在装配层，
+	// 它们不经过 internal/llm 的加载路径，只靠那条路径会让 enabled 恒为 false（全局缺省）。
+	// presence 由 raw 层的三层指针算出：只有显式写了 enabled 才承认传入值。
+	SetGlobalSandbox(cfg.Tools.Sandbox, SandboxPresence{Enabled: raw.sandboxEnabledSet()})
 	SetGlobalDeferredTools(cfg.Tools.Deferred)
 	// 三个超时旋钮同样在这里灌一次：LoadFromFile 是所有加载路径（CLI / TUI / HTTP）的
 	// 共同入口，值本身已在 normalize 里归一化成正数（SetGlobal* 拒收非正值）。

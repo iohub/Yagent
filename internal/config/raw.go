@@ -76,10 +76,11 @@ type rawAgent struct {
 	MaxSteps                 map[string]int `toml:"max_steps"`
 }
 
-// rawTools 对应 [tools]，只剩 deferred 与 ptc 两个子段。
+// rawTools 对应 [tools]：deferred / ptc / sandbox 三个子段。
 type rawTools struct {
 	Deferred *rawDeferredTools `toml:"deferred"`
 	PTC      *rawPTC           `toml:"ptc"`
+	Sandbox  *rawSandbox       `toml:"sandbox"`
 }
 
 type rawDeferredTools struct {
@@ -90,6 +91,20 @@ type rawDeferredTools struct {
 type rawPTC struct {
 	Enable *bool  `toml:"enable"` // 旧键是 enabled
 	Python string `toml:"python"`
+}
+
+// rawSandbox 对应 [tools.sandbox]（docs/sandbox-implementation-design.md §7.1）。
+// enabled 用指针：字段零值是 false 而缺省是 true，只有指针能区分"没写"与"显式关掉"；
+// network 的零值与缺省同为 false（写 false 与不写同义），所以仍是普通 bool。
+type rawSandbox struct {
+	Enabled         *bool    `toml:"enabled"`
+	Profile         string   `toml:"profile"`
+	Network         bool     `toml:"network"`
+	MinTier         string   `toml:"min_tier"`
+	ExtraReadPaths  []string `toml:"extra_read_paths"`
+	ExtraWritePaths []string `toml:"extra_write_paths"`
+	DenyPaths       []string `toml:"deny_paths"`
+	EnvPassthrough  []string `toml:"env_passthrough"`
 }
 
 // rawCompression 对应 [compression]：level 是 off | soft | full（缺省 full）；
@@ -176,6 +191,16 @@ func (r *rawBlackboard) indexMaxNotesSet() bool { return r != nil && ptrSet(r.In
 func (r *rawLLM) maxInFlightSet() bool { return r != nil && ptrSet(r.MaxInFlightRequests) }
 
 func (r *rawAgent) toolResultMaxTokensSet() bool { return r != nil && ptrSet(r.ToolResultMaxTokens) }
+
+// sandboxEnabledSet 要穿过 rawConfig → rawTools → rawSandbox 三层指针，
+// 因此挂在 rawConfig 上（其他 presence 判定都是单层，方法直接挂在各自的 raw 段上）。
+// 任一层为 nil 都是"键没出现过"→ false，由 SetGlobalSandbox 回落到缺省 true。
+func (rc *rawConfig) sandboxEnabledSet() bool {
+	if rc == nil || rc.Tools == nil || rc.Tools.Sandbox == nil {
+		return false
+	}
+	return ptrSet(rc.Tools.Sandbox.Enabled)
+}
 
 // normalizeConfig 把 raw 层映射成完整的 *Config（含所有默认值）。
 //
@@ -391,6 +416,9 @@ func parseYoloMode(v string) (yolo, full bool) {
 func normalizeTools(cfg *Config, rc *rawConfig) {
 	deferred := DefaultDeferredToolsConfig()
 	ptc := DefaultPTCConfig()
+	// sandbox 从整表缺省起步：段/键没写就取缺省（尤其 enabled=true，零值 false 会静默关掉沙箱）。
+	// Profile / MinTier 的枚举归一化与告警只在 SetGlobalSandbox 一处做，两个口径会漂。
+	sandbox := DefaultSandboxConfig()
 	if rc.Tools != nil {
 		if d := rc.Tools.Deferred; d != nil {
 			if d.Enable != nil {
@@ -408,9 +436,35 @@ func normalizeTools(cfg *Config, rc *rawConfig) {
 				ptc.Python = p.Python
 			}
 		}
+		if s := rc.Tools.Sandbox; s != nil {
+			if s.Enabled != nil {
+				sandbox.Enabled = *s.Enabled
+			}
+			if s.Profile != "" {
+				sandbox.Profile = s.Profile
+			}
+			// network 缺省与零值同为 false，写 false 与不写同义，直接取。
+			sandbox.Network = s.Network
+			if s.MinTier != "" {
+				sandbox.MinTier = s.MinTier
+			}
+			if len(s.ExtraReadPaths) > 0 {
+				sandbox.ExtraReadPaths = s.ExtraReadPaths
+			}
+			if len(s.ExtraWritePaths) > 0 {
+				sandbox.ExtraWritePaths = s.ExtraWritePaths
+			}
+			if len(s.DenyPaths) > 0 {
+				sandbox.DenyPaths = s.DenyPaths
+			}
+			if len(s.EnvPassthrough) > 0 {
+				sandbox.EnvPassthrough = s.EnvPassthrough
+			}
+		}
 	}
 	cfg.Tools.Deferred = deferred
 	cfg.Tools.PTC = ptc
+	cfg.Tools.Sandbox = sandbox
 }
 
 // normalizeCompression 把 [compression] 整段折成 EnhancedCommanderConfig：
