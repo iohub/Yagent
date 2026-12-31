@@ -182,8 +182,18 @@ func TestScanSelfGolden(t *testing.T) {
 	//   ② 1 条入边：internal/tools → internal/ptc（六个 ptc_* 工具 + Surface 实现 PTCPort）。
 	// 三个目标包都不回指 internal/ptc，toolspec 仍是零出边叶子。同次改动里 internal/tools
 	// 新增的 internal/config 引用不算新边 —— config 早已在 tools 的 import 集里（cog_budget.go）。
-	if out != 202 || in != 202 {
-		t.Fatalf("模块级边数 out=%d in=%d, golden 是 202/202 —— 形状变了，先确认变化来源", out, in)
+	//
+	// 204/204（片数 53 时）：OTel trace 消息体上报档位可配（`[telemetry] content` + TUI
+	// 设置面板）带来 2 条**新增依赖**，两个包都只多 internal/telemetry 这一条
+	// （用 `go list -f '{{.ImportPath}} {{.Imports}}' ./internal/config ./internal/tui` 对过
+	// 来源；telemetry 只 import 标准库 + artifact / supervise / util，不回指它们、不成环）：
+	//   ① internal/config → internal/telemetry：config.go 的 LoadFromFile 把 [telemetry]
+	//      content 的显式合法值落成 telemetry.SetContentMode（没写/非法值则
+	//      ResetContentMode），persist.go 另有 PersistTelemetryContent 写回该键；
+	//   ② internal/tui → internal/telemetry：tui_update_commands.go 的设置面板行显示
+	//      telemetry.ContentModeValue().String()，applyTelemetryContent 落运行期 override。
+	if out != 204 || in != 204 {
+		t.Fatalf("模块级边数 out=%d in=%d, golden 是 204/204 —— 形状变了，先确认变化来源", out, in)
 	}
 	for i := 1; i < len(snap.Leaves); i++ {
 		if snap.Leaves[i-1].Dir >= snap.Leaves[i].Dir {

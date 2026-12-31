@@ -141,7 +141,7 @@ func finishReasonsOf(resp *Response) []string {
 	return out
 }
 
-// attachChatContent 按 YAGENT_TELEMETRY_CONTENT 把这次 chat 调用的正文交给 genai 落进 span。
+// attachChatContent 按 telemetry.ContentModeValue()（默认 off）把这次 chat 调用的正文交给 genai 落进 span。
 //
 // 序列化留在 llm 侧：genai 不能 import internal/llm（会成环），它只收已序列化好的字符串
 // 与两组扁平数组（prompt.N / completion.N 的 role+content）。

@@ -186,7 +186,7 @@ func runToolCall(ctx context.Context, cfg *ExecutorConfig, tc llm.ToolCall) (too
 		if retErr != nil {
 			span.SetError(retErr)
 		}
-		// Opt-In 工具调用内容（设计文档 §9；只有 YAGENT_TELEMETRY_CONTENT=full 才落）：
+		// Opt-In 工具调用内容（设计文档 §9；只有内容档位 full 才落，默认 off）：
 		// 放进这个 defer 是因为 runToolCall 有多个出口，而 toolResult 是命名返回值 ——
 		// 到这里才知道最终结果。span.End() 在它之后才跑（defer 是 LIFO），属性落得进去。
 		genai.AttachToolCall(span, genai.ToolCallContent{

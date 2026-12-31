@@ -533,12 +533,12 @@ P2 —— 不引 OTel Go SDK，不加 `/metrics`，也一个字不改现有日�
 | `TokenUsage.CacheReadInputTokens` | `gen_ai.usage.cache_read_tokens` + 指标 `…usage.cache_read.input_tokens` | Recommended | provider 真报了（>0）才写 span 属性，绝不写 0 |
 | `TokenUsage.CacheCreationInputTokens` | `gen_ai.usage.cache_creation_tokens` + 指标 `…usage.cache_write.input_tokens` | Recommended | 同上 |
 | `TC.Function.Name` | `gen_ai.tool.name` | — | `execute_tool` span 标签 |
-| `TC.ID` / `TC.Function.Arguments` / 工具结果 | `gen_ai.tool.call.id` / `.arguments` / `.result` | Opt-In | `execute_tool` span（`executor.go` 与 `director.go` 两处）；默认 full 才写，正文按 2000 rune 截断（后缀 `…[truncated]`），空值不写 |
+| `TC.ID` / `TC.Function.Arguments` / 工具结果 | `gen_ai.tool.call.id` / `.arguments` / `.result` | Opt-In | `execute_tool` span（`executor.go` 与 `director.go` 两处）；`full` 才写（默认 off），正文按 2000 rune 截断（后缀 `…[truncated]`），空值不写 |
 | `ToolDef` 定义列表 | `gen_ai.tool.definitions` | Opt-In | `YAGENT_TELEMETRY_CONTENT=full` 才填 |
 | `*step.messages` / `resp.Choices` | `gen_ai.input.messages` / `output.messages` | Opt-In | `ref` 模式改填 `*_ref` → `artifact.Ref.ID`（`store.go:28-33`） |
 | `*step.messages` 按下标展开 | `gen_ai.prompt.{N}.role` / `.content` | Opt-In | agx 读的扁平键；仅 `full`（`ref` / `off` 不写）；下标与输入顺序一一对应 |
 | `resp.Choices` 按下标展开 | `gen_ai.completion.{N}.role` / `.content` | Opt-In | 同上；空正文的项整条跳过 |
-| 系统提示词 | `gen_ai.system_instructions` | Opt-In | 同上；默认 full，`off` / `ref` 不落明文 |
+| 系统提示词 | `gen_ai.system_instructions` | Opt-In | 同上；`full` 才落明文（默认 off），`off` / `ref` 不落明文 |
 | `session.DelegationID` / `ParentSessionID` | （无对应规范字段） | — | 放 span 私有属性 `yagent.delegation_id`；**不进指标标签** |
 | `router.Tier` | （无对应规范字段） | — | 放 `yagent.tier`（3 值低基数）；不进 span 的 gen_ai.* |
 

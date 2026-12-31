@@ -349,7 +349,7 @@ type Config struct {
 // Content 的有效值是 "off" | "ref" | "full"；"" = 文件里没写（或写了非法值），
 // 此时落回 env YAGENT_TELEMETRY_CONTENT，再默认 off。
 type TelemetryConfig struct {
-	Content string
+	Content string `toml:"content"`
 }
 
 // 注意：Config 上的 12 个非导出 presence 字段（*SectionDefined / *KeyDefined）已随

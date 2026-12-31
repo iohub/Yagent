@@ -1,10 +1,11 @@
 package llm_test
 
-// tracing_content_test.go — YAGENT_TELEMETRY_CONTENT 三态（full 默认 / ref / off）的端到端断言
+// tracing_content_test.go — YAGENT_TELEMETRY_CONTENT 三态（off 默认 / ref / full）的端到端断言
 // （设计文档 §9 开关表、附录 B 的 Opt-In 行、§11 内容泄露风险行）。
 //
-// 默认值是 full（agx 直读 trace 需要正文），off 是要显式写出来的降级档：本文件用
-// YAGENT_TELEMETRY_CONTENT=off 钉住"关掉时一个正文字段都不许出现"。
+// 默认值是 off（不上报消息体，避免 trace 文件过大），full 是要显式写出来的采集档：本文件用
+// YAGENT_TELEMETRY_CONTENT=full / ref 钉住"开着时该落哪些属性"，用 off 钉住"关掉时一个正文
+// 字段都不许出现"。
 //
 // 与 tracing_test.go 一样断言落到本地 jsonl 的真实记录，不复用内部方法调用次数；
 // 遥测是进程级单例，本文件用例全部串行（不写 t.Parallel），每个用例自建自清。
@@ -85,7 +86,7 @@ func contentEngine() *scripted.Engine {
 
 // runChatOnce 在指定的内容开关下跑一次 chat span，返回（jsonl 行, artifact 根目录）。
 //
-// content 传空串 = 走默认（full）；extraEnv 是 "K=V" 形式的追加环境变量（artifact store 的
+// content 传空串 = 走 env 缺省（默认 off）；extraEnv 是 "K=V" 形式的追加环境变量（artifact store 的
 // 根目录与 kill-switch 都在运行时读 env，所以这些必须在 GenerateContent 之前设好）。
 func runChatOnce(t *testing.T, content string, extraEnv ...string) ([]map[string]any, string) {
 	t.Helper()

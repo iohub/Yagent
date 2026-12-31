@@ -47,7 +47,7 @@ const (
 	AttrErrorType = "error.type"
 	// AttrToolName 是工具名（execute_tool span 属性与指标标签）。
 	AttrToolName = "gen_ai.tool.name"
-	// 以下四个是 Opt-In 内容属性：只有 YAGENT_TELEMETRY_CONTENT=full 才填；
+	// 以下四个是 Opt-In 内容属性：只有内容档位 full 才填（默认 off）；
 	// ref 模式改填对应的 *_ref（artifact store 的引用 ID）；off 一律不采。
 	AttrInputMessages      = "gen_ai.input.messages"
 	AttrOutputMessages     = "gen_ai.output.messages"
