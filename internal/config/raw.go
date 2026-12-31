@@ -408,6 +408,9 @@ func normalizeCompression(cfg *Config, rc *rawConfig) {
 		ec.EnableContextCompression = true
 		ec.EnableUltimateCompression = true
 	}
+	// 标记「level 已折算过」：没经过本函数的零值 EnhancedCommanderConfig 才会被
+	// ContextCompressionEnabled() 当成缺省 full（见 config.go 的 compressionLevelDefined）。
+	ec.compressionLevelDefined = true
 	cfg.EnhancedCommander = ec
 }
 

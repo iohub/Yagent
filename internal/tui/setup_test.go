@@ -178,9 +178,17 @@ func TestWizardHappyPathWritesUsableConfig(t *testing.T) {
 		t.Errorf("lang = %q, want English", cfg.Agent.SpeakLang)
 	}
 	// 模板注释必须还在：整文件重编码是这套写回机制明令禁止的事。
+	// 断言横跨文件头、provider 块前、尾部 [agent] 前的三条注释 —— 任何"整段重写/重排"
+	// 都会至少弄丢其中一条，而只查文件头一条会被"只重写后半段"的实现骗过。
 	data, _ := os.ReadFile(path)
-	if !strings.Contains(string(data), "# Yagent configuration") || !strings.Contains(string(data), "# ── Git checkpoints ──") {
-		t.Errorf("模板注释被写回动作弄丢了：\n%s", data)
+	for _, comment := range []string{
+		"# Yagent configuration",
+		"# Any OpenAI-compatible endpoint works",
+		"# Autonomy: off | workspace | full.",
+	} {
+		if !strings.Contains(string(data), comment) {
+			t.Errorf("模板注释 %q 被写回动作弄丢了：\n%s", comment, data)
+		}
 	}
 }
 
@@ -217,7 +225,7 @@ func TestWizardRefusesToDeleteReferencedProvider(t *testing.T) {
 		t.Fatalf("夹具的第一行 = %q, want aliyun", rows[0].draft.Name)
 	}
 	w.Update(pressKey('d'))
-	if !strings.Contains(w.errMsg, "still referenced by: global.llm.use_provider") {
+	if !strings.Contains(w.errMsg, "still referenced by: llm.use_provider") {
 		t.Errorf("errMsg = %q, want 点名引用位置", w.errMsg)
 	}
 	for _, op := range w.ops {
@@ -259,13 +267,13 @@ func TestWizardBlocksRename(t *testing.T) {
 	path := setupConfigWith(t, nil)
 	w := newWizardAt(t, path)
 	enterKey(t, w)
-	w.Update(pressSpecial(tea.KeyDown)) // 到 local
+	// 模板里只有一家 provider（aliyun），光标就在它上面。
 	w.Update(pressKey('e'))
-	if w.editing != "local" {
-		t.Fatalf("editing = %q, want local", w.editing)
+	if w.editing != "aliyun" {
+		t.Fatalf("editing = %q, want aliyun", w.editing)
 	}
 	typeText(t, w, "x")
-	if got := inputOf(w, "name"); got != "local" {
+	if got := inputOf(w, "name"); got != "aliyun" {
 		t.Errorf("名称行被改成了 %q", got)
 	}
 }
@@ -454,7 +462,7 @@ func TestWizardRequiredGroupMatchesValidator(t *testing.T) {
 		t.Fatal("没有排出 gateway 这条写操作")
 	}
 	other := filepath.Join(t.TempDir(), "c.toml")
-	if err := os.WriteFile(other, []byte("[global.llm]\n"), 0o600); err != nil {
+	if err := os.WriteFile(other, []byte("[llm]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := config.WriteProvider(other, d); err != nil {
@@ -667,7 +675,8 @@ func TestWizardSummaryLinesCarryTheirNote(t *testing.T) {
 // lang 选"不注入"时 WriteFirstRun 根本不写那一行 —— 摘要必须说实话，不能显示成"已经归零"。
 func TestWizardSummaryTellsUnsetLangStays(t *testing.T) {
 	path := setupConfigWith(t, func(s string) string {
-		return strings.Replace(s, `lang = ""`, `lang = "Chinese"`, 1)
+		// 模板里 [agent] 与 lang 都是注释行（首启模板只留 essentials），所以这里整段追加。
+		return s + "\n[agent]\nlang = \"Chinese\"\n"
 	})
 	w := newWizardAt(t, path)
 	if w.snap.lang != "Chinese" {
@@ -781,7 +790,7 @@ func TestWizardHintsAreNotDecoration(t *testing.T) {
 		{stepSummary, func(t *testing.T, w *setupWizard) {
 			w.ops = append(w.ops, pendingOp{kind: "default", name: "aliyun", note: `use_provider = "aliyun"`})
 			w.ops = append(w.ops, pendingOp{kind: "write",
-				provider: config.ProviderDraft{Name: "broken"}, note: "write [global.llm.providers.broken]"})
+				provider: config.ProviderDraft{Name: "broken"}, note: "write [llm.providers.broken]"})
 		}},
 	}
 

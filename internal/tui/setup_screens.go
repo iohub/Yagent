@@ -543,7 +543,7 @@ func probeAdvice(errText string) string {
 func (w *setupWizard) defaultBody(c setupColors, L setupLayout) []string {
 	rows := w.effectiveProviders()
 	out := w.screenHead(c, "Which provider does the Director use by default?",
-		"[global.llm] use_provider", L)
+		"[llm] use_provider", L)
 	if len(rows) == 0 {
 		return append(out, "", lipgloss.NewStyle().Foreground(c.TextMuted).Render(
 			"no provider yet — go back and press "+keycapHint(c, "a")))

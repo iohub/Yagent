@@ -313,17 +313,8 @@ func TestLoadConfigAppliesInFlightLimit(t *testing.T) {
 			t.Cleanup(func() { SetInFlightLimit(prev) })
 
 			path := filepath.Join(t.TempDir(), "config.toml")
-			text := `
-[global.llm]
-use_provider = "main"
-
-[global.llm.providers.main]
-model = "m-main"
-api_base_url = "http://127.0.0.1:1"
-api_key = "k"
-
-[llm]
-` + arm.body + "\n"
+			text := "[llm]\nuse_provider = \"main\"\n" + arm.body + "\n\n" +
+				"[llm.providers.main]\nmodel = \"m-main\"\napi_base_url = \"http://127.0.0.1:1\"\napi_key = \"k\"\n"
 			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 				t.Fatalf("write fixture: %v", err)
 			}

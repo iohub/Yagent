@@ -150,10 +150,10 @@ func TestThresholdPrecedence(t *testing.T) {
 
 // minimalConfigBody 是 validate() 能通过的最小配置（use_provider + 一个完整 provider）。
 const minimalConfigBody = `
-[global.llm]
+[llm]
 use_provider = "main"
 
-[global.llm.providers.main]
+[llm.providers.main]
 model = "m-main"
 api_base_url = "http://127.0.0.1:1"
 api_key = "k"
@@ -168,54 +168,54 @@ func writeTempConfig(t *testing.T, body string) string {
 	return path
 }
 
-// TestExplicitDisabled 钉住压缩总开关的新缺省语义：
-// 没写 enable_context_compression → 启用（并写回生效值）；显式 false → 关闭且必须打 warn。
+// TestExplicitDisabled 钉住压缩总开关的新缺省语义（schema v2 的 [compression] level）：
+// 没写 [compression] → 缺省 full（启用）；level = "off" → 关闭且必须打 warn。
 func TestExplicitDisabled(t *testing.T) {
-	// 1) 键不存在 → 缺省启用
+	// 1) 段不存在 → 缺省 full（两个布尔都开）
 	on, err := config.LoadFromFile(writeTempConfig(t, minimalConfigBody))
 	if err != nil {
 		t.Fatalf("LoadFromFile: %v", err)
 	}
 	if !on.EnhancedCommander.ContextCompressionEnabled() {
-		t.Error("没写 enable_context_compression 时应缺省启用")
+		t.Error("没写 [compression] 时应缺省启用（level 缺省 full）")
 	}
 	if on.EnhancedCommander.ContextCompressionExplicitlyDisabled() {
-		t.Error("没写该键不该被记成\"显式关闭\"")
+		t.Error("没写 [compression] 不该被记成\"显式关闭\"")
 	}
-	if !on.EnhancedCommander.EnableContextCompression {
+	if !on.EnhancedCommander.EnableContextCompression || !on.EnhancedCommander.EnableUltimateCompression {
 		t.Error("validate() 没有把缺省生效值写回字段（事后直接读字段的路径会看到 false）")
 	}
 
-	// 2) 显式 true → 启用，不算显式关闭
-	explicitOn, err := config.LoadFromFile(writeTempConfig(t, minimalConfigBody+"\n[enhanced_commander]\nenable_context_compression = true\n"))
+	// 2) 显式 full → 启用，不算显式关闭
+	explicitOn, err := config.LoadFromFile(writeTempConfig(t, minimalConfigBody+"\n[compression]\nlevel = \"full\"\n"))
 	if err != nil {
-		t.Fatalf("LoadFromFile(显式 true): %v", err)
+		t.Fatalf("LoadFromFile(显式 full): %v", err)
 	}
 	if !explicitOn.EnhancedCommander.ContextCompressionEnabled() || explicitOn.EnhancedCommander.ContextCompressionExplicitlyDisabled() {
-		t.Error("显式 true 应启用且不算显式关闭")
+		t.Error("显式 full 应启用且不算显式关闭")
 	}
 
-	// 3) 显式 false → 关闭，并且必须留下一条 warn（否则"压缩为什么没生效"只能靠猜）
+	// 3) 显式 off → 关闭，并且必须留下一条 warn（否则"压缩为什么没生效"只能靠猜）
 	var buf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	off, err := config.LoadFromFile(writeTempConfig(t, minimalConfigBody+"\n[enhanced_commander]\nenable_context_compression = false\n"))
+	off, err := config.LoadFromFile(writeTempConfig(t, minimalConfigBody+"\n[compression]\nlevel = \"off\"\n"))
 	if err != nil {
-		t.Fatalf("LoadFromFile(显式 false): %v", err)
+		t.Fatalf("LoadFromFile(显式 off): %v", err)
 	}
 	if off.EnhancedCommander.ContextCompressionEnabled() {
-		t.Error("显式 false 时 ContextCompressionEnabled() = true")
+		t.Error("level = \"off\" 时 ContextCompressionEnabled() = true")
 	}
 	if !off.EnhancedCommander.ContextCompressionExplicitlyDisabled() {
-		t.Error("显式 false 没被记成\"显式关闭\"")
+		t.Error("level = \"off\" 没被记成\"显式关闭\"")
 	}
 	if off.EnhancedCommander.EnableContextCompression {
-		t.Error("显式 false 被 validate 写回 true —— 存在性判定没接上")
+		t.Error("level = \"off\" 被 validate 写回 true —— 存在性判定没接上")
 	}
 	if !strings.Contains(buf.String(), "主动上下文压缩已禁用") {
-		t.Errorf("显式 false 没打 warn 日志：%q", buf.String())
+		t.Errorf("显式 off 没打 warn 日志：%q", buf.String())
 	}
 }
 

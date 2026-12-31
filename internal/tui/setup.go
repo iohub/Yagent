@@ -176,47 +176,53 @@ func readSetupSnapshot(path string) setupSnapshot {
 		return snap
 	}
 
-	if gllm := subMap(raw, "global", "llm"); gllm != nil {
-		snap.useProvider, _ = gllm["use_provider"].(string)
-		if provs, ok := gllm["providers"].(map[string]any); ok {
-			names := make([]string, 0, len(provs))
-			for n := range provs {
-				names = append(names, n)
+	// [llm] 段：use_provider / providers / timeout / routing 都在这一节下面
+	// （[llm.providers.<name>]、[llm.routing] mode 是它的子表）。
+	llm := subMap(raw, "llm")
+	snap.useProvider, _ = llm["use_provider"].(string)
+	if provs, ok := llm["providers"].(map[string]any); ok {
+		names := make([]string, 0, len(provs))
+		for n := range provs {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			entry, ok := provs[n].(map[string]any)
+			if !ok {
+				continue
 			}
-			sort.Strings(names)
-			for _, n := range names {
-				entry, ok := provs[n].(map[string]any)
-				if !ok {
-					continue
-				}
-				snap.providers = append(snap.providers, providerRow{
-					draft: draftFromEntry(n, entry),
-					refs:  config.ProviderRefs(raw, n),
-				})
-			}
+			snap.providers = append(snap.providers, providerRow{
+				draft: draftFromEntry(n, entry),
+				refs:  config.ProviderRefs(raw, n),
+			})
+		}
+	}
+	if r, ok := llm["routing"].(map[string]any); ok {
+		if m, ok := r["mode"].(string); ok && m != "" {
+			snap.routingMode = m
+		}
+	}
+	if s, ok := llm["timeout"].(string); ok {
+		if d, err := time.ParseDuration(s); err == nil {
+			snap.llmTimeout = d
 		}
 	}
 
 	if a, ok := raw["agent"].(map[string]any); ok {
 		snap.lang, _ = a["lang"].(string)
-		snap.yolo, _ = a["yolo_mode"].(bool)
-		snap.fullYolo, _ = a["full_yolo_mode"].(bool)
-	}
-	if r, ok := raw["routing"].(map[string]any); ok {
-		if m, ok := r["mode"].(string); ok && m != "" {
-			snap.routingMode = m
+		// yolo_mode 是枚举（off | workspace | full），引导页仍按三档展示；
+		// 折成两个布尔只为复用意面：full ⇒ 同时是 workspace + full。
+		mode, _ := a["yolo_mode"].(string)
+		switch strings.ToLower(strings.TrimSpace(mode)) {
+		case "full":
+			snap.yolo, snap.fullYolo = true, true
+		case "workspace":
+			snap.yolo = true
 		}
 	}
 	if b, ok := raw["browser"].(map[string]any); ok {
-		if e, ok := b["enabled"].(bool); ok {
+		if e, ok := b["enable"].(bool); ok {
 			snap.browserEnabled = &e
-		}
-	}
-	if l, ok := raw["llm"].(map[string]any); ok {
-		if s, ok := l["timeout"].(string); ok {
-			if d, err := time.ParseDuration(s); err == nil {
-				snap.llmTimeout = d
-			}
 		}
 	}
 	return snap
@@ -370,7 +376,7 @@ func (w *setupWizard) queueProviderOp() {
 	w.ops = append(w.ops, pendingOp{
 		kind:     "write",
 		provider: d,
-		note:     fmt.Sprintf("write [global.llm.providers.%s]", d.Name),
+		note:     fmt.Sprintf("write [llm.providers.%s]", d.Name),
 	})
 	w.editing = d.Name
 	w.step = stepProviders
@@ -384,7 +390,7 @@ func (w *setupWizard) queueDeleteOp(name string) {
 		return
 	}
 	w.dropOpsFor(name)
-	w.ops = append(w.ops, pendingOp{kind: "delete", name: name, note: "delete [global.llm.providers." + name + "]"})
+	w.ops = append(w.ops, pendingOp{kind: "delete", name: name, note: "delete [llm.providers." + name + "]"})
 	w.errMsg = ""
 	if w.editing == name {
 		w.editing = ""
@@ -413,11 +419,11 @@ func (w *setupWizard) referencesTo(name string) []string {
 		}
 	}
 	if def == name {
-		return []string{"global.llm.use_provider"}
+		return []string{"llm.use_provider"}
 	}
 	for _, row := range w.effectiveProviders() {
 		for _, r := range row.refs {
-			if strings.HasPrefix(r, "global.llm.providers."+name+".") {
+			if strings.HasPrefix(r, "llm.providers."+name+".") {
 				return []string{r}
 			}
 		}
@@ -438,7 +444,7 @@ func (w *setupWizard) applyOps() error {
 		case "delete":
 			err = config.DeleteProvider(w.path, op.name)
 		case "default":
-			err = config.PersistUseProvider(w.path, "global.llm", op.name)
+			err = config.PersistUseProvider(w.path, "llm", op.name)
 		case "firstrun":
 			err = config.WriteFirstRun(w.path, op.firstRun)
 		}

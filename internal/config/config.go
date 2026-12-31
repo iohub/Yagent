@@ -956,18 +956,31 @@ type EnhancedCommanderConfig struct {
 	EnableUltimateCompression bool `toml:"enable_ultimate_compression" json:"enable_ultimate_compression"`
 
 	UltimateCompressionKeepPlans int `toml:"ultimate_compression_keep_plans" json:"ultimate_compression_keep_plans"`
+
+	// compressionLevelDefined 记录 [compression] level 是否已经被 normalizeCompression 折算成
+	// 上面两个布尔。未导出：它不是一个可配置项，只是存在性标记（BurntSushi/toml 忽略未导出字段）。
+	//
+	// 为什么还需要它：零值 false 分不出"整段 [compression] 都没写（缺省 full）"与
+	// `level = "off"`。没走 LoadFromFile 的路径（直接构造 EnhancedCommanderConfig 的装配点、
+	// 测试夹具）只有零值，必须按缺省 full 解释 —— 与重构前 enable_context_compression
+	// 缺省为开是同一条语义。
+	compressionLevelDefined bool
 }
 
-// ContextCompressionEnabled 是主动上下文压缩总开关的**唯一**读取口径。
-// [compression] level 已经在归一化时折成布尔，这里直接返回生效值。
+// ContextCompressionEnabled 是主动上下文压缩总开关的**唯一**读取口径：
+// 经过归一化的配置读 [compression] level 折算出的布尔；没经过归一化的零值
+// （compressionLevelDefined=false）按缺省 level = "full" → 启用。
 func (e EnhancedCommanderConfig) ContextCompressionEnabled() bool {
+	if !e.compressionLevelDefined {
+		return true
+	}
 	return e.EnableContextCompression
 }
 
 // ContextCompressionExplicitlyDisabled 报告配置里是否把主动压缩关掉了
 // （诊断用：把"用户主动关掉"与"缺省启用"分开记）。
 func (e EnhancedCommanderConfig) ContextCompressionExplicitlyDisabled() bool {
-	return !e.EnableContextCompression
+	return e.compressionLevelDefined && !e.EnableContextCompression
 }
 
 type CodeSeekConfig struct {
