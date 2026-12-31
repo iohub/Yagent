@@ -19,51 +19,42 @@ func TestLoadFromFile_StreamTimeouts(t *testing.T) {
 		name                string
 		llmBody             string
 		wantIdle, wantFirst time.Duration
-		wantAttempt         time.Duration
 	}{
 		{
-			name:        "写了就用写的",
-			llmBody:     "stream_idle_timeout = \"45s\"\nfirst_byte_timeout = \"20s\"\nretry_attempt_timeout = \"3m\"\n",
-			wantIdle:    45 * time.Second,
-			wantFirst:   20 * time.Second,
-			wantAttempt: 3 * time.Minute,
+			name:      "写了就用写的",
+			llmBody:   "stream_idle_timeout = \"45s\"\n",
+			wantIdle:  45 * time.Second,
+			wantFirst: DefaultLLMFirstByteTimeout,
 		},
 		{
-			name:        "没写 → 程序保证默认值",
-			llmBody:     "",
-			wantIdle:    DefaultLLMStreamIdleTimeout,
-			wantFirst:   DefaultLLMFirstByteTimeout,
-			wantAttempt: 0,
+			name:      "没写 → 程序保证默认值",
+			llmBody:   "",
+			wantIdle:  DefaultLLMStreamIdleTimeout,
+			wantFirst: DefaultLLMFirstByteTimeout,
 		},
 		{
-			name:        "显式 0 不能关掉看门狗",
-			llmBody:     "stream_idle_timeout = \"0s\"\nfirst_byte_timeout = \"0s\"\nretry_attempt_timeout = \"0s\"\n",
-			wantIdle:    DefaultLLMStreamIdleTimeout,
-			wantFirst:   DefaultLLMFirstByteTimeout,
-			wantAttempt: 0,
+			name:      "显式 0 不能关掉看门狗",
+			llmBody:   "stream_idle_timeout = \"0s\"\n",
+			wantIdle:  DefaultLLMStreamIdleTimeout,
+			wantFirst: DefaultLLMFirstByteTimeout,
 		},
 		{
-			name:        "裸整数（被解码成纳秒）按没配处理",
-			llmBody:     "stream_idle_timeout = 90\nfirst_byte_timeout = 60\n",
-			wantIdle:    DefaultLLMStreamIdleTimeout,
-			wantFirst:   DefaultLLMFirstByteTimeout,
-			wantAttempt: 0,
+			name:      "裸整数（被解码成纳秒）按没配处理",
+			llmBody:   "stream_idle_timeout = 90\n",
+			wantIdle:  DefaultLLMStreamIdleTimeout,
+			wantFirst: DefaultLLMFirstByteTimeout,
 		},
 		{
-			name:        "负值按没配处理",
-			llmBody:     "stream_idle_timeout = \"-30s\"\nfirst_byte_timeout = \"-1s\"\nretry_attempt_timeout = \"-2m\"\n",
-			wantIdle:    DefaultLLMStreamIdleTimeout,
-			wantFirst:   DefaultLLMFirstByteTimeout,
-			wantAttempt: 0,
+			name:      "负值按没配处理",
+			llmBody:   "stream_idle_timeout = \"-30s\"\n",
+			wantIdle:  DefaultLLMStreamIdleTimeout,
+			wantFirst: DefaultLLMFirstByteTimeout,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			body := twoProviders
-			if tc.llmBody != "" {
-				body += "\n[llm]\n" + tc.llmBody
-			}
+			body := twoProvidersWithLLM(tc.llmBody)
 			cfg, err := LoadFromFile(writeCfg(t, body))
 			if err != nil {
 				t.Fatalf("load: %v", err)
@@ -71,11 +62,12 @@ func TestLoadFromFile_StreamTimeouts(t *testing.T) {
 			if cfg.LLM.StreamIdleTimeout != tc.wantIdle {
 				t.Errorf("StreamIdleTimeout = %v, want %v", cfg.LLM.StreamIdleTimeout, tc.wantIdle)
 			}
+			// first_byte_timeout / retry_attempt_timeout 已从 TOML 删除，只能取默认值。
 			if cfg.LLM.FirstByteTimeout != tc.wantFirst {
 				t.Errorf("FirstByteTimeout = %v, want %v", cfg.LLM.FirstByteTimeout, tc.wantFirst)
 			}
-			if cfg.LLM.RetryAttemptTimeout != tc.wantAttempt {
-				t.Errorf("RetryAttemptTimeout = %v, want %v", cfg.LLM.RetryAttemptTimeout, tc.wantAttempt)
+			if cfg.LLM.RetryAttemptTimeout != 0 {
+				t.Errorf("RetryAttemptTimeout = %v, want 0（键已删除）", cfg.LLM.RetryAttemptTimeout)
 			}
 		})
 	}
@@ -84,7 +76,7 @@ func TestLoadFromFile_StreamTimeouts(t *testing.T) {
 // saveStreamGlobals 保存并在用后恢复两个全局值，同时把当前值归零 ——
 // 读取口"没有全局值时回落默认"的那条判据只有在全局值确实为 0 时才成立，
 // 而 Go 测试是并发不可控的：不隔离就会变成"跑第二条用例时上一条的值还在"
-//（-count=2 会当场抓到）。0 在 Set* 里有"拒绝"语义，所以这里直接动原子量。
+// （-count=2 会当场抓到）。0 在 Set* 里有"拒绝"语义，所以这里直接动原子量。
 func saveStreamGlobals(t *testing.T) {
 	t.Helper()
 	prevIdle := globalStreamIdleTimeoutNS.Load()
@@ -145,19 +137,23 @@ func TestSetGlobalStreamTimeoutsRefusesDisable(t *testing.T) {
 	}
 }
 
-// 模板是用户发现这些键存在的唯一入口；template_test.go 只保证"写了能被解析"。
+// 参考模板是用户发现这些键存在的唯一入口；template_test.go 只保证"写了能被解析"。
+// 首启模板（default_config.toml）是精简版，只有 [llm] 与少数几个键，不要求这个旋钮。
 func TestStreamTimeoutsAreInTemplates(t *testing.T) {
-	for _, path := range []string{"default_config.toml", filepath.Join("..", "..", "config", "config.toml")} {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Logf("跳过 %s: %v", path, err)
-			continue
-		}
-		body := string(raw)
-		for _, key := range []string{"stream_idle_timeout", "first_byte_timeout", "retry_attempt_timeout"} {
-			if !strings.Contains(body, key) {
-				t.Errorf("%s 里没有 %s（写了没人读/能读但没人发现都算静默）", path, key)
-			}
+	path := filepath.Join("..", "..", "config", "config.toml")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Logf("跳过 %s: %v", path, err)
+		return
+	}
+	body := string(raw)
+	if !strings.Contains(body, "stream_idle_timeout") {
+		t.Errorf("%s 里没有 stream_idle_timeout（写了没人读/能读但没人发现都算静默）", path)
+	}
+	// 另外两个旋钮已从 TOML 删除，模板里也不该再出现。
+	for _, gone := range []string{"first_byte_timeout", "retry_attempt_timeout"} {
+		if strings.Contains(body, gone) {
+			t.Errorf("%s 里还留着已删除的键 %s", path, gone)
 		}
 	}
 }

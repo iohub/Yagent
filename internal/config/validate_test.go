@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // validate() 承担两件事：必填项检查 + 缺省值归一化。它跑在每次启动的必经之路上，
@@ -21,20 +20,26 @@ func writeCfg(t *testing.T, body string) string {
 	return path
 }
 
-const twoProviders = `
-[global.llm]
-use_provider = "main"
+// twoProviders 是一份"两个 provider、选中 main"的最小合法配置。
+var twoProviders = twoProvidersWithLLM("")
 
-[global.llm.providers.main]
+// twoProvidersWithLLM 把 extraKeys 追加进 [llm] 表里。TOML 不允许重复定义表头，
+// 所以"再写点 [llm] 的键"必须靠这里注入，不能另起一个 [llm] 段。
+func twoProvidersWithLLM(extraKeys string) string {
+	return `[llm]
+use_provider = "main"
+` + extraKeys + `
+[llm.providers.main]
 model = "m-main"
 api_base_url = "http://127.0.0.1:1"
 api_key = "k"
 
-[global.llm.providers.other]
+[llm.providers.other]
 model = "m-other"
 api_base_url = "http://127.0.0.1:1"
 api_key = "k"
 `
+}
 
 func TestLoadFromFile_RequiredFields(t *testing.T) {
 	cases := []struct {
@@ -45,7 +50,7 @@ func TestLoadFromFile_RequiredFields(t *testing.T) {
 		{
 			name: "没有任何 use_provider",
 			body: `
-[global.llm.providers.main]
+[llm.providers.main]
 model = "m"
 api_base_url = "http://127.0.0.1:1"
 api_key = "k"
@@ -54,34 +59,34 @@ api_key = "k"
 		},
 		{
 			name: "一个 provider 都没配",
-			body: "[global.llm]\nuse_provider = \"main\"\n",
+			body: "[llm]\nuse_provider = \"main\"\n",
 			want: "no providers configured",
 		},
 		{
 			name: "use_provider 指到不存在的名字",
-			body: "[global.llm]\nuse_provider = \"ghost\"\n\n[global.llm.providers.main]\nmodel = \"m\"\napi_base_url = \"http://127.0.0.1:1\"\napi_key = \"k\"\n",
+			body: "[llm]\nuse_provider = \"ghost\"\n\n[llm.providers.main]\nmodel = \"m\"\napi_base_url = \"http://127.0.0.1:1\"\napi_key = \"k\"\n",
 			want: "provider 'ghost' not found",
 		},
 		{
 			name: "provider 没有 model",
-			body: "[global.llm]\nuse_provider = \"main\"\n\n[global.llm.providers.main]\napi_base_url = \"http://127.0.0.1:1\"\napi_key = \"k\"\n",
+			body: "[llm]\nuse_provider = \"main\"\n\n[llm.providers.main]\napi_base_url = \"http://127.0.0.1:1\"\napi_key = \"k\"\n",
 			want: "model must be specified",
 		},
 		{
 			name: "provider 没有 api_key",
-			body: "[global.llm]\nuse_provider = \"main\"\n\n[global.llm.providers.main]\nmodel = \"m\"\napi_base_url = \"http://127.0.0.1:1\"\n",
+			body: "[llm]\nuse_provider = \"main\"\n\n[llm.providers.main]\nmodel = \"m\"\napi_base_url = \"http://127.0.0.1:1\"\n",
 			want: "api_key must be specified",
 		},
 		{
 			name: "provider 没有 api_base_url",
-			body: "[global.llm]\nuse_provider = \"main\"\n\n[global.llm.providers.main]\nmodel = \"m\"\napi_key = \"k\"\n",
+			body: "[llm]\nuse_provider = \"main\"\n\n[llm.providers.main]\nmodel = \"m\"\napi_key = \"k\"\n",
 			want: "api_base_url must be specified",
 		},
 		{
 			// 以前 provider 名字以 "bedrock" 开头就豁免 api_key/api_base_url、改成要求
 			// aws_region；但仓库里没有 Bedrock 客户端，豁免只会把失败推到第一次调用。
 			name: "bedrock 命名的 provider 也不再豁免 api_key",
-			body: "[global.llm]\nuse_provider = \"bedrock\"\n\n[global.llm.providers.bedrock]\nmodel = \"anthropic.claude-v2\"\n",
+			body: "[llm]\nuse_provider = \"bedrock\"\n\n[llm.providers.bedrock]\nmodel = \"anthropic.claude-v2\"\n",
 			want: "api_key must be specified",
 		},
 	}
@@ -109,10 +114,10 @@ api_key = "k"
 // 校验分支的提前 return 跳过（AGENTS.md §11 坑 14 的教训就是它曾经被跳过）。
 func TestLoadFromFile_BedrockNoLongerExempted(t *testing.T) {
 	broken := writeCfg(t, `
-[global.llm]
+[llm]
 use_provider = "bedrock"
 
-[global.llm.providers.bedrock]
+[llm.providers.bedrock]
 model = "anthropic.claude-v2"
 aws_region = "us-west-2"
 `)
@@ -123,10 +128,10 @@ aws_region = "us-west-2"
 	}
 
 	cfg, err := LoadFromFile(writeCfg(t, `
-[global.llm]
+[llm]
 use_provider = "bedrock"
 
-[global.llm.providers.bedrock]
+[llm.providers.bedrock]
 model = "anthropic.claude-v2"
 api_base_url = "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1"
 api_key = "k"
@@ -182,7 +187,7 @@ func TestLoadFromFile_AppliesDefaultsForAbsentSections(t *testing.T) {
 	}
 
 	// 写了的不能被覆盖。
-	custom, err := LoadFromFile(writeCfg(t, twoProviders+"[agent]\ncoding_max_steps = 7\n"))
+	custom, err := LoadFromFile(writeCfg(t, twoProviders+"[agent.max_steps]\ncoding = 7\n"))
 	if err != nil {
 		t.Fatalf("load custom: %v", err)
 	}
@@ -201,7 +206,7 @@ func TestLoadFromFile_AppliesDefaultsForAbsentSections(t *testing.T) {
 	if cfg.LLM.FallbackMaxRetries != cfg.LLM.MaxRetries {
 		t.Errorf("FallbackMaxRetries = %d, want 跟随 MaxRetries=%d", cfg.LLM.FallbackMaxRetries, cfg.LLM.MaxRetries)
 	}
-	withRetries, err := LoadFromFile(writeCfg(t, twoProviders+"[llm]\nmax_retries = 9\n"))
+	withRetries, err := LoadFromFile(writeCfg(t, twoProvidersWithLLM("max_retries = 9\n")))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -209,34 +214,24 @@ func TestLoadFromFile_AppliesDefaultsForAbsentSections(t *testing.T) {
 		t.Errorf("max_retries=9 时 FallbackMaxRetries = %d, want 9", withRetries.LLM.FallbackMaxRetries)
 	}
 
-	// 熔断窗口：只有启用了阈值才补 60s；没启用时保持 0（别造出一个没人看的计时器）。
-	if cfg.LLM.CircuitBreakerResetTimeout != 0 {
-		t.Errorf("threshold=0 时 reset_timeout = %v, want 0", cfg.LLM.CircuitBreakerResetTimeout)
+	// 熔断器与 step_retries 已从 TOML 删除：字段只能取 DefaultLLMConfig 的值。
+	if cfg.LLM.CircuitBreakerThreshold != 0 || cfg.LLM.CircuitBreakerResetTimeout != 0 {
+		t.Errorf("熔断默认值 = (%d, %v), want (0, 0)",
+			cfg.LLM.CircuitBreakerThreshold, cfg.LLM.CircuitBreakerResetTimeout)
 	}
-	brk, err := LoadFromFile(writeCfg(t, twoProviders+"[llm]\ncircuit_breaker_threshold = 3\n"))
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	if brk.LLM.CircuitBreakerResetTimeout != 60*time.Second {
-		t.Errorf("threshold=3 时 reset_timeout = %v, want 60s", brk.LLM.CircuitBreakerResetTimeout)
-	}
-	kept, err := LoadFromFile(writeCfg(t, twoProviders+"[llm]\ncircuit_breaker_threshold = 3\ncircuit_breaker_reset_timeout = \"5s\"\n"))
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	if kept.LLM.CircuitBreakerResetTimeout != 5*time.Second {
-		t.Errorf("显式 5s 被改成 %v, want 原样保留", kept.LLM.CircuitBreakerResetTimeout)
+	if cfg.LLM.FirstByteTimeout != DefaultLLMFirstByteTimeout {
+		t.Errorf("FirstByteTimeout = %v, want 默认 %v", cfg.LLM.FirstByteTimeout, DefaultLLMFirstByteTimeout)
 	}
 
-	// 委派超时：负 idle 归零（负 idle timeout 会让 activity.WithIdleTimeout 立刻判死）；
-	// 负 total 是"显式禁用总上限"的哨兵，必须**原样保留** —— 钳成 0 会被"0/未配 → 默认 20m"
-	// 的语义静默套上一个总上限（见 TestDelegateTotalTimeoutDefault）。
-	neg, err := LoadFromFile(writeCfg(t, twoProviders+"[agent]\ndelegate_idle_timeout = \"-5s\"\ndelegate_total_timeout = \"-1m\"\n"))
+	// 委派超时：负 total 是"显式禁用总上限"的哨兵，必须**原样保留** —— 钳成 0 会被
+	// "0/未配 → 默认 20m" 的语义静默套上一个总上限（见 TestDelegateTotalTimeoutDefault）。
+	// delegate_idle_timeout 已从 TOML 删除，只能取派生值。
+	neg, err := LoadFromFile(writeCfg(t, twoProviders+"[agent]\ndelegate_total_timeout = \"-1m\"\n"))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
 	if neg.Agent.DelegateIdleTimeout != 0 {
-		t.Errorf("负 delegate_idle_timeout = %v, want 0", neg.Agent.DelegateIdleTimeout)
+		t.Errorf("delegate_idle_timeout = %v, want 0（键已删除，只留派生路径）", neg.Agent.DelegateIdleTimeout)
 	}
 	if neg.Agent.DelegateTotalTimeout >= 0 {
 		t.Errorf("负 delegate_total_timeout = %v, want 保持负值（显式禁用总上限的哨兵）", neg.Agent.DelegateTotalTimeout)
@@ -246,7 +241,7 @@ func TestLoadFromFile_AppliesDefaultsForAbsentSections(t *testing.T) {
 	if !cfg.GitCheckpoint.Enabled || cfg.GitCheckpoint.AgentBranchPrefix != "agent" {
 		t.Errorf("[git_checkpoint] 缺省没有被填成 DefaultGitCheckpointConfig(): %+v", cfg.GitCheckpoint)
 	}
-	partial, err := LoadFromFile(writeCfg(t, twoProviders+"[git_checkpoint]\nenabled = true\nagent_branch_prefix = \"agent/\"\n"))
+	partial, err := LoadFromFile(writeCfg(t, twoProviders+"[git_checkpoint]\nenable = true\nagent_branch_prefix = \"agent/\"\n"))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -259,7 +254,7 @@ func TestLoadFromFile_AppliesDefaultsForAbsentSections(t *testing.T) {
 
 	// 这一条是 old-vs-new 的分界：以前"前缀为空就整段换默认值"，于是只写 enabled = false
 	// 会被顶回 true —— 想关掉快照的人关不掉且不报错。
-	off, err := LoadFromFile(writeCfg(t, twoProviders+"[git_checkpoint]\nenabled = false\n"))
+	off, err := LoadFromFile(writeCfg(t, twoProviders+"[git_checkpoint]\nenable = false\n"))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -283,7 +278,7 @@ func TestLoadFromFile_AppliesDefaultsForAbsentSections(t *testing.T) {
 	if !cfg.Routing.IsAuto() {
 		t.Error("[routing] 缺省时 IsAuto() = false, want true")
 	}
-	fixed, err := LoadFromFile(writeCfg(t, twoProviders+"[routing]\nmode = \"fixed\"\n"))
+	fixed, err := LoadFromFile(writeCfg(t, twoProviders+"[llm.routing]\nmode = \"fixed\"\n"))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -292,49 +287,58 @@ func TestLoadFromFile_AppliesDefaultsForAbsentSections(t *testing.T) {
 	}
 }
 
-// enable_ultimate_compression 的缺省是"开"，而 Go 零值是 false —— 所以"没写"与
-// "写了 false"必须靠键的存在性区分。以前 validate() 是"见 false 就写回 true"，
-// 这个键因此关不掉（两份模板还把它当可配项在说）。
-func TestLoadFromFile_UltimateCompressionRespectsFalse(t *testing.T) {
-	off, err := LoadFromFile(writeCfg(t, twoProviders+"[enhanced_commander]\nenable_ultimate_compression = false\n"))
-	if err != nil {
-		t.Fatalf("load: %v", err)
+// [compression] level 是主动压缩的唯一旋钮：off | soft | full（缺省 full）。
+// 三档折成 EnhancedCommander 的两个布尔，被删掉的另外三个键保持默认值。
+func TestLoadFromFile_CompressionLevel(t *testing.T) {
+	cases := []struct {
+		name         string
+		body         string
+		wantCtx      bool
+		wantUltimate bool
+	}{
+		{"缺省", "", true, true},
+		{"full", "[compression]\nlevel = \"full\"\n", true, true},
+		{"soft", "[compression]\nlevel = \"soft\"\n", true, false},
+		{"off", "[compression]\nlevel = \"off\"\n", false, false},
 	}
-	if off.EnhancedCommander.EnableUltimateCompression {
-		t.Error("enable_ultimate_compression = false 被写回 true —— 存在性判定没接上")
-	}
-
-	on, err := LoadFromFile(writeCfg(t, twoProviders+"[enhanced_commander]\ntool_result_keep_tokens = 333\n"))
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	if !on.EnhancedCommander.EnableUltimateCompression {
-		t.Error("同段写过别的键但没写这一条时，第三档应当仍是缺省的开")
-	}
-	if on.EnhancedCommander.ToolResultKeepTokens != 333 {
-		t.Errorf("显式的 tool_result_keep_tokens 被改写: %d, want 333", on.EnhancedCommander.ToolResultKeepTokens)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := LoadFromFile(writeCfg(t, twoProviders+tc.body))
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			if got := cfg.EnhancedCommander.EnableContextCompression; got != tc.wantCtx {
+				t.Errorf("EnableContextCompression = %v, want %v", got, tc.wantCtx)
+			}
+			if got := cfg.EnhancedCommander.EnableUltimateCompression; got != tc.wantUltimate {
+				t.Errorf("EnableUltimateCompression = %v, want %v", got, tc.wantUltimate)
+			}
+			if cfg.EnhancedCommander.ToolResultKeepTokens != 200 {
+				t.Errorf("ToolResultKeepTokens = %d, want 200（键已删除，由 validate 回填默认）",
+					cfg.EnhancedCommander.ToolResultKeepTokens)
+			}
+		})
 	}
 }
 
-// 压缩只认一个开关：[enhanced_commander] enable 已删除（今天它只是与
-// enable_context_compression 做 AND 的第二个条件，两个布尔是纯粹的坑）。
-func TestLoadFromFile_CompressionSingleKey(t *testing.T) {
-	only, err := LoadFromFile(writeCfg(t, twoProviders+"[enhanced_commander]\nenable_context_compression = true\n"))
+// [enhanced_commander] 整节已是旧路径：它不再被解码，只剩 [compression] level。
+func TestLoadFromFile_EnhancedCommanderSectionIsRemoved(t *testing.T) {
+	cfg, err := LoadFromFile(writeCfg(t, twoProviders+"[enhanced_commander]\nenable_context_compression = false\n"))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if !only.EnhancedCommander.EnableContextCompression {
-		t.Error("enable_context_compression = true 没有被尊重")
+	if !cfg.EnhancedCommander.EnableContextCompression {
+		t.Error("旧段 [enhanced_commander] 被解码进来了 —— 它应该已经整节删除")
 	}
-	if _, ok := removedKeyHints["enhanced_commander.enable"]; !ok {
-		t.Error("enhanced_commander.enable 不在移除表里：旧配置里残留它会被静默当成没写")
+	if _, ok := removedKeyHints["enhanced_commander"]; !ok {
+		t.Error("enhanced_commander 不在移除表里：旧配置里残留它会被静默当成没写")
 	}
 }
 
 // LoadConfig 只是 LoadFromFile 的别名：两条路径的校验强度必须一致，
 // 否则 --config 与默认路径的行为会不同。
 func TestLoadConfigSameAsLoadFromFile(t *testing.T) {
-	path := writeCfg(t, "[global.llm]\nuse_provider = \"ghost\"\n")
+	path := writeCfg(t, "[llm]\nuse_provider = \"ghost\"\n")
 	if _, err := LoadConfig(path); err == nil {
 		t.Error("LoadConfig 跳过了校验")
 	}

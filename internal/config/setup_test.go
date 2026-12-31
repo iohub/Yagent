@@ -14,17 +14,17 @@ import (
 
 const wizardBase = `# 我的配置
 # （两行说明，别弄丢）
-[global.llm]
+[llm]
 use_provider = "main"   # 主力
 
-[global.llm.providers.main]
+[llm.providers.main]
 model = "m-main"
 api_base_url = "https://a.example/v1"
 api_key = "k-main"
 temperature = 0.3
 max_tokens = 8192
 
-[global.llm.providers.other]
+[llm.providers.other]
 model = "m-other"
 api_base_url = "https://b.example/v1"
 api_key = "k-other"
@@ -65,7 +65,7 @@ func TestWriteProvider_EditsOnlyTargetBlock(t *testing.T) {
 		"use_provider = \"main\"   # 主力", // 行内注释与等号两侧空格都要留着
 		"model = \"m-main-v2\"",
 		"api_key = \"k-new\"",
-		"[global.llm.providers.other]",
+		"[llm.providers.other]",
 		"api_key = \"k-other\"", // 别的块一个字节都不能变
 	} {
 		if !strings.Contains(got, want) {
@@ -111,7 +111,7 @@ func TestWriteProvider_AppendsNewBlock(t *testing.T) {
 	if !strings.HasPrefix(got, "# 我的配置") {
 		t.Errorf("文件头被改动：\n%s", got)
 	}
-	if !strings.Contains(got, "[global.llm.providers.extra]") {
+	if !strings.Contains(got, "[llm.providers.extra]") {
 		t.Fatalf("新块没写进去：\n%s", got)
 	}
 	cfg, err := LoadFromFile(path)
@@ -158,12 +158,12 @@ func TestWriteProvider_KeySourceIsExclusive(t *testing.T) {
 	}
 }
 
-// providerBlock 截出 [global.llm.providers.<name>] 段，供逐段断言用
+// providerBlock 截出 [llm.providers.<name>] 段，供逐段断言用
 // （整文件断言会被别的 provider 块里的同名键骗到）。
 func providerBlock(t *testing.T, path, name string) string {
 	t.Helper()
 	data := mustFile(t, path)
-	header := "[global.llm.providers." + name + "]"
+	header := "[llm.providers." + name + "]"
 	lines := strings.Split(string(data), "\n")
 	start := -1
 	for i, l := range lines {
@@ -189,10 +189,10 @@ func TestDeleteProvider_RefusesWhileReferenced(t *testing.T) {
 
 	if err := DeleteProvider(path, "main"); err == nil {
 		t.Fatal("main 还是 use_provider 的目标，删除必须被拒绝")
-	} else if !strings.Contains(err.Error(), "global.llm.use_provider") {
+	} else if !strings.Contains(err.Error(), "llm.use_provider") {
 		t.Errorf("err = %q, want 点名引用位置", err)
 	}
-	if !strings.Contains(string(mustFile(t, path)), "[global.llm.providers.main]") {
+	if !strings.Contains(string(mustFile(t, path)), "[llm.providers.main]") {
 		t.Error("被拒绝的删除仍然改了文件")
 	}
 
@@ -214,7 +214,7 @@ func TestDeleteProvider_RefusesWhileReferenced(t *testing.T) {
 // 被 fallback_providers 引用的 provider 同样不能删。
 func TestProviderRefs_SeesFallbackChain(t *testing.T) {
 	path := writeWizardConfig(t, wizardBase+`
-[global.llm.providers.third]
+[llm.providers.third]
 model = "m3"
 api_base_url = "https://c/v1"
 api_key = "k3"
@@ -224,17 +224,26 @@ fallback_providers = ["other", { provider = "gone", weight = 2 }]
 	if err != nil {
 		t.Fatalf("ProviderReferences: %v", err)
 	}
-	if len(refs) != 1 || refs[0] != "global.llm.providers.third.fallback_providers" {
+	if len(refs) != 1 || refs[0] != "llm.providers.third.fallback_providers" {
 		t.Errorf("refs = %v, want 那条 fallback 链", refs)
 	}
-	// 表级 use_provider（agents.llm / tools.llm）也要算引用。
-	path2 := writeWizardConfig(t, wizardBase+"[agents.llm]\nuse_provider = \"other\"\n")
+	// [llm.agents] / [llm.tools] 的 map 条目也要算引用。
+	path2 := writeWizardConfig(t, wizardBase+"[llm.agents]\ndirector = \"other\"\n")
 	refs2, err := ProviderReferences(path2, "other")
 	if err != nil {
 		t.Fatalf("ProviderReferences: %v", err)
 	}
-	if len(refs2) != 1 || refs2[0] != "agents.llm.use_provider" {
-		t.Errorf("refs = %v, want agents.llm.use_provider", refs2)
+	if len(refs2) != 1 || refs2[0] != "llm.agents.director" {
+		t.Errorf("refs = %v, want llm.agents.director", refs2)
+	}
+	// 旧写法（[agents.llm.<agent>] use_provider）仍留在文件里时也必须照旧拦住。
+	path3 := writeWizardConfig(t, wizardBase+"[agents.llm]\nuse_provider = \"other\"\n")
+	refs3, err := ProviderReferences(path3, "other")
+	if err != nil {
+		t.Fatalf("ProviderReferences: %v", err)
+	}
+	if len(refs3) != 1 || refs3[0] != "agents.llm.use_provider" {
+		t.Errorf("refs = %v, want agents.llm.use_provider", refs3)
 	}
 }
 
@@ -293,10 +302,10 @@ func TestWriteFirstRun_RoundTrips(t *testing.T) {
 
 // lang 留空 = 不写这一行（模板里已经有 lang = ""，重复写只是噪声）。
 func TestWriteFirstRun_SkipsEmptyLang(t *testing.T) {
-	path := writeWizardConfig(t, `[global.llm]
+	path := writeWizardConfig(t, `[llm]
 use_provider = "main"
 
-[global.llm.providers.main]
+[llm.providers.main]
 model = "m"
 api_base_url = "https://a/v1"
 api_key = "k"
@@ -323,7 +332,7 @@ func TestSetKeyInSection_KeepsFileMode(t *testing.T) {
 	if err := os.Chmod(path, 0o640); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
-	if err := PersistUseProvider(path, "global.llm", "other"); err != nil {
+	if err := PersistUseProvider(path, "llm", "other"); err != nil {
 		t.Fatalf("PersistUseProvider: %v", err)
 	}
 	st, err := os.Stat(path)

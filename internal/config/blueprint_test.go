@@ -5,13 +5,11 @@ package config
 //
 // 每条用例都对应一个"错了不报错"的形状：
 //   - enable 的缺省语义是"开"而 Go 零值是 false → 只看值会把"没写"读成"用户关掉了"（坑 26）；
-//   - inject_into 显式写空数组是"三处都别注入"，与"没写这个键"（默认三处）必须能区分；
-//   - 预算 <=0 归默认，但正数必须原样到达消费方，否则模板里那行注释就是谎话（坑 25）。
+//   - inject_into 显式写空数组是"三处都别注入"，与"没写这个键"（默认三处）必须能区分。
 
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -32,12 +30,9 @@ func TestBlueprintDefaultsWhenSectionAbsent(t *testing.T) {
 	cfg := loadBlueprintCfg(t, "")
 	d := DefaultBlueprintConfig()
 
-	if cfg.blueprintSectionDefined {
-		t.Error("没有 [blueprint] 段时 blueprintSectionDefined 该是 false")
-	}
 	// InjectInto 是切片，结构体不能用 == 比较。
-	if !reflect.DeepEqual(cfg.Blueprint, BlueprintConfig{}) {
-		t.Errorf("raw decode = %+v, want 全零（TOML 什么都没填）", cfg.Blueprint)
+	if !reflectDeepEqualBlueprint(cfg.Blueprint, d) {
+		t.Errorf("cfg.Blueprint = %+v, want %+v（归一化后不留零值）", cfg.Blueprint, d)
 	}
 	active := GlobalBlueprint()
 	if !active.Enable {
@@ -58,25 +53,35 @@ func TestBlueprintDefaultsWhenSectionAbsent(t *testing.T) {
 	}
 }
 
+func reflectDeepEqualBlueprint(a, b BlueprintConfig) bool {
+	if len(a.InjectInto) != len(b.InjectInto) {
+		return false
+	}
+	for i := range a.InjectInto {
+		if a.InjectInto[i] != b.InjectInto[i] {
+			return false
+		}
+	}
+	return a.Enable == b.Enable &&
+		a.IndexMaxTokens == b.IndexMaxTokens &&
+		a.ProseBudgetTokens == b.ProseBudgetTokens &&
+		a.ExportPath == b.ExportPath
+}
+
 // 段写了、但没写 enable：仍然必须是"开"。
-// 这条与整段缺省那条**必须分开**：归一化有两条不同路径（!Section 与 !Enable），
-// 只测前者的话后者一个闸门都没有 —— 变异验证（把 `c.Enable = defaults.Enable` 改成 false）
-// 在只测前者的情况下是绿的，那个洞就是这条测试补上的。
 func TestBlueprintEnableDefaultsTrueWhenKeyAbsentInSection(t *testing.T) {
-	loadBlueprintCfg(t, "\n[blueprint]\nindex_max_tokens = 800\n")
+	loadBlueprintCfg(t, "\n[blueprint]\ninject_into = [\"director\"]\n")
 
 	active := GlobalBlueprint()
 	if !active.Enable {
 		t.Error("写了 [blueprint] 段但没写 enable，被当成关掉 —— 缺省语义是开（坑 26）")
 	}
-	// 同一条路径的反面：整段缺省的兜底不能把用户显式写的其它键顶掉。
-	if active.IndexMaxTokens != 800 {
-		t.Errorf("IndexMaxTokens = %d, want 800（显式值被缺省归一覆盖）", active.IndexMaxTokens)
+	if got := strings.Join(active.InjectInto, ","); got != "director" {
+		t.Errorf("InjectInto = %q, want director（显式值被缺省归一覆盖）", got)
 	}
 }
 
-// 显式写 false 就是关：这条承诺与 [resume] 的 enable_ultimate_compression 那次修复同族 ——
-// 以前"见 false 就写回 true"，那个键永远关不掉。
+// 显式写 false 就是关。
 func TestBlueprintEnableFalseIsRespected(t *testing.T) {
 	loadBlueprintCfg(t, "\n[blueprint]\nenable = false\n")
 
@@ -130,58 +135,40 @@ func TestBlueprintInjectIntoDropsUnknownNames(t *testing.T) {
 	}
 }
 
-// 预算数字必须真的到达消费方读的那个字段（坑 25 的判据是"改值有可观察的行为差"）。
-func TestBlueprintBudgetsReachConsumers(t *testing.T) {
-	cases := []struct {
-		section              string
-		wantIndex, wantProse int
-	}{
-		{"\n[blueprint]\nindex_max_tokens = 500\n", 500, 1500},
-		{"\n[blueprint]\nprose_budget_tokens = 250\n", 1000, 250},
-		{"\n[blueprint]\nindex_max_tokens = 0\nprose_budget_tokens = -1\n", 1000, 1500},
-	}
-	for _, c := range cases {
-		loadBlueprintCfg(t, c.section)
-		active := GlobalBlueprint()
-		if active.IndexMaxTokens != c.wantIndex || active.ProseBudgetTokens != c.wantProse {
-			t.Errorf("节 %q → 预算 = %d/%d, want %d/%d",
-				strings.TrimSpace(c.section), active.IndexMaxTokens, active.ProseBudgetTokens,
-				c.wantIndex, c.wantProse)
-		}
-	}
-}
-
-func TestBlueprintExportPathIsTrimmed(t *testing.T) {
-	loadBlueprintCfg(t, "\n[blueprint]\nexport_path = \"  docs/BLUEPRINT.md  \"\n")
-	if got := GlobalBlueprint().ExportPath; got != "docs/BLUEPRINT.md" {
-		t.Errorf("ExportPath = %q, want 去空白后的原值", got)
-	}
-}
-
-// 两份模板承诺了这五个键，就必须真的带着它们、并且真的被 schema 认识 ——
-// 与 removed_keys_test.go 的"登记表与夹具互为镜像"同一条纪律。
-func TestBlueprintTemplatesCarryAllFiveKeys(t *testing.T) {
+// [blueprint] 只剩 enable / inject_into 两个键；预算与导出路径已删除，
+// 三份模板都不许再出现它们（写了没人读 = 用户改了它却什么都没发生）。
+func TestBlueprintTemplatesCarryOnlyLiveKeys(t *testing.T) {
 	repoTemplate := filepath.Join("..", "..", "config", "config.toml")
 	embedded := filepath.Join(t.TempDir(), "config.toml")
 	if _, err := EnsureConfigExists(embedded); err != nil {
 		t.Fatalf("EnsureConfigExists: %v", err)
 	}
 
-	keys := []string{"enable", "inject_into", "index_max_tokens", "prose_budget_tokens", "export_path"}
+	dead := []string{"index_max_tokens", "prose_budget_tokens", "export_path"}
 	for _, path := range []string{embedded, repoTemplate} {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)
 		}
 		text := string(raw)
-		if !strings.Contains(text, "[blueprint]") {
-			t.Errorf("%s 没有 [blueprint] 段", path)
-			continue
-		}
-		for _, k := range keys {
-			if !strings.Contains(text, k+" =") {
-				t.Errorf("%s 的 [blueprint] 段缺键 %q", path, k)
+		for _, k := range dead {
+			if strings.Contains(text, k+" =") {
+				t.Errorf("%s 里还有已删除的键 %q", path, k)
 			}
+		}
+	}
+	// 参考配置（人读那份）必须把两个保留键都写上并带 [blueprint] 段头。
+	raw, err := os.ReadFile(repoTemplate)
+	if err != nil {
+		t.Fatalf("read %s: %v", repoTemplate, err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "[blueprint]") {
+		t.Errorf("%s 没有 [blueprint] 段", repoTemplate)
+	}
+	for _, k := range []string{"enable", "inject_into"} {
+		if !strings.Contains(text, k+" =") {
+			t.Errorf("%s 的 [blueprint] 段缺键 %q", repoTemplate, k)
 		}
 	}
 }

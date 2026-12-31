@@ -16,13 +16,14 @@ func loadPTCCfg(t *testing.T, section string) *Config {
 	return cfg
 }
 
-// 没有 [tools.ptc] 段时：raw 全是零值，生效配置必须是 §14 的缺省（尤其是
+// 没有 [tools.ptc] 段时：归一化出来的生效配置必须是 §14 的缺省（尤其是
 // require_auth=true 与 enabled=false 这一对）。
 func TestPTCDefaultsWhenSectionAbsent(t *testing.T) {
 	cfg := loadPTCCfg(t, "")
 
-	if cfg.Tools.PTC != (PTCConfig{}) {
-		t.Errorf("raw decode = %+v, want all zero (TOML 没有这一段时不该填任何键)", cfg.Tools.PTC)
+	// schema v2：Config 上的 PTC 字段已在归一化时填满默认值（不再靠 presence 事后回填）。
+	if cfg.Tools.PTC != DefaultPTCConfig() {
+		t.Errorf("cfg.Tools.PTC = %+v, want DefaultPTCConfig() %+v", cfg.Tools.PTC, DefaultPTCConfig())
 	}
 
 	got := GlobalPTC()
@@ -51,40 +52,39 @@ func TestPTCDefaultsWhenSectionAbsent(t *testing.T) {
 	}
 }
 
-// require_auth 的零值是 false 而缺省是 true：必须靠 TOML 键的存在性区分
-// "这段里没写"（→ true）与"显式写 false"（→ false）。四种写法在这里钉死。
-func TestPTCRequireAuthPresence(t *testing.T) {
+// [tools.ptc] 只剩 enable（旧名 enabled）与 python：enable 的缺省是 false，
+// 而 require_auth 等 11 个键已从 TOML 删除，只能取代码默认值。
+func TestPTCEnablePresence(t *testing.T) {
 	cases := []struct {
 		name        string
 		section     string
-		wantAuth    bool
 		wantEnabled bool
 	}{
-		{"no_section", "", true, false},
-		{"section_without_key", "[tools.ptc]\nenabled = true\n", true, true},
-		{"explicit_false", "[tools.ptc]\nrequire_auth = false\n", false, false},
-		{"explicit_true", "[tools.ptc]\nrequire_auth = true\n", true, false},
+		{"no_section", "", false},
+		{"enable_true", "[tools.ptc]\nenable = true\n", true},
+		{"enable_false", "[tools.ptc]\nenable = false\n", false},
+		{"python_only", "[tools.ptc]\npython = \"/usr/bin/python3\"\n", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			loadPTCCfg(t, tc.section)
 			got := GlobalPTC()
-			if got.RequireAuth != tc.wantAuth {
-				t.Errorf("require_auth = %v, want %v", got.RequireAuth, tc.wantAuth)
-			}
 			if got.Enabled != tc.wantEnabled {
 				t.Errorf("enabled = %v, want %v", got.Enabled, tc.wantEnabled)
+			}
+			if !got.RequireAuth {
+				t.Error("require_auth 已从 TOML 删除，恒为缺省 true")
 			}
 		})
 	}
 }
 
-// 零值/负值归一化：数值键 <=0 取缺省（0 不是"不限"），memory_limit_mb 负数回落 0，
-// python 空串回落 "python3"，而 enabled 永远保持传入值（它的缺省本来就是 false）。
+// 被删掉的数值键（timeout / max_script_bytes / …）写进 TOML 也不再有任何作用：
+// 生效值一律是 DefaultPTCConfig 的那一份；python 空串回落 "python3"。
 func TestPTCZeroValuesNormalized(t *testing.T) {
 	loadPTCCfg(t, `
 [tools.ptc]
-enabled = true
+enable = true
 timeout = "0s"
 max_script_bytes = 0
 max_lines = -7
@@ -100,7 +100,7 @@ python = ""
 	got := GlobalPTC()
 	def := DefaultPTCConfig()
 	if !got.Enabled {
-		t.Error("enabled = false, want true（总开关不该被归一化吃掉）")
+		t.Error("enable = false, want true（总开关不该被归一化吃掉）")
 	}
 	if got.Timeout != def.Timeout {
 		t.Errorf("timeout = %v, want %v", got.Timeout, def.Timeout)
@@ -112,50 +112,33 @@ python = ""
 		t.Errorf("limits = %+v, want 全部回落到缺省 %+v", got, def)
 	}
 	if got.MemoryLimitMB != 0 {
-		t.Errorf("memory_limit_mb = %d, want 0（负数是脏值，0 = 不设限）", got.MemoryLimitMB)
+		t.Errorf("memory_limit_mb = %d, want 0（键已删除，取默认）", got.MemoryLimitMB)
 	}
 	if got.Python != "python3" {
 		t.Errorf("python = %q, want python3", got.Python)
 	}
 }
 
-// 写全的段必须逐键落到字段上（键名拼错会被 template_test 的 Undecoded 抓住，
-// 这里守的是"拼对了但读错人"）。
+// 写全的段必须逐键落到字段上（这里守的是"拼对了但读错人"）：schema v2 之后
+// [tools.ptc] 只有 enable 与 python 两个键能被写入，其余字段恒为代码默认值。
 func TestPTCFullSectionDecodes(t *testing.T) {
 	loadPTCCfg(t, `
 [tools.ptc]
-enabled = true
-require_auth = false
-timeout = "30s"
-max_script_bytes = 4096
-max_lines = 120
-max_tool_calls = 8
-max_emit_bytes = 1024
-max_result_bytes = 2048
-max_diagnostics = 5
-max_diag_bytes = 512
-max_check_failures = 2
-memory_limit_mb = 256
+enable = true
 python = "/usr/bin/python3"
 `)
 	got := GlobalPTC()
-	want := PTCConfig{
-		Enabled:          true,
-		RequireAuth:      false,
-		Timeout:          30 * time.Second,
-		MaxScriptBytes:   4096,
-		MaxLines:         120,
-		MaxToolCalls:     8,
-		MaxEmitBytes:     1024,
-		MaxResultBytes:   2048,
-		MaxDiagnostics:   5,
-		MaxDiagBytes:     512,
-		MaxCheckFailures: 2,
-		MemoryLimitMB:    256,
-		Python:           "/usr/bin/python3",
-	}
+	want := DefaultPTCConfig()
+	want.Enabled = true
+	want.Python = "/usr/bin/python3"
 	if got != want {
 		t.Errorf("GlobalPTC() = %+v,\n want %+v", got, want)
+	}
+	// 被删掉的键写到 TOML 里也读不到 —— 它们现在只能取默认值。
+	for _, stale := range []string{"require_auth", "timeout", "max_script_bytes", "memory_limit_mb"} {
+		if _, ok := removedKeyHints["tools.ptc"]; !ok {
+			t.Fatalf("tools.ptc 不在移除登记表里（%s 的残留将被静默吞掉）", stale)
+		}
 	}
 }
 

@@ -5,9 +5,11 @@ import (
 	"time"
 )
 
-// [tools.llm.<slot>.timeout] 是"工具级 LLM 预算"的唯一配置入口（解析点 CogToolTimeout）。
-// 这些用例钉住四件事：Duration 字符串真的能被解码进来、优先级、兜底下限、负值归一化。
-// 去掉 CogToolTimeout 的任意一半（override 分支或 max()），对应用例立刻红。
+// [llm.tools] 是"工具级 LLM 覆盖"的唯一配置入口：map 工具名 → provider 名。
+// schema v2 之后 ToolLLMOverride.Timeout 不再能从 TOML 写进来（旧键
+// [tools.llm.<slot>].timeout 已删除），所以这里钉住两件事：
+//   ① map 形式真的把 provider 覆盖解进来了（不是被静默忽略的未识别键）；
+//   ② 没有 timeout 之后 CogToolTimeout 一律回落 max(DefaultCogToolTimeout, 全局值)。
 
 // fallbackCogToolTimeout 是"没有任何 override 时"的兜底：max(DefaultCogToolTimeout, 全局值)。
 func fallbackCogToolTimeout(t *testing.T) time.Duration {
@@ -19,23 +21,28 @@ func fallbackCogToolTimeout(t *testing.T) time.Duration {
 	return want
 }
 
-// TOML 里的 "45m" 必须直接进 ToolLLMOverride.Timeout（BurntSushi 自动解析 time.Duration）。
-// 这条同时证明"新增的 key 不是被静默忽略的未识别键"。
-func TestCogToolTimeoutFromTOML(t *testing.T) {
+// [llm.tools] deepthinking = "main" 必须落成 ToolLLMOverride{UseProvider:"main"}。
+func TestCogToolOverrideFromTOML(t *testing.T) {
 	cfg, err := LoadFromFile(writeCfg(t, twoProviders+`
-[tools.llm.deepthinking]
-use_provider = "main"
-timeout = "45m"
+[llm.tools]
+deepthinking = "main"
 `))
 	if err != nil {
 		t.Fatalf("LoadFromFile: %v", err)
 	}
 
-	if got := cfg.Tools.LLM.DeepThinking.Timeout; got != 45*time.Minute {
-		t.Fatalf("解码后的 Timeout = %v, want 45m（Duration 字符串没被解析进来）", got)
+	if cfg.Tools.LLM.DeepThinking == nil {
+		t.Fatal("cfg.Tools.LLM.DeepThinking = nil，[llm.tools] 的条目没解进来")
 	}
-	if got := cfg.CogToolTimeout("deepthinking"); got != 45*time.Minute {
-		t.Errorf("CogToolTimeout(deepthinking) = %v, want 45m", got)
+	if got := cfg.Tools.LLM.DeepThinking.UseProvider; got != "main" {
+		t.Fatalf("UseProvider = %q, want main", got)
+	}
+	// Timeout 键已删除：只能是 0，由 CogToolTimeout 回落。
+	if got := cfg.Tools.LLM.DeepThinking.Timeout; got != 0 {
+		t.Errorf("Timeout = %v, want 0（[llm.tools] 只认 provider 名）", got)
+	}
+	if got, want := cfg.CogToolTimeout("deepthinking"), fallbackCogToolTimeout(t); got != want {
+		t.Errorf("CogToolTimeout(deepthinking) = %v, want 兜底 %v", got, want)
 	}
 	// design 槽位没配 → 兜底下限（而不是被 deepthinking 的值串台）。
 	if got, want := cfg.CogToolTimeout("design"), fallbackCogToolTimeout(t); got != want {
@@ -74,12 +81,9 @@ func TestCogToolTimeoutFallsBackToMax(t *testing.T) {
 	}
 }
 
-// 没写这个键 / 显式写 0 / 认不出的槽位名，三者都回落兜底。
+// 没写这个键 / 认不出的槽位名，都回落兜底。
 func TestCogToolTimeoutUnsetVariants(t *testing.T) {
-	cfg, err := LoadFromFile(writeCfg(t, twoProviders+`
-[tools.llm.design]
-timeout = "0s"
-`))
+	cfg, err := LoadFromFile(writeCfg(t, twoProviders))
 	if err != nil {
 		t.Fatalf("LoadFromFile: %v", err)
 	}
@@ -87,7 +91,7 @@ timeout = "0s"
 
 	for _, slot := range []string{"design", "deepthinking", "thinking", "micro_agent", "no-such-tool"} {
 		if got := cfg.CogToolTimeout(slot); got != want {
-			t.Errorf("CogToolTimeout(%q) = %v, want %v（未配置/显式 0/未列出的槽位一律兜底）", slot, got, want)
+			t.Errorf("CogToolTimeout(%q) = %v, want %v（未配置/未列出的槽位一律兜底）", slot, got, want)
 		}
 	}
 
@@ -98,22 +102,19 @@ timeout = "0s"
 	}
 }
 
-// 负时长没有语义（会让 ctx 当场过期），validate() 必须把它归一化成 0 = 没配。
-// 同时钉住"归一化只发生在消费该字段的槽位上"：thinking 不读它，这里不做断言，
-// 但 deepthinking 必须被清掉。
-func TestCogToolTimeoutNegativeNormalizedToUnset(t *testing.T) {
+// [tools.llm.<slot>] 的旧写法现在是已删除路径：整段落不进新 schema，[llm.tools] 才是它
+// 的替代。这条用例钉住"搬家之后旧路径不再是合法入口"。
+func TestCogToolOverrideOldPathIsRemoved(t *testing.T) {
 	cfg, err := LoadFromFile(writeCfg(t, twoProviders+`
 [tools.llm.deepthinking]
-timeout = "-1m"
+use_provider = "main"
+timeout = "45m"
 `))
 	if err != nil {
 		t.Fatalf("LoadFromFile: %v", err)
 	}
-	if got := cfg.Tools.LLM.DeepThinking.Timeout; got != 0 {
-		t.Errorf("负超时归一化后 = %v, want 0", got)
-	}
-	if got, want := cfg.CogToolTimeout("deepthinking"), fallbackCogToolTimeout(t); got != want {
-		t.Errorf("CogToolTimeout(deepthinking) = %v, want 兜底 %v", got, want)
+	if cfg.Tools.LLM.DeepThinking != nil {
+		t.Errorf("cfg.Tools.LLM.DeepThinking = %+v，旧路径 [tools.llm.*] 不该再被解码", cfg.Tools.LLM.DeepThinking)
 	}
 }
 

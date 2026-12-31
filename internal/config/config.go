@@ -274,23 +274,19 @@ type Config struct {
 	EnhancedCommander EnhancedCommanderConfig `toml:"enhanced_commander" json:"enhanced_commander"`
 
 	TUI TUIConfig `toml:"tui"`
-
-	// presence 标记（由 LoadFromFile 写入）：这些键"缺省为真"或"显式 0 有语义"，判定必须看键 / 段的存在性而不是零值（坑 13/26）。
-	browserSectionDefined         bool
-	blackboardSectionDefined      bool
-	artifactSectionDefined        bool
-	resumeSectionDefined          bool
-	blueprintSectionDefined       bool
-	mcpSectionDefined             bool
-	skillsSectionDefined          bool
-	plasmaSectionDefined          bool
-	gitCheckpointSectionDefined   bool
-	ultimateCompressionKeyDefined bool
-	inFlightKeyDefined            bool
-	toolResultMaxTokensKeyDefined bool
 }
 
+// 注意：Config 上的 12 个非导出 presence 字段（*SectionDefined / *KeyDefined）已随
+// raw 解码层（raw.go）一起删除 —— 「这个键写了没有」现在只由 raw 里的指针表达，
+// 值本身在 normalizeConfig 里就已经归一化好，事后读字段不会再歧义。
+
 // 已删除的 TOML 路径 → 该改写什么（空串 = 功能已不存在），判据是解码器的 Undecoded()；键名一律小写，且只登记**会出现的最长路径**——父表本身不进 Undecoded()，子键靠向上归并落到父表这一行。
+//
+// schema v2（[llm] 合并 / [compression] / 大批预算键删除）之后，被删的键分两类：
+//   - 整段搬家或被删掉的父表（global / agents / routing / codeseek / artifact /
+//     enhanced_commander / tools.llm）只登记父表一行，子键靠向上归并命中；
+//   - 仍存在的段里被删掉的键：键太多时登记父表（提示里列出「只剩哪几个键」），
+//     改名类与"有替代写法"的键单独登记，让最长前缀命中给出可操作的改写建议。
 var removedKeyHints = map[string]string{
 	"app.enable_streaming":                       "两个引擎恒走流式，这个键从来没有读者",
 	"keywords.default_path":                      "词典路径固定为 ~/.yagent/keywords.txt 与 <project>/.yagent/keywords.txt",
@@ -298,7 +294,6 @@ var removedKeyHints = map[string]string{
 	"keywords.dict":                              "词典名单一路径硬编码，自定义条目没有读者",
 	"keywords.disable_completion":                "关键词补全功能已整体删除，补全只剩斜杠 / 技能补全；写了 true 也不会再关掉什么",
 	"agent.meta_max_steps":                       "Meta 是一次 LLM 调用，没有 step 循环；只有 meta_retry_count 有意义",
-	"enhanced_commander.enable":                  "压缩只需 enable_context_compression 一个键（以前要两个布尔同时为真）",
 	"enhanced_commander.max_delegation_depth":    "委派深度不由配置决定",
 	"git_checkpoint.auto_checkpoint":             "检查点由 git_checkpoint_create 工具在里程碑处创建",
 	"git_checkpoint.checkpoint_interval":         "自动检查点的钩子已删除",
@@ -308,12 +303,67 @@ var removedKeyHints = map[string]string{
 	"browser.enable_skills":                      "站点 playbook 注入未实现",
 	"codeseek.knowledge":                         "知识注入/整理机制已整体删除，仓库级知识只走 blueprint",
 	"tui.keybindings.command.toggle_token_panel": "已并入 alt+d：仪表盘折叠时底部 token 面板直接以单行最小化呈现",
+
+	// ── 整段搬家 / 整段删除 ──────────────────────────────────────────────
+	"global":             "provider 配置移到 [llm]（use_provider / timeout / …）与 [llm.providers.<name>]",
+	"agents":             "[agents.llm.<agent>] 改为 [llm.agents] 的 map：director = \"provider\"",
+	"tools.llm":          "改为 [llm.tools] 的 map：deepthinking = \"provider\"（timeout 键已删除）",
+	"routing":            "路由配置移到 [llm.routing]（mode / baselines）",
+	"codeseek":           "移到 [llm.codeseek]，只保留 binary_path 一个键",
+	"artifact":           "[artifact] 整节已删除：read_artifact / search_artifact 的预算固定取代码默认值",
+	"task_timeout":       "移到 [llm] 的 task_timeout",
+	"enhanced_commander": "改写成 [compression] level = \"off\" | \"soft\" | \"full\"",
+
+	// ── [llm] 里被删掉的韧性键 ───────────────────────────────────────────
+	"llm":                               "use_provider / timeout / max_retries / max_in_flight_requests / stream_idle_timeout / task_timeout / providers / agents / tools / routing / codeseek",
+	"llm.step_retries":                  "已删除：重试策略只剩 max_retries",
+	"llm.circuit_breaker_threshold":     "已删除：熔断器整体移除",
+	"llm.circuit_breaker_reset_timeout": "已删除：熔断器整体移除",
+	"llm.enable_fallback":               "已删除：有没有兜底由 provider 的 fallback_providers 决定",
+	"llm.fallback_max_retries":          "已删除：兜底沿用 max_retries",
+	"llm.first_byte_timeout":            "已删除：首字节超时固定为 60s",
+	"llm.retry_attempt_timeout":         "已删除：单次尝试只受总预算约束",
+	"llm.providers":                     "[llm.providers.<name>] 只认 model / api_base_url / api_key / api_key_env / temperature / max_tokens / reasoning_effort / api_format / fallback_providers",
+	"llm.codeseek":                      "[llm.codeseek] 只剩 binary_path（mcp_args / request_timeout / ready_timeout 已删除，固定取代码默认值）",
+
+	// ── [agent] 里被删掉的键 ────────────────────────────────────────────
+	"agent.full_yolo_mode":           "yolo_mode 改为枚举：off | workspace | full",
+	"agent.director_max_steps":       "改写成 [agent.max_steps] director = 100",
+	"agent.coding_max_steps":         "改写成 [agent.max_steps] coding = 150",
+	"agent.repo_max_steps":           "改写成 [agent.max_steps] repo = 50",
+	"agent.chat_max_steps":           "改写成 [agent.max_steps] chat = 50",
+	"agent.devops_max_steps":         "改写成 [agent.max_steps] devops = 50",
+	"agent.browser_max_steps":        "改写成 [agent.max_steps] browser = 200",
+	"agent.delegate_idle_timeout":    "已删除：由 [llm].timeout 派生 max(10m, timeout+5m)",
+	"agent.delegate_queue_timeout":   "已删除：排队上限固定为 10m",
+	"agent.max_exit_payload_bytes":   "已删除：退出载荷上限固定取代码默认值",
+	"agent.max_delegations_per_turn": "已删除：一个 turn 内的 delegate_* 次数不再设闸门",
+
+	// ── 改名 / 反义 ────────────────────────────────────────────────────
+	"tools.deferred.disable": "改名 enable（反向）：enable = true 就是以前的 disable = false（缺省 true）",
+	"tools.ptc.enabled":      "改名 enable",
+	"browser.enabled":        "改名 enable",
+	"git_checkpoint.enabled": "改名 enable",
+
+	// ── 仍存在但被删掉大部分键的段：只登记父表，提示里点名"只剩哪几个键" ──
+	"tools.deferred": "只剩 enable（旧键 disable 的反义）与 budget_tokens",
+	"tools.ptc":      "只剩 enable（旧键 enabled）与 python；其余键已删除，固定取代码默认值",
+	"browser":        "只剩 enable（旧键 enabled）/ binary_path / chrome_path / mode / cdp_url / dialog_policy / allowed_domains / denied_domains；其余键已删除",
+	"blackboard":     "只剩 index_max_notes；index_line_chars / summary_max_runes / ttl / max_notes_per_board 已删除，固定取代码默认值",
+	"resume":         "只剩 enable；replay_token_budget / max_replay_messages / degrade_on_workspace_change / checkpoint_workspace 已删除，固定取代码默认值",
+	"blueprint":      "只剩 enable / inject_into；index_max_tokens / prose_budget_tokens / export_path 已删除，固定取代码默认值",
+	"skills":         "只剩 enable / dirs；inject_into / catalog_max_tokens / catalog_line_chars / body_max_tokens 已删除，固定取代码默认值",
+	"plasma":         "只剩 enable / python / store / evolve_enable；其余键已删除，固定取代码默认值",
+	"mcp":            "只剩 enable / status_line / max_tools_per_server 与 [[mcp.servers]]；startup_timeout / reconnect_backoff / max_reconnects / status_max_lines 已删除",
+	"git_checkpoint": "只剩 enable（旧键 enabled）/ agent_branch_prefix / auto_merge_on_exit；其余键已删除，固定取代码默认值",
+	"compression":    "只剩 level = \"off\" | \"soft\" | \"full\"",
 }
 
 var removedProviderKeyHints = map[string]string{
 	"aws_region":     "本仓库没有 Bedrock 专用客户端：请把 api_base_url + api_key 指向 OpenAI-compatible 端点",
 	"aws_profile":    "没有读者",
 	"model_provider": "没有读者",
+	"context_window": "已删除：上下文窗口由模型目录（models catalog）解析，不再按 provider 配置",
 }
 
 // 命中父表（如整段删掉的 [codeseek.knowledge]）时其子键不再重复报；单独可调用是为了让测试能真的断言"这条键被点名了"——只写进 slog 就没有测试能让它失败。
@@ -328,10 +378,18 @@ func removedKeyReports(md toml.MetaData) []string {
 		var hint string
 		var path string
 		var ok bool
-		if len(lower) >= 5 && lower[0] == "global" && lower[1] == "llm" && lower[2] == "providers" {
+		// provider 表里的键单独一张表：[global.llm.providers.<name>.<key>]（旧路径）与
+		// [llm.providers.<name>.<key>]（新路径）之外没有别的层，命中不了就退回通用前缀表。
+		switch {
+		case len(lower) >= 4 && lower[0] == "llm" && lower[1] == "providers":
+			hint, ok = removedProviderKeyHints[lower[3]]
+			path = strings.Join(key[:len(key)-1], ".") + "." + lower[3]
+		case len(lower) >= 5 && lower[0] == "global" && lower[1] == "llm" && lower[2] == "providers":
 			hint, ok = removedProviderKeyHints[lower[4]]
-			path = "global.llm.providers." + key[3] + "." + lower[4]
-		} else {
+			path = strings.Join(key[:len(key)-1], ".") + "." + lower[4]
+		}
+		if !ok {
+			hint, path, ok = "", "", false
 			for i := len(lower); i > 0; i-- {
 				cand := strings.Join(lower[:i], ".")
 				if reported[cand] {
@@ -364,44 +422,6 @@ func warnRemovedKeys(md toml.MetaData) {
 	slog.Warn("配置里存在已删除的键，它们不再有任何作用",
 		"removed_keys", strings.Join(lines, "; "),
 		"hint", "首启用 `yagent setup` 或 TUI 里的 /setup；手写请看 docs/config-guide.md")
-}
-
-func staleKeysIn(md toml.MetaData, section string) []string {
-	var out []string
-	for _, key := range md.Undecoded() {
-		if len(key) > 0 && key[0] == section {
-			out = append(out, strings.Join(key, "."))
-		}
-	}
-	return out
-}
-
-func staleBrowserKeys(md toml.MetaData) []string {
-	var out []string
-	for _, key := range md.Undecoded() {
-		if len(key) > 0 && key[0] == "browser" {
-			out = append(out, strings.Join(key, "."))
-		}
-	}
-	return out
-}
-
-// 判断某个表里是否至少有一个**被当前 schema 认识**的键：只剩失效键的段落等同于没写过，那种情况按整表缺省处理，否则某个 bool 的零值会把新能力静默关掉（[browser] enabled 踩过）。
-func sectionHasDecodedKey(md toml.MetaData, section string) bool {
-	undecoded := make(map[string]bool)
-	for _, key := range md.Undecoded() {
-		undecoded[strings.Join(key, ".")] = true
-	}
-	for _, key := range md.Keys() {
-		if len(key) > 1 && key[0] == section && !undecoded[strings.Join(key, ".")] {
-			return true
-		}
-	}
-	return false
-}
-
-func browserSectionConfigured(md toml.MetaData) bool {
-	return sectionHasDecodedKey(md, "browser")
 }
 
 func (c *Config) GetProvider(name string) (*ProviderConfig, error) {
@@ -511,117 +531,60 @@ func LoadConfig(path string) (*Config, error) {
 }
 
 func LoadFromFile(path string) (*Config, error) {
-	cfg := &Config{}
-	md, err := toml.DecodeFile(path, cfg)
+	raw := &rawConfig{}
+	md, err := toml.DecodeFile(path, raw)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode config file: %w", err)
 	}
 	warnRemovedKeys(md)
-	cfg.gitCheckpointSectionDefined = sectionHasDecodedKey(md, "git_checkpoint")
-	cfg.ultimateCompressionKeyDefined = md.IsDefined("enhanced_commander", "enable_ultimate_compression")
-	cfg.EnhancedCommander.contextCompressionKeyDefined = md.IsDefined("enhanced_commander", "enable_context_compression")
-	cfg.inFlightKeyDefined = md.IsDefined("llm", "max_in_flight_requests")
-	cfg.toolResultMaxTokensKeyDefined = md.IsDefined("agent", "tool_result_max_tokens")
-	// 没有 [browser] 段（或只剩旧栈失效键）时按"整表缺省"填默认值：enabled 零值是 false，靠它判断等于把新能力静默关掉。
-	cfg.browserSectionDefined = browserSectionConfigured(md)
-	if stale := staleBrowserKeys(md); len(stale) > 0 {
-		slog.Warn("[browser] 段存在已失效的键，将被忽略；请按新的 [browser] 配置改写",
-			"stale_keys", strings.Join(stale, ", "),
-			"hint", "headless→mode，browser_path→chrome_path，新栈还需 binary_path 指向 browser-control")
-	}
-	// [blackboard] 有三个键允许显式取 0 且各有语义（关索引注入 / 不裁剪索引行 / 不清理），"没写这一段"同样是 0：判定看键的存在性。
-	cfg.blackboardSectionDefined = sectionHasDecodedKey(md, "blackboard")
-	if stale := staleKeysIn(md, "blackboard"); len(stale) > 0 {
-		slog.Warn("[blackboard] 段存在不认识的键，将被忽略",
-			"stale_keys", strings.Join(stale, ", "),
-			"hint", blackboardKeyHint)
-	}
+
+	// 解码 → 归一化出完整的 *Config（所有默认值在这一步已经填好，
+	// 后续读取不再需要判断"这个键写了没有"）。
+	cfg := normalizeConfig(raw)
+
+	// 全局单例与配置对象必须同源：各消费方（执行循环深处、TUI、装配层）读的是下面这些
+	// SetGlobalXxx，而不是把 Config 一路穿参数。Section / 键的存在性一律由 raw 结构体
+	// 与指针算出（nil = 没写），类型与签名保持不变。
 	SetGlobalBlackboard(cfg.Blackboard, BlackboardPresence{
-		Section:        cfg.blackboardSectionDefined,
-		IndexMaxNotes:  md.IsDefined("blackboard", "index_max_notes"),
-		IndexLineChars: md.IsDefined("blackboard", "index_line_chars"),
-		TTL:            md.IsDefined("blackboard", "ttl"),
+		Section:       raw.Blackboard != nil,
+		IndexMaxNotes: raw.Blackboard.indexMaxNotesSet(),
 	})
-	// [artifact] read_max_tokens 的 0 有语义（退回旧 rune 分页），"没写这个键"解析出来同样是 0：
-	// 判定看键的存在性（与 [blackboard] 同一套 presence 纪律）。
-	cfg.artifactSectionDefined = sectionHasDecodedKey(md, "artifact")
-	if stale := staleKeysIn(md, "artifact"); len(stale) > 0 {
-		slog.Warn("[artifact] 段存在不认识的键，将被忽略",
-			"stale_keys", strings.Join(stale, ", "),
-			"hint", artifactKeyHint)
-	}
-	SetGlobalArtifact(cfg.Artifact, ArtifactPresence{
-		Section:         cfg.artifactSectionDefined,
-		ReadMaxTokens:   md.IsDefined("artifact", "read_max_tokens"),
-		SearchMaxTokens: md.IsDefined("artifact", "search_max_tokens"),
-	})
-	cfg.resumeSectionDefined = sectionHasDecodedKey(md, "resume")
-	if stale := staleKeysIn(md, "resume"); len(stale) > 0 {
-		slog.Warn("[resume] 段存在不认识的键，将被忽略",
-			"stale_keys", strings.Join(stale, ", "),
-			"hint", resumeKeyHint)
-	}
+	// [artifact] 整节已删除：永远走整表缺省（预算固定取 DefaultArtifactConfig）。
+	SetGlobalArtifact(cfg.Artifact, ArtifactPresence{})
 	SetGlobalResume(cfg.Resume, ResumePresence{
-		Section:            cfg.resumeSectionDefined,
-		MaxReplayMessages:  md.IsDefined("resume", "max_replay_messages"),
-		DegradeOnWorkspace: md.IsDefined("resume", "degrade_on_workspace_change"),
+		Section: raw.Resume != nil,
 	})
-	cfg.blueprintSectionDefined = sectionHasDecodedKey(md, "blueprint")
-	if stale := staleKeysIn(md, "blueprint"); len(stale) > 0 {
-		slog.Warn("[blueprint] 段存在不认识的键，将被忽略",
-			"stale_keys", strings.Join(stale, ", "),
-			"hint", blueprintKeyHint)
-	}
 	SetGlobalBlueprint(cfg.Blueprint, BlueprintPresence{
-		Section:    cfg.blueprintSectionDefined,
-		Enable:     md.IsDefined("blueprint", "enable"),
-		InjectInto: md.IsDefined("blueprint", "inject_into"),
+		Section:    raw.Blueprint != nil,
+		Enable:     raw.Blueprint.enableSet(),
+		InjectInto: raw.Blueprint.injectIntoSet(),
 	})
-	cfg.mcpSectionDefined = sectionHasDecodedKey(md, "mcp")
-	if stale := staleKeysIn(md, "mcp"); len(stale) > 0 {
-		slog.Warn("[mcp] 段存在不认识的键，将被忽略",
-			"stale_keys", strings.Join(stale, ", "),
-			"hint", mcpKeyHint)
-	}
 	SetGlobalMCP(cfg.MCP, MCPPresence{
-		Section:    cfg.mcpSectionDefined,
-		Enable:     md.IsDefined("mcp", "enable"),
-		StatusLine: md.IsDefined("mcp", "status_line"),
+		Section:    raw.MCP != nil,
+		Enable:     raw.MCP.enableSet(),
+		StatusLine: raw.MCP.statusLineSet(),
 	})
-	cfg.skillsSectionDefined = sectionHasDecodedKey(md, "skills")
-	if stale := staleKeysIn(md, "skills"); len(stale) > 0 {
-		slog.Warn("[skills] 段存在不认识的键，将被忽略",
-			"stale_keys", strings.Join(stale, ", "),
-			"hint", skillsKeyHint)
-	}
 	SetGlobalSkills(cfg.Skills, SkillsPresence{
-		Section:    cfg.skillsSectionDefined,
-		Enable:     md.IsDefined("skills", "enable"),
-		InjectInto: md.IsDefined("skills", "inject_into"),
+		Section: raw.Skills != nil,
+		Enable:  raw.Skills.enableSet(),
 	})
-	cfg.plasmaSectionDefined = sectionHasDecodedKey(md, "plasma")
-	if stale := staleKeysIn(md, "plasma"); len(stale) > 0 {
-		slog.Warn("[plasma] 段存在不认识的键，将被忽略",
-			"stale_keys", strings.Join(stale, ", "),
-			"hint", plasmaKeyHint)
-	}
 	// 归一化会拒收非法时长与非法 grade：错误必须传出去，否则拼错的 auto_delegate_min_grade 会静默变成默认档。
 	if err := SetGlobalPlasma(cfg.Plasma, PlasmaPresence{
-		Section:          cfg.plasmaSectionDefined,
-		Enable:           md.IsDefined("plasma", "enable"),
-		CatalogLineChars: md.IsDefined("plasma", "catalog_line_chars"),
-		WorkdirTTL:       md.IsDefined("plasma", "workdir_ttl"),
-		StoreTTL:         md.IsDefined("plasma", "store_ttl"),
+		Section: raw.Plasma != nil,
+		Enable:  raw.Plasma.enableSet(),
 	}); err != nil {
 		return nil, fmt.Errorf("config validation failed: %w", err)
 	}
-	// [tools.ptc] 必须在**这里**灌：deferred 那份配置只在 internal/llm 的加载路径里
-	// SetGlobalDeferredTools，schematic/工具面装配（internal/tools 的 NewSurface 与
-	// WorkspaceGuard）并不经过 llm，只靠那条路径会让 enabled 恒为 false。
-	// 唯一需要 presence 的键是 require_auth（缺省 true，零值 false 分不出"没写"）。
-	SetGlobalPTC(cfg.Tools.PTC, PTCPresence{
-		RequireAuth: md.IsDefined("tools", "ptc", "require_auth"),
-	})
+	// [tools.ptc] 必须在**这里**灌：schematic/工具面装配（internal/tools 的 NewSurface 与
+	// WorkspaceGuard）并不经过 internal/llm 的加载路径，只靠那条路径会让 enabled 恒为 false。
+	SetGlobalPTC(cfg.Tools.PTC, PTCPresence{})
+	SetGlobalDeferredTools(cfg.Tools.Deferred)
+	// 三个超时旋钮同样在这里灌一次：LoadFromFile 是所有加载路径（CLI / TUI / HTTP）的
+	// 共同入口，值本身已在 normalize 里归一化成正数（SetGlobal* 拒收非正值）。
+	SetGlobalLLMTimeout(cfg.LLM.Timeout)
+	SetGlobalStreamIdleTimeout(cfg.LLM.StreamIdleTimeout)
+	SetGlobalFirstByteTimeout(cfg.LLM.FirstByteTimeout)
+
 	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("config validation failed: %w", err)
 	}
@@ -644,7 +607,7 @@ func (c *Config) resolveEffectiveProviderName() string {
 func (c *Config) validate() error {
 	effectiveProvider := c.resolveEffectiveProviderName()
 	if effectiveProvider == "" {
-		return fmt.Errorf("'use_provider' must be specified (in global.llm, agents.llm, or tools.llm)")
+		return fmt.Errorf("'use_provider' must be specified in [llm]")
 	}
 
 	if c.Global.LLM == nil || len(c.Global.LLM.Providers) == 0 {
@@ -748,15 +711,13 @@ func (c *Config) validate() error {
 			"max_exit_payload_bytes", c.Agent.MaxExitPayloadBytes)
 		c.Agent.MaxExitPayloadBytes = 0
 	}
-	// tool_result_max_tokens 的 0 有语义（不限制），"没写这个键"解析出来同样是 0 —— 缺省判定看
-	// 键的存在性而不是零值（与 max_in_flight_requests 同一个坑 26）；负数没有语义，归一成 0 并告警。
+	// tool_result_max_tokens 的 0 有语义（不限制），缺省值 4000 已在 normalizeConfig 里填好
+	// （「没写这个键」= raw 指针 nil → DefaultToolResultMaxTokens），所以这里只剩脏值钳制。
 	if c.Agent.ToolResultMaxTokens < 0 {
 		slog.Warn("tool_result_max_tokens 为负，按 0（不限制）处理",
 			"tool_result_max_tokens", c.Agent.ToolResultMaxTokens,
 			"hint", "删掉该键取默认 4000，或显式写 0 表示不做写入侧预算")
 		c.Agent.ToolResultMaxTokens = 0
-	} else if !c.toolResultMaxTokensKeyDefined {
-		c.Agent.ToolResultMaxTokens = DefaultToolResultMaxTokens
 	}
 	// max_delegations_per_turn 的负数**拒收**（返回 error），与紧邻的 tool_result_max_tokens
 	// 的"负数钳成 0 并告警"刻意不同，不是漏了归一化：
@@ -831,8 +792,9 @@ func (c *Config) validate() error {
 	if c.LLM.MaxRetries == 0 {
 		c.LLM.MaxRetries = llmDefaults.MaxRetries
 	}
-	// max_in_flight_requests 的 0 有语义（"不限"）而"没写这个键"解析出来也是 0，所以缺省判定看键的存在性而不是零值（坑 26）；负数没有语义，按"没写"处理。
-	if !c.inFlightKeyDefined || c.LLM.MaxInFlightRequests < 0 {
+	// max_in_flight_requests 的 0 有语义（"不限"），缺省 8 已在 normalizeConfig 里填好
+	// （「没写这个键」= raw 指针 nil）；负数没有语义，按"没写"处理。
+	if c.LLM.MaxInFlightRequests < 0 {
 		c.LLM.MaxInFlightRequests = llmDefaults.MaxInFlightRequests
 	}
 	if c.LLM.CircuitBreakerResetTimeout == 0 && c.LLM.CircuitBreakerThreshold > 0 {
@@ -846,25 +808,15 @@ func (c *Config) validate() error {
 	if c.EnhancedCommander.ToolResultKeepTokens == 0 {
 		c.EnhancedCommander.ToolResultKeepTokens = 200
 	}
-	// enable_ultimate_compression 的缺省语义是"开"而 Go 零值是 false，所以只能靠键的存在性区分：没写 → 开，显式 false → 真关（以前"见 false 就写回 true"让这个键关不掉）。
-	if !c.ultimateCompressionKeyDefined {
-		c.EnhancedCommander.EnableUltimateCompression = true
-	}
-	// enable_context_compression 同样是"缺省为开"：没写 → 写回生效值 true（保证事后读字段的路径口径一致）；
-	// 显式 false → 留 false 并说清楚后果，别让"压缩为什么没生效"变成事后猜谜。
-	if !c.EnhancedCommander.contextCompressionKeyDefined {
-		c.EnhancedCommander.EnableContextCompression = true
-	} else if !c.EnhancedCommander.EnableContextCompression {
-		slog.Warn("主动上下文压缩已禁用，仅保留超限兜底",
-			"key", "enhanced_commander.enable_context_compression",
-			"hint", "删掉该键或设为 true 即恢复缺省启用")
+	// 两个压缩开关已由 [compression] level 在 normalizeConfig 里折算成布尔（缺省 full =
+	// 两个都开），所以这里只剩一条可观测性告警 —— 别让"压缩为什么没生效"变成事后猜谜。
+	if !c.EnhancedCommander.EnableContextCompression {
+		slog.Warn("主动上下文压缩已禁用（[compression] level = \"off\"），仅保留超限兜底",
+			"key", "compression.level",
+			"hint", "改成 soft 或 full 即恢复")
 	}
 
-	if !c.browserSectionDefined {
-		c.Browser = DefaultBrowserConfig()
-	} else {
-		c.Browser.applyDefaults()
-	}
+	c.Browser.applyDefaults()
 	if c.Browser.CDPTimeout < MinBrowserCDPTimeout {
 		slog.Warn("browser.cdp_timeout 低于保底下限，将按下限生效（需覆盖最长 wait 60s）",
 			"configured", c.Browser.CDPTimeout, "floor", MinBrowserCDPTimeout)
@@ -876,17 +828,14 @@ func (c *Config) validate() error {
 		c.Browser.CommandTimeout = c.Browser.CDPTimeout + 10*time.Second
 	}
 
-	// 整段没写过 → 全量默认；写过任一键 → 只兜两个前缀（空的 agent_branch_prefix 会拼出 "/<session>" 这种坏分支名），bool 一律尊重用户的零值（以前"前缀为空就整段换默认值"会把 enabled = false 顶回 true）。
-	if !c.gitCheckpointSectionDefined {
-		c.GitCheckpoint = DefaultGitCheckpointConfig()
-	} else {
-		gitCfgDefaults := DefaultGitCheckpointConfig()
-		if c.GitCheckpoint.AgentBranchPrefix == "" {
-			c.GitCheckpoint.AgentBranchPrefix = gitCfgDefaults.AgentBranchPrefix
-		}
-		if c.GitCheckpoint.CheckpointTagPrefix == "" {
-			c.GitCheckpoint.CheckpointTagPrefix = gitCfgDefaults.CheckpointTagPrefix
-		}
+	// 整段默认值已在 normalizeConfig 里填好，bool 一律尊重用户的零值；这里只兜两个前缀
+	// （空的 agent_branch_prefix 会拼出 "/<session>" 这种坏分支名）。
+	gitCfgDefaults := DefaultGitCheckpointConfig()
+	if c.GitCheckpoint.AgentBranchPrefix == "" {
+		c.GitCheckpoint.AgentBranchPrefix = gitCfgDefaults.AgentBranchPrefix
+	}
+	if c.GitCheckpoint.CheckpointTagPrefix == "" {
+		c.GitCheckpoint.CheckpointTagPrefix = gitCfgDefaults.CheckpointTagPrefix
 	}
 
 	if c.TUI.Keybindings.Edit.SubmitTask == "" {
@@ -990,18 +939,16 @@ func (c *Config) validate() error {
 }
 
 type EnhancedCommanderConfig struct {
-	// Enable 已删：压缩曾经要 enable && enable_context_compression 同时为真，而模板把两个都写成 false —— 只留这个描述性的键。
-	//
-	// EnableContextCompression 缺省为**开**：Go 零值 false 分不出"没写这个键"与"显式 false"，
-	// 所以存在性记在 contextCompressionKeyDefined（LoadFromFile 从解码元数据写入），
-	// 读取一律走 ContextCompressionEnabled()（别直接读字段 —— 字段本身分不出这两者）。
-	// validate() 会把缺省值写回字段本身，保证事后读字段的路径（plasma 默认值等）口径一致。
+	// 对应新 schema 的 [compression] level（off | soft | full，缺省 full）：
+	//   full  → (EnableContextCompression=true,  EnableUltimateCompression=true)
+	//   soft  → (true,  false)
+	//   off   → (false, false)
+	// 两个布尔由 normalizeConfig 折算好，读字段就是读生效值，不再需要存在性标记。
 	EnableContextCompression bool `toml:"enable_context_compression" json:"enable_context_compression"`
 
-	// contextCompressionKeyDefined 记录 TOML 里是否写过 enable_context_compression。
-	// 未导出：它不是一个可配置项，只是存在性标记（BurntSushi/toml 忽略未导出字段）。
-	contextCompressionKeyDefined bool
-
+	// 以下三个键已从 TOML 删除（Config 字段保留，供 internal/agents 与 internal/compression 读取）；
+	// 0 表示"取代码默认"：阈值由 compression.ResolveThresholds 按模型窗口解析，
+	// ToolResultKeepTokens 由 validate 回填 200，keep_plans 0 = 不限制保留数量。
 	ContextCompressionThreshold int `toml:"context_compression_threshold" json:"context_compression_threshold"`
 
 	ToolResultKeepTokens int `toml:"tool_result_keep_tokens" json:"tool_result_keep_tokens"`
@@ -1011,19 +958,16 @@ type EnhancedCommanderConfig struct {
 	UltimateCompressionKeepPlans int `toml:"ultimate_compression_keep_plans" json:"ultimate_compression_keep_plans"`
 }
 
-// ContextCompressionEnabled 是主动上下文压缩总开关的**唯一**读取口径：
-// 没写 enable_context_compression → true（缺省启用）；显式 false → false。
+// ContextCompressionEnabled 是主动上下文压缩总开关的**唯一**读取口径。
+// [compression] level 已经在归一化时折成布尔，这里直接返回生效值。
 func (e EnhancedCommanderConfig) ContextCompressionEnabled() bool {
-	if !e.contextCompressionKeyDefined {
-		return true
-	}
 	return e.EnableContextCompression
 }
 
-// ContextCompressionExplicitlyDisabled 报告配置里是否**显式**写了
-// enable_context_compression = false（诊断用：把"用户主动关掉"与"缺省启用"分开记）。
+// ContextCompressionExplicitlyDisabled 报告配置里是否把主动压缩关掉了
+// （诊断用：把"用户主动关掉"与"缺省启用"分开记）。
 func (e EnhancedCommanderConfig) ContextCompressionExplicitlyDisabled() bool {
-	return e.contextCompressionKeyDefined && !e.EnableContextCompression
+	return !e.EnableContextCompression
 }
 
 type CodeSeekConfig struct {

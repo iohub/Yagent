@@ -60,7 +60,7 @@ func WriteProvider(path string, d ProviderDraft) error {
 		return fmt.Errorf("config: provider %q needs api_base_url plus a key (or api_key_env)", d.Name)
 	}
 
-	section := "global.llm.providers." + d.Name
+	section := "llm.providers." + d.Name
 	kv := map[string]string{
 		"model":        tomlBasicString(d.Model),
 		"api_base_url": tomlBasicString(d.APIBaseURL),
@@ -79,9 +79,8 @@ func WriteProvider(path string, d ProviderDraft) error {
 	if d.MaxTokens > 0 {
 		kv["max_tokens"] = strconv.Itoa(d.MaxTokens)
 	}
-	if d.ContextWindow > 0 {
-		kv["context_window"] = strconv.Itoa(d.ContextWindow)
-	}
+	// context_window 已从 schema 删除（上下文窗口由模型目录解析）：写完 provider 顺手把它
+	// 从文件里删掉，见下面的 drop 表。
 	// temperature 的 0 按"没配"处理（裸 float64 分不清写了 0.0 和没写，
 	// 而显式发 temperature:0 会把服务端采样顶成贪心解码），所以 0 时不写这一行。
 	if d.Temperature > 0 {
@@ -108,7 +107,7 @@ func WriteProvider(path string, d ProviderDraft) error {
 		"api_format":       d.APIFormat == "" || strings.EqualFold(d.APIFormat, "openai"),
 		"reasoning_effort": d.ReasoningEffort == "",
 		"max_tokens":       d.MaxTokens <= 0,
-		"context_window":   d.ContextWindow <= 0,
+		"context_window":   true, // 已从 schema 删除：保存即清理残留的旧键
 	}
 	for _, key := range providerKeyOrder(drop) {
 		if !drop[key] {
@@ -155,7 +154,7 @@ func DeleteProvider(path, name string) error {
 	if len(refs) > 0 {
 		return fmt.Errorf("config: provider %q is still referenced by: %s", name, strings.Join(refs, "; "))
 	}
-	return RemoveSection(path, "global.llm.providers."+name)
+	return RemoveSection(path, "llm.providers."+name)
 }
 
 // DecodeRaw 把配置文件解成无类型 map。引导页与引用扫描都走这里而不是 LoadFromFile：
@@ -180,6 +179,10 @@ func ProviderReferences(path, name string) ([]string, error) {
 // ProviderRefs 在已解码的 map 上找引用位置（人话，可直接显示给用户）。
 // 导出是因为引导页也持有同一份 raw：引用判据只能有一处实现，
 // 两份同形实现迟早对不上（AGENTS.md §11 坑 18 的老病）。
+//
+// 路径字符串一律是新 schema 的形状（llm.use_provider / llm.agents.<agent> /
+// llm.providers.<name>.fallback_providers）：这是显示给用户看的，指向已经不存在的段落
+// 等于让他去找一个不存在的键。
 func ProviderRefs(raw map[string]any, name string) []string {
 	var refs []string
 	mark := func(where, got string) {
@@ -188,22 +191,61 @@ func ProviderRefs(raw map[string]any, name string) []string {
 		}
 	}
 
-	mark("global.llm.use_provider", stringAt(raw, "global", "llm", "use_provider"))
-	mark("agents.llm.use_provider", stringAt(raw, "agents", "llm", "use_provider"))
-	mark("tools.llm.use_provider", stringAt(raw, "tools", "llm", "use_provider"))
+	mark("llm.use_provider", stringAt(raw, "llm", "use_provider"))
 
 	for _, parent := range []string{"agents", "tools"} {
-		if tbl, ok := raw[parent].(map[string]any); ok {
-			if llmTbl, ok := tbl["llm"].(map[string]any); ok {
-				for sub, v := range llmTbl {
-					if entry, ok := v.(map[string]any); ok {
-						mark(parent+".llm."+sub+".use_provider", stringAt2(entry, "use_provider"))
-					}
+		if tbl, ok := pathAt(raw, "llm", parent).(map[string]any); ok {
+			for sub, v := range tbl {
+				if s, ok := v.(string); ok {
+					mark("llm."+parent+"."+sub, s)
+				} else if entry, ok := v.(map[string]any); ok {
+					// 兼容旧写法（[agents.llm.<agent>] use_provider = … 仍留在文件里）
+					mark("llm."+parent+"."+sub, stringAt2(entry, "use_provider"))
 				}
 			}
 		}
 	}
 
+	if providers, ok := pathAt(raw, "llm", "providers").(map[string]any); ok {
+		for pname, v := range providers {
+			entry, ok := v.(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, fb := range anySlice(entry["fallback_providers"]) {
+				switch f := fb.(type) {
+				case string:
+					if f == name {
+						refs = append(refs, "llm.providers."+pname+".fallback_providers")
+					}
+				case map[string]any:
+					if stringAt2(f, "provider") == name {
+						refs = append(refs, "llm.providers."+pname+".fallback_providers")
+					}
+				}
+			}
+		}
+	}
+	// 旧 schema 的引用位置同样算引用：删掉一个还被 [global.llm] / [agents.llm.*] /
+	// [tools.llm.*] 指着的 provider 会造出"加载即失败"的文件。这些段落下次改写时
+	// 会消失，在那之前必须照旧拦住。
+	mark("global.llm.use_provider", stringAt(raw, "global", "llm", "use_provider"))
+	mark("agents.llm.use_provider", stringAt(raw, "agents", "llm", "use_provider"))
+	mark("tools.llm.use_provider", stringAt(raw, "tools", "llm", "use_provider"))
+	if tbl, ok := pathAt(raw, "agents", "llm").(map[string]any); ok {
+		for sub, v := range tbl {
+			if entry, ok := v.(map[string]any); ok {
+				mark("agents.llm."+sub+".use_provider", stringAt2(entry, "use_provider"))
+			}
+		}
+	}
+	if tbl, ok := pathAt(raw, "tools", "llm").(map[string]any); ok {
+		for sub, v := range tbl {
+			if entry, ok := v.(map[string]any); ok {
+				mark("tools.llm."+sub+".use_provider", stringAt2(entry, "use_provider"))
+			}
+		}
+	}
 	if providers, ok := pathAt(raw, "global", "llm", "providers").(map[string]any); ok {
 		for pname, v := range providers {
 			entry, ok := v.(map[string]any)
@@ -260,17 +302,17 @@ func anySlice(v any) []any {
 type FirstRunDraft struct {
 	UseProvider    string        // [global.llm] use_provider
 	Lang           string        // [agent] lang；"" = 不注入语言指令
-	YoloMode       bool          // [agent] yolo_mode
-	FullYoloMode   bool          // [agent] full_yolo_mode
-	RoutingMode    string        // [routing] mode：auto | fixed
-	BrowserEnabled bool          // [browser] enabled
+	YoloMode       bool          // [agent] yolo_mode 落 "workspace"（旧的两个布尔合并成一个枚举）
+	FullYoloMode   bool          // [agent] yolo_mode 落 "full"
+	RoutingMode    string        // [llm.routing] mode：auto | fixed
+	BrowserEnabled bool          // [browser] enable
 	LLMTimeout     time.Duration // [llm] timeout；<=0 = 不写
 }
 
 // WriteFirstRun 写首启必答项。逐项用文本级替换，注释与无关行不动。
 func WriteFirstRun(path string, d FirstRunDraft) error {
 	if d.UseProvider != "" {
-		if err := PersistUseProvider(path, "global.llm", d.UseProvider); err != nil {
+		if err := PersistUseProvider(path, "llm", d.UseProvider); err != nil {
 			return err
 		}
 	}
@@ -284,14 +326,11 @@ func WriteFirstRun(path string, d FirstRunDraft) error {
 			return err
 		}
 	}
-	if err := SetKeyInSection(path, "agent", "yolo_mode", strconv.FormatBool(d.YoloMode)); err != nil {
+	// 两个旧布尔合并成 [agent] yolo_mode 枚举：off | workspace | full。
+	if err := SetKeyInSection(path, "agent", "yolo_mode", tomlBasicString(yoloModeEnum(d.YoloMode, d.FullYoloMode))); err != nil {
 		return err
 	}
-	if err := SetKeyInSection(path, "agent", "full_yolo_mode", strconv.FormatBool(d.FullYoloMode)); err != nil {
-		return err
-	}
-	// [browser] 的 enabled 没有缺省值可兜：写了这一段就必须写它（AGENTS.md §11 坑 13）。
-	if err := SetKeyInSection(path, "browser", "enabled", strconv.FormatBool(d.BrowserEnabled)); err != nil {
+	if err := SetKeyInSection(path, "browser", "enable", strconv.FormatBool(d.BrowserEnabled)); err != nil {
 		return err
 	}
 	if d.LLMTimeout > 0 {
@@ -300,6 +339,19 @@ func WriteFirstRun(path string, d FirstRunDraft) error {
 		}
 	}
 	return nil
+}
+
+// yoloModeEnum 把（yolo_mode, full_yolo_mode）两个布尔折成 [agent] yolo_mode 的枚举值：
+// off → off；workspace → workspace；full → full（full 蕴含 workspace）。
+func yoloModeEnum(yolo, full bool) string {
+	switch {
+	case full:
+		return "full"
+	case yolo:
+		return "workspace"
+	default:
+		return "off"
+	}
 }
 
 // placeholderAPIKeys 是模板与文档里出现过的占位密钥。

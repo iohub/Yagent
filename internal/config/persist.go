@@ -271,23 +271,61 @@ func tomlBasicString(s string) string {
 	return `"` + s + `"`
 }
 
-// PersistUseProvider 把 provider 选择写回 config.toml 的指定段。
-// section 为完整表头名（不含方括号），如 "global.llm"、"agents.llm.coding"、
-// "tools.llm.deepthinking"。
+// PersistUseProvider 把 provider 选择写回 config.toml。
+//
+// section 沿用历史调用点的写法（internal/llm 的 PersistProviderChoice 与 TUI 引导页
+// 传的仍是 "global.llm" / "agents.llm.<agent>" / "tools.llm.<tool>"），这里统一翻成
+// 新 schema 的段落与键名：
+//
+//	"global.llm"          → [llm] use_provider = "…"
+//	"agents.llm.<agent>"  → [llm.agents] <agent> = "…"
+//	"tools.llm.<tool>"    → [llm.tools]  <tool>  = "…"
+//
+// 已经是新写法的 section（"llm" / "llm.agents.<agent>" / "llm.tools.<tool>"）原样支持。
 func PersistUseProvider(path, section, provider string) error {
 	if provider == "" {
 		return fmt.Errorf("config: provider is empty")
 	}
-	return SetKeyInSection(path, section, "use_provider", tomlBasicString(provider))
+	target, key, ok := providerSectionTarget(section)
+	if !ok {
+		return fmt.Errorf("config: unknown provider section %q", section)
+	}
+	return SetKeyInSection(path, target, key, tomlBasicString(provider))
 }
 
-// PersistRoutingMode 把路由模式（"auto" | "fixed"）写回 [routing] mode。
+// providerSectionTarget 把 provider 选择的目标段 + 键名算出来（见 PersistUseProvider）。
+// ok=false（认不出的段落）必须报错而不是猜一个段落写进去：把 provider 选择写到
+// 用户没打算改的地方，下次启动会得到一个"配置被改过但我没改"的文件。
+func providerSectionTarget(section string) (target, key string, ok bool) {
+	sec := strings.TrimSpace(section)
+	sec = strings.TrimSuffix(strings.TrimPrefix(sec, "["), "]")
+	switch {
+	case sec == "llm", sec == "global.llm", sec == "global":
+		return "llm", "use_provider", true
+	case strings.HasPrefix(sec, "agents.llm."):
+		return "llm.agents", strings.TrimPrefix(sec, "agents.llm."), true
+	case strings.HasPrefix(sec, "llm.agents."):
+		return "llm.agents", strings.TrimPrefix(sec, "llm.agents."), true
+	case strings.HasPrefix(sec, "tools.llm."):
+		return "llm.tools", strings.TrimPrefix(sec, "tools.llm."), true
+	case strings.HasPrefix(sec, "llm.tools."):
+		return "llm.tools", strings.TrimPrefix(sec, "llm.tools."), true
+	case sec == "agents.llm", sec == "tools.llm":
+		return "llm", "use_provider", true
+	case sec == "":
+		return "", "", false
+	default:
+		return "", "", false
+	}
+}
+
+// PersistRoutingMode 把路由模式（"auto" | "fixed"）写回 [llm.routing] mode。
 func PersistRoutingMode(path, mode string) error {
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	if mode != "auto" && mode != "fixed" {
 		return fmt.Errorf("config: invalid routing mode %q (want auto|fixed)", mode)
 	}
-	return SetKeyInSection(path, "routing", "mode", tomlBasicString(mode))
+	return SetKeyInSection(path, "llm.routing", "mode", tomlBasicString(mode))
 }
 
 // PersistLLMTimeout 把 LLM 调用超时写回 [llm] timeout。d 必须 > 0。

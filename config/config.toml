@@ -1,506 +1,192 @@
-# ═══════════════════════════════════════════════════════════════
-# Yagent configuration — full key reference
+# ═══════════════════════════════════════════════════════════════════════════
+# Yagent configuration — annotated reference (schema v2)
 #
-# This file is the annotated catalogue; the file yagent actually reads is
-# ~/.yagent/config/config.toml, generated on first run from
-# internal/config/default_config.toml (same key set, shorter comments —
-# change one, change both).
+# Every key below is live: if it is not written, the program-guaranteed default
+# applies.  Anything not listed here is NOT read — a key the schema does not
+# know is reported at startup as a removed/unknown key.
 #
-# Prefer editing through the wizard: `yagent setup`, or `/setup` inside the TUI.
-# It writes providers and the first-run choices comment-preservingly and tests
-# the endpoint before saving.
-#
-# Every key below has a consumer in the code. Keys that were only parsed and
-# never read have been deleted; if your old config still has one, startup names
-# it and says what to write instead.
-# Full prose: docs/config-guide.md
-# ═══════════════════════════════════════════════════════════════
+# Layout:  [llm] (providers, per-agent / per-tool overrides, routing, codeseek)
+#          [agent]  [tools.*]  [compression]  [browser]  [mcp]  [skills]
+#          [blackboard]  [resume]  [blueprint]  [plasma]  [git_checkpoint]  [tui]
+# ═══════════════════════════════════════════════════════════════════════════
 
-# ── Global task timeout (root-level) ──
-# HTTP mode only (http.NewTaskContext / TaskManager). TUI and --prompt are not
-# governed by it. 0 or omitted = disabled.
-# task_timeout = "30m"
+# ── [llm] ──────────────────────────────────────────────────────────────────
+[llm]
+use_provider = "aliyun"          # 生效 provider（工具 → Agent → 全局，这里是最后一级）
+timeout = "10m"                  # 单次 LLM 调用预算
+max_retries = 5                  # 单次调用的重试次数
+max_in_flight_requests = 8       # 同时在飞的 provider 调用上限；0 = 不限
+stream_idle_timeout = "90s"      # 流内静默看门狗（<1s 视为写错单位，按未配置处理）
+task_timeout = "30m"             # 单任务总预算（HTTP / TUI 执行入口共用）
 
-# ── Global LLM ──
-# Provider resolution order (highest first):
-#   tools.llm.<tool> → tools.llm.use_provider → agents.llm.<agent> →
-#   agents.llm.use_provider → global.llm.use_provider
-# Auto-routing (see [routing]) outranks the static per-agent use_provider;
-# a model picked in the TUI outranks both.
-[global.llm]
-use_provider = "aliyun"
-
-# ── LLM providers ──
-# A provider is base_url + api_key, so any OpenAI-compatible endpoint works
-# (DashScope / DeepSeek / SiliconFlow / Moonshot / Mistral / Z.ai / OpenRouter /
-# vLLM / llama.cpp / Ollama). There is no vendor-specific client here: a
-# "Bedrock" entry has to point api_base_url at an OpenAI-compatible gateway
-# like every other one — the old name-prefix exemption only hid the failure
-# until the first call.
+# A provider is just base_url + api_key, so any OpenAI-compatible endpoint works.
+# There is no vendor-specific client here — "Bedrock" included.
 #
-#   model                    Required.
-#   api_base_url             Required.
-#   api_key                  Required unless api_key_env is set.
-#   api_key_env              Name of an environment variable holding the key. The value is
-#                            expanded into api_key once, at load time, so every consumer reads
-#                            the same field. Missing variable = startup error for the active
-#                            provider (warning for the others), naming the variable.
-#   temperature              **0 is always treated as "not set"**: the field is omitted and the
-#                            server's sampling default applies. It is a plain float64, so
-#                            "wrote 0.0" and "left it out" are indistinguishable — greedy
-#                            decoding cannot be forced from config.
-#   max_tokens               Engine-level default; per-call override > this > omitted
-#                            (required on the Anthropic side, 8192 fallback).
-#   context_window           **Affects only the TUI context progress bar.** The compression
-#                            threshold comes from the embedded model catalog, never from here.
-#   reasoning_effort         openai: passed through verbatim + thinking={type:enabled}.
-#                            anthropic: mapped to thinking.budget_tokens —
-#                            low/medium/high/max = 1024/8192/24576/32000, and max_tokens is
-#                            raised to budget+4096 while temperature is forced to 1.0.
-#                            An unrecognised value = "thinking off" (budget_tokens: 0 is never sent).
-#   api_format               "openai" (default) | "anthropic" (native Messages + Extended Thinking).
-#   fallback_providers       Failover chain; needs [llm] enable_fallback = true as well.
-#                            Shorthand (declaration order wins):
-#                              fallback_providers = ["deepseek_v4_pro", "local"]
-#                            Full form (higher weight first):
-#                              fallback_providers = [
-#                                  { provider = "deepseek_v4_pro", weight = 10 },
-#                                  { provider = "local", weight = 5 },
-#                              ]
-[global.llm.providers.aliyun]
+#   model             required
+#   api_base_url      required
+#   api_key           required, unless api_key_env names an environment variable
+#   api_key_env       keeps the secret out of this file; unset variable = startup fails
+#   temperature       0 is treated as "not set" (server sampling default applies)
+#   max_tokens        engine-level default; per-call override wins
+#   reasoning_effort  low | medium | high | max (mapped per protocol)
+#   api_format        openai (default) | anthropic
+#   fallback_providers  ["other", { provider = "another", weight = 1 }]
+[llm.providers.aliyun]
 model = "qwen3-coder-plus"
 api_base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 api_key = "your-key"
-temperature = 0.0                # see above: 0 means this field is not sent
-max_tokens = 28000
-context_window = 1000000         # TUI progress bar only; delete it and the bar disappears
 
-[global.llm.providers.deepseek_v4_pro]
+[llm.providers.deepseek_v4_pro]
 model = "deepseek-v4-pro"
 api_base_url = "https://api.deepseek.com/v1"
 api_key = "your-key"
-temperature = 0.0
 max_tokens = 3000
 reasoning_effort = "max"
 
-[global.llm.providers.local]
+[llm.providers.local]
 model = "Qwen3-30B-A3B"
 api_base_url = "http://127.0.0.1:8000/v1"
 api_key = "dummy-key"
-temperature = 0.0
 max_tokens = 3000
 
 # Native Anthropic protocol (Extended Thinking):
-# [global.llm.providers.claude]
+# [llm.providers.claude]
 # model = "claude-sonnet-4-5"
 # api_format = "anthropic"
 # api_base_url = "https://api.anthropic.com"
-# api_key_env = "ANTHROPIC_API_KEY"   # keeps the key out of this file
-# max_tokens = 28672                  # raised automatically with the reasoning budget
-# reasoning_effort = "high"           # → thinking.budget_tokens = 24576
+# api_key_env = "ANTHROPIC_API_KEY"
+# max_tokens = 28672
+# reasoning_effort = "high"
 
-# ── Per-agent LLM overrides ──
-# Seven names are recognised: director / coding / repo / chat / devops / browser / meta.
-# (browser was added in this pass — before that [agents.llm.browser] was reported as an
-# undecoded key and silently ignored.)
-# Table-level use_provider puts every agent on one provider:
-# [agents.llm]
-# use_provider = "local"
-[agents.llm.director]
-use_provider = "deepseek_v4_pro"
+# ── Per-agent provider (7 recognised names) ────────────────────────────────
+# director / coding / repo / chat / devops / browser / meta
+[llm.agents]
+director = "deepseek_v4_pro"
+coding = "local"
+repo = "local"
+chat = "local"
+devops = "local"
+browser = "local"
+meta = "local"
 
-[agents.llm.coding]
-use_provider = "local"
+# ── Per-tool provider (outranks every agent-level setting) ─────────────────
+# thinking / deepthinking / design / micro_agent
+[llm.tools]
+thinking = "deepseek_v4_pro"
+deepthinking = "deepseek_v4_pro"
+design = "deepseek_v4_pro"
+micro_agent = "deepseek_v4_pro"
 
-[agents.llm.repo]
-use_provider = "local"
-
-[agents.llm.chat]
-use_provider = "local"
-
-[agents.llm.devops]
-use_provider = "local"
-
-[agents.llm.browser]
-use_provider = "local"
-
-[agents.llm.meta]
-use_provider = "local"
-
-# ── Per-tool LLM overrides (outrank every agent-level setting) ──
-[tools.llm.thinking]
-use_provider = "deepseek_v4_pro"
-
-[tools.llm.deepthinking]
-use_provider = "deepseek_v4_pro"
-
-# Pre-coding design tool: the step-by-step plan the Coding Agent executes.
-[tools.llm.design]
-use_provider = "deepseek_v4_pro"
-
-# [tools.llm.micro_agent]
-# use_provider = "local"
-
-# ── Deferred tool schemas ──
-# Each step carries only the necessary declarations; the rest go into a catalog
-# and are pulled back with load_tool.
-# Retiering happens through a profile's Promote/Demote lists in the code —
-# per-tool hot/cold lists used to be configurable and had no consumer, so they are gone.
-[tools.deferred]
-disable = false                      # true = full schema on every step: no catalog, no load_tool
-budget_tokens = 2500                 # per-step declaration budget; omitted or 0 → 2500;
-                                     # negative = no budget (registry tiers only). Warm tools over
-                                     # budget are demoted to Cold, largest declaration first.
-
-# ── Programmatic Tool Calling (PTC) ──
-# The model writes a Python script (ptc_write), checks it statically (ptc_check) and runs it
-# in a sandboxed child process (ptc_run); the script calls the whitelisted read-only tools
-# back through a host-injected `ptc` module. Off by default — enabled = true puts the six
-# ptc_* tools on every agent's surface.
-[tools.ptc]
-enabled = false                      # master switch; false = no ptc_* tool on any surface
-require_auth = true                  # ptc_run asks the user before executing (omitted → true)
-timeout = "60s"                      # per ptc_check / ptc_run wall clock; omitted or <=0 → 60s
-max_script_bytes = 8192              # per script file, enforced on ptc_write / ptc_edit
-max_lines = 300                      # per script file
-max_tool_calls = 32                  # tool callbacks a single ptc_run may make
-max_emit_bytes = 16384               # total bytes a script may emit()
-max_result_bytes = 262144            # result bytes handed back to the model
-max_diagnostics = 20                 # diagnostics kept; the rest are counted as elided
-max_diag_bytes = 4096                # total diagnostic text
-max_check_failures = 5               # consecutive failing checks before the "try another shape" hint
-memory_limit_mb = 0                  # RLIMIT_AS for the child process; 0 = unlimited
-python = "python3"                   # interpreter used to run ptc_check / ptc_run
-
-# ── Automatic model routing ──
-# mode = "auto" (empty also means auto): startup scores every model configured in any provider
-# against the embedded benchmark catalog and picks three tiers — top = high-IQ, median = balanced,
-# lowest = fast. Each delegation classifies the task's difficulty and runs on that tier;
-# deepthinking always uses the high-IQ tier.
-# Scoring: the strict intersection of the candidates' benchmark entries,
-# ai_score = Σ(score × weight), DeepSWE / SWE-Bench Pro / GPQA Diamond weighing 1.5.
-# Fewer than 3 scorable candidates, or an empty intersection → behaves like fixed.
-# mode = "fixed" turns routing off; the TUI can switch it at runtime and writes this line back.
-[routing]
+# ── Routing ───────────────────────────────────────────────────────────────
+# mode = "auto" picks a model by task role; "fixed" always uses use_provider.
+# baselines overrides the role baseline per agent: fast | balanced | high.
+[llm.routing]
 mode = "auto"
-# Per-role baseline tier (the fallback when the classifier fails): fast | balanced | high
-# (mid/cost normalise to balanced, smart to high).
-# Defaults without this block: director=high, meta=high, coding/repo/chat/browser=balanced, devops=fast.
-# [routing.baselines]
-# director = "high"
-# coding = "balanced"
-# devops = "fast"
+baselines = { director = "high" }
 
-# ── Agent behaviour ──
+# ── Built-in codeseek MCP server ──────────────────────────────────────────
+[llm.codeseek]
+binary_path = ""                 # "" = 自动探测（内嵌二进制 / PATH）
+
+# ── [agent] ───────────────────────────────────────────────────────────────
 [agent]
-yolo_mode = false             # approve dangerous operations inside the workspace (same as -y)
-full_yolo_mode = false        # full autonomy: implies yolo, allows paths outside the workspace,
-                              # and removes ask_user_for_help (same as -Y)
-director_max_steps = 100      # omitted or 0 → code defaults: 100/150/50/50/50/200
-coding_max_steps = 150        #   (Director / Coding / Repo / Chat / DevOps / Browser)
-repo_max_steps = 50
-chat_max_steps = 50
-devops_max_steps = 50
-browser_max_steps = 200
-meta_retry_count = 5          # retries when Meta emits invalid JSON
-# (meta_max_steps is gone: Meta is a single LLM call and never runs a step loop)
-# Delegation watchdog. **When omitted**, the idle threshold is derived:
-# max(10m, [llm] timeout + 5m) — it must stay above the longest heartbeat-free step
-# (a single LLM call) or healthy long reasoning gets killed.
-# An explicit value ≤ [llm] timeout warns at startup; negative normalises to 0 (= derived value).
-# delegate_idle_timeout = "15m"
-# Hard cap per delegation: 0/omitted = disabled; warns if smaller than the idle threshold.
-# delegate_total_timeout = "30m"
-# How long a delegate_* call may wait for a free concurrency slot before that one call fails
-# back to the model (omitted/≤0 → 10m). Only the queued call fails — delegations already
-# running keep going and their results stay usable.
-# delegate_queue_timeout = "10m"
-max_parallel_readonly_tools = 4  # read-only tool fan-out: ≤0 → 4, >8 → 8, 1 = strictly serial
-max_parallel_delegations = 2     # concurrent sub-agents per Director turn: ≤0 → 2, >8 → 8, 1 = one at a
-                                 # time. Nested delegations (Repo → delegate_devops) get their own pool,
-                                 # so a parent can never wait on a slot it holds.
-                                 # Kill switch for both layers: env YAGENT_CONCURRENCY=0 → everything serial.
-max_exit_payload_bytes = 32768   # hard byte cap on the raw agent_exit arguments (omitted/≤0 → 32768,
-                                 # negative normalises to 0 = "not configured"). The deliverable (report /
-                                 # long text / code) belongs in the final assistant message body; an
-                                 # oversized agent_exit is rejected with a retry hint and never executed.
-                                 # Env YAGENT_MAX_EXIT_PAYLOAD_BYTES (positive integer) overrides the limit.
-tool_result_max_tokens = 4000    # token budget for ONE tool result committed to messages / memory /
-                                 # rollout (omitted → 4000, negative normalises to 0). Over budget the full
-                                 # output is stored as an artifact and the committed text is cut to the
-                                 # budget plus a reference line the model can read_artifact back.
-                                 # 0 = no limit (old behaviour: a 6439-entry list_dir went in verbatim and
-                                 # pushed the next input_tokens from 12K to 194K).
-max_delegations_per_turn = 0     # cap on how many delegate_* calls ONE Director turn may actually start.
-                                 # 0 = unlimited (the default: a single turn once delegated 13 times and ran
-                                 # for 44 minutes). A positive N makes the (N+1)-th delegate_* call fail back
-                                 # to the model without starting a sub-agent, telling it to wrap up with the
-                                 # results it already has. A NEGATIVE value is rejected by validate() with an
-                                 # error — it is NOT clamped to 0, because 0 means "no cap" and clamping
-                                 # would silently drop the limit you asked for.
-lang = ""                     # conversation language (empty = no instruction injected;
-                              # e.g. "Chinese" / "English")
+yolo_mode = "off"                   # off | workspace | full
+lang = ""                           # "" = 不注入语言指令
+tool_result_max_tokens = 4000        # 单条工具结果的写入侧预算；0 = 不设预算
+max_parallel_readonly_tools = 4      # 只读工具并发上限；1 = 全串行
+max_parallel_delegations = 2         # 并行委派上限
+delegate_total_timeout = "20m"       # 一次委派的总时长上限
+meta_retry_count = 5                 # Meta 非法 JSON 重试 + plasma 编译重生成
 
-# ── LLM resilience ──
-[llm]
-timeout = "10m"                      # per-call timeout; omitted → 10m. Runtime priority:
-                                     # TUI Alt+M panel value > this setting > 10m (the panel writes back)
-max_retries = 5                      # engine-level retries (total requests = value + 1); SDK retries
-                                     # are disabled; ≤0 → 5
-step_retries = 0                     # step-level retries for the Director, Meta AND every sub-agent.
-                                     # This pass wired it through: ExecutorConfig.StepRetries used to
-                                     # have no writer at all, so sub-agents always ran with 0.
-circuit_breaker_threshold = 0        # **0 = disabled**; the breaker is only created when > 0
-circuit_breaker_reset_timeout = "0s" # defaulted to 60s only when the threshold is > 0
-enable_fallback = false              # provider-level failover (also needs fallback_providers)
-fallback_max_retries = 2             # retries inside a fallback provider; omitted → follows max_retries
-max_in_flight_requests = 8           # concurrent provider calls across the whole process; 0 = unlimited.
-                                     # A 429 is a property of the provider rather than of one engine, so this
-                                     # gate is shared by every engine. Retries and streams hold their slot.
+# Max steps per agent.  Unwritten agents take the built-in default.
+[agent.max_steps]
+director = 100
+coding = 150
+repo = 50
+chat = 50
+devops = 50
+browser = 200
 
-# Streaming liveness. Three layers, each covering a different kind of silence; without
-# them a silently dropped connection (or a provider stuck thinking) blocks the read loop
-# forever and only the total `timeout` above ends it — the "frozen, then timeout" UX.
-stream_idle_timeout = "90s"   # max silence between two chunks/SSE events before the read loop is
-                              # aborted with `stream stalled: no data received for ...`. Cannot be
-                              # switched off (0 → default). Runtime-configurable. A value ≥ timeout
-                              # only logs a WARN (the watchdog would never fire first). Raise it if
-                              # your gateway buffers the whole SSE body and flushes it at the end.
-first_byte_timeout = "60s"    # request → response headers (http.Transport.ResponseHeaderTimeout).
-                              # NEEDS A RESTART (the transport is built together with the engine).
-                              # Deliberately NOT http.Client.Timeout: that field bounds the whole
-                              # response body and would kill healthy long streams.
-retry_attempt_timeout = "0s"  # cap on ONE attempt's total wall-clock, outer backstop to the idle watchdog.
-                              # 0 = no extra limit (an attempt is then bounded only by the caller's total
-                              # budget). NOTE it caps healthy long streams too — for streaming leave it 0,
-                              # the idle watchdog already catches silent ones.
+# ── [tools.*] ─────────────────────────────────────────────────────────────
+# deferred tool schema:冷工具默认只带一行摘要，用 load_tool 取完整声明。
+[tools.deferred]
+enable = true
+budget_tokens = 2500             # 每步工具声明预算；0 = 取默认
 
-# ── CodeSeek MCP code-analysis engine ──
-[codeseek]
-binary_path = ""                     # empty → extract the embedded dist/bin into ~/.yagent/bin/codeseek;
-                                     # neither available = MCP off, agents fall back to plain file tools
-mcp_args = ["serve", "--mcp"]
-request_timeout = 30                 # seconds (≤0 → 30)
-ready_timeout = 120                  # seconds, ONE initialize attempt (≤0 → 120). Kept apart from
-                                     # request_timeout on purpose: a cold index build can take minutes,
-                                     # and a 30s handshake cap turns a healthy server into "failed".
+# Python 策略脚本（ptc_* 工具）的总开关。
+[tools.ptc]
+enable = false
+python = "python3"
 
-# ── Generic MCP servers (internal/mcp) ──
-# Every [[mcp.servers]] entry is one child process; its tools appear as
-# mcp__<name>__<tool> on the agents that grant external capabilities.
-# Tools without MCP annotations are treated as WRITE tools (serial + auth), and
-# write-class tools are skipped entirely unless allow_write = true.
-[mcp]
-enable = true                      # kill-switch: YAGENT_MCP=0
-startup_timeout = "30s"            # bound for the tools/list discovery step only; startup
-                                   # never blocks on MCP (spawn is sync, init/list are not)
-reconnect_backoff = "5s"           # first retry delay, doubles up to 5m
-max_reconnects = 3                 # exhausted → offline ("gave up after N attempts")
-max_tools_per_server = 40          # sorted by name; extras dropped with an account line
-status_line = true                 # one MCP status line in the Director system prompt
-status_max_lines = 8
+# ── [compression] ─────────────────────────────────────────────────────────
+# off = 不压缩；soft = 只压缩工具结果；full = 工具结果 + 终极压缩两者都开。
+[compression]
+level = "full"
 
-# [[mcp.servers]]
-# name = "github"                  # unique; becomes the tool-name prefix (codeseek is reserved)
-# command = "npx"
-# args = ["-y", "@modelcontextprotocol/server-github"]
-# env = { GITHUB_PERSONAL_ACCESS_TOKEN = "..." }
-# enabled = true                   # omit = true (this is a pointer so "not written" ≠ "false")
-# request_timeout = 30             # seconds; ≤0 → 30
-# working_dir = ""
-# allow_write = false              # write-class tools need this to be registered at all
-# read_only = []                   # names trusted as read-only despite missing annotations
-# tools = []                       # empty = all; non-empty = whitelist
-# exclude = []
-# [codeseek.knowledge] is gone. The whole knowledge injection/consolidation mechanism
-# was deleted from the Go layer: repository-level knowledge now travels only through
-# the blueprint (~/.yagent/data/blueprint/{projectID}/blueprint.md) and read_blueprint.
-
-# ── Browser-Agent (the external browser-control CLI drives a real Chrome) ──
-# WARNING: writing this section without `enabled` switches the capability OFF —
-# Enabled has no default, and section presence is decided by "at least one key the
-# schema recognises". (enable_skills was deleted: parsed, never implemented.)
+# ── [browser] ─────────────────────────────────────────────────────────────
 [browser]
-enabled = true                       # off → delegate_browser degrades to "unavailable + reason + fix"
-binary_path = ""                     # empty → ~/.yagent/bin/browser-control → $PATH
-chrome_path = ""                     # empty → browser-control auto-detects Chrome/Chromium
-mode = "headless"                    # headless | headful | attach (attach reuses a logged-in browser)
-cdp_url = ""                         # required with mode=attach, e.g. http://127.0.0.1:9222
-cdp_port_base = 9333                 # first auto-launch port (deliberately avoids 9222/9223:
-                                     # the upstream hard-scans those when no CDP env var is set)
-cdp_timeout = "65s"                  # upstream's internal CDP timeout: must cover the longest wait
-                                     # (60s); its factory default is only 15s. Smaller values warn
-                                     # and floor at 65s
-command_timeout = "75s"              # per tool call: must exceed cdp_timeout, else raised to +10s
-idle_ttl = "15m"                     # close the Chrome we started after this much idle (attached never)
-max_chrome = 1                       # max Chrome instances in this process
-workspace_root = ""                  # empty → ~/.yagent/data/browser
-workspace_ttl = "72h"                # expired workspace cleanup (traces and screenshots included)
-max_output_bytes = 24000             # output budget handed to the model (stdout/stderr clipped separately)
-dialog_policy = "accept"             # accept | dismiss | ask
-allowed_domains = []                 # empty = no public-network allowlist
-denied_domains = ["*.local", "localhost", "127.0.0.1", "::1", "192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "169.254.0.0/16"]
-profile_dir = ""                     # empty -> ~/.yagent/data/browser-profile (shared, keeps login state)
+enable = true
+binary_path = ""
+chrome_path = ""
+mode = "headless"                # headless | headed
+cdp_url = ""                     # 非空 = 接管一个已经在跑的 Chrome
+dialog_policy = "accept"         # accept | dismiss
+allowed_domains = []
+denied_domains = ["localhost", "127.0.0.1", "169.254.169.254"]
 
-# ── Cross-agent blackboard (docs/blackboard-handoff-design.md) ──
-# Notes live at ~/.yagent/notes/{boardID}/{agent}/*.md. The index is derived and transient:
-# rebuilt from disk every round, attached only to that round's LLM call, never written back
-# into the conversation history (which is why it survives compression).
-# Index cost ceiling = index_max_notes × index_line_chars, injected once per Director round
-# and once per delegation.
-# There is deliberately no `enabled` key: turning the feature off is YAGENT_BLACKBOARD=0.
+# ── [mcp] ─────────────────────────────────────────────────────────────────
+[mcp]
+enable = true
+status_line = true
+max_tools_per_server = 40
+
+# One block per external MCP server.  name must match ^[a-z0-9][a-z0-9_-]{0,31}$
+# and must not be "codeseek" (reserved for the built-in server).
+# [[mcp.servers]]
+# name = "filesystem"
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
+# env = { GITHUB_TOKEN = "..." }
+# working_dir = ""
+# request_timeout = 30           # seconds, <=0 → 30
+# enabled = true                 # default true
+# allow_write = false            # write tools never enter an agent's surface unless true
+# read_only = []                 # extra tool names that are known to be read-only
+# tools = []                     # whitelist (empty = all)
+# exclude = []                   # blacklist
+
+# ── [skills] ──────────────────────────────────────────────────────────────
+[skills]
+enable = true
+dirs = []                        # extra skill dirs (user-level and project .yagent/skills are always in)
+
+# ── [blackboard] ──────────────────────────────────────────────────────────
 [blackboard]
-index_max_notes = 12                 # max notes in the index; **0 = index injection off**; negative = 12
-index_line_chars = 160               # per-line rune budget; **explicit 0 = do not clip lines**
-summary_max_runes = 1200             # handoff summary budget for the Director; ≤0 = default
-ttl = "168h"                         # clean a board dir untouched this long; "0" = never
-max_notes_per_board = 200            # newest notes kept per board; 0 or negative = default
+index_max_notes = 12             # 0 = 关掉索引注入
 
-# ── artifact read/search budgets + disk cleanup (internal/agents/read_artifact_tool.go,
-#    search_artifact_tool.go, internal/artifact/gc.go) ──
-# read_max_tokens: token budget for ONE read_artifact page (header/footer hint lines excluded).
-# **explicit 0 = legacy rune budget** (24000 runes, 4000 per line); negative = 2000.
-# search_max_tokens: token budget for the WHOLE search_artifact answer;
-# **explicit 0 = no token cap** (still capped at 200 matches); negative = 2500.
-# ttl: delete an artifact older than this; the age comes from the artifact's own creation time
-#   (ID timestamp → front-matter created_at → file mtime), NOT the project dir mtime.
-#   "0" = never delete (default).
-# max_files_per_project: keep the newest N artifacts per project dir, oldest deleted first;
-#   0 = no quota (default). Both knobs default to off, and an artifact still referenced by a
-#   note or a message is NOT exempt from GC. Kill switch: YAGENT_ARTIFACT_DISABLE=1.
-[artifact]
-read_max_tokens = 2000
-search_max_tokens = 2500
-ttl = "0"
-max_files_per_project = 0
-
-# ── Stop / resume (docs/pause-resume-design.md §8.4) ──
-# WARNING: writing this section without enable = true switches the whole mechanism off.
-# Opting out entirely is YAGENT_RESUME=0 — that stops writing checkpoints too, which is
-# the point: a half-enabled switch makes "why does this rollout have no checkpoint"
-# a question nobody can answer.
+# ── [resume] ──────────────────────────────────────────────────────────────
 [resume]
 enable = true
-replay_token_budget = 0                # token ceiling for replayed context; 0 = the model catalog's
-                                       # threshold. Over budget degrades to a handoff report, not an error
-max_replay_messages = 2000             # max rebuilt messages; **explicit 0 = unlimited**
-degrade_on_workspace_change = "warn"   # warn = HEAD moved but still replay, with a degradation note;
-                                       # block = refuse replay and emit the handoff report
-checkpoint_workspace = true            # git status at stop, recorded in the checkpoint
 
-# ── Repository blueprint (internal/blueprint) ──
-# What it is: a directory-level map of the project (module split + AST-verified dependency
-# edges, derived on the fly and never stored) plus the durable prose the Repo agent submits
-# with agent_exit.blueprint[] when it finishes an analysis run.
-# Where it lives: ~/.yagent/data/blueprint/{projectID}/blueprint.md is the only writable file.
-# Kill switch: YAGENT_BLUEPRINT=0 turns off deriving, injection, the tool, folding and GC —
-# one judgment shared by all five sites, no code change needed.
+# ── [blueprint] ───────────────────────────────────────────────────────────
 [blueprint]
-enable = true                          # false opts the whole feature out (not just injection)
-inject_into = ["director", "repo", "coding"]
-                                       # which system prompts get the resident skeleton;
-                                       # explicit [] = nobody, unknown names warn then drop
-index_max_tokens = 1000                # injected skeleton ceiling; <=0 = default (this repo
-                                       # measures 874 for 42 modules / 103 edges)
-prose_budget_tokens = 1500             # read_blueprint + Repo/Coding prose budget
-export_path = ""                       # "" = never touch the workspace. Otherwise a path
-                                       # (relative = project root, must stay inside the
-                                       # workspace) that gets a regenerated rendering —
-                                       # untracked files dirty `git status` and can be swept
+enable = true
+inject_into = ["director", "repo", "coding"]   # [] = 一处都不注入
 
-# ── Skills (internal/skills) ──
-# A skill is <dir>/<name>/SKILL.md (JSON front-matter recommended) or a flat
-# <dir>/<name>.md. The catalog is injected into the system prompt; the body is
-# fetched on demand through use_skill. Note: a skill's `allowed-tools` is
-# advisory only — it is printed back to the model and never enforced.
-[skills]
-enable = true                      # kill-switch: YAGENT_SKILLS=0
-dirs = []                          # extra dirs on top of ~/.yagent/skills and .yagent/skills
-inject_into = ["director", "coding", "repo", "chat"]  # explicit [] = inject nowhere
-catalog_max_tokens = 600
-catalog_line_chars = 120
-body_max_tokens = 4000
-                                       # by git_checkpoint's stash --include-untracked, which
-                                       # is exactly why the source of truth is not there
-
-# ── Plasma (generated agents, docs/plasma-architecture.md §7.4) ──
-# Two different conventions live here and must not be mixed:
-#   <=0 = take the default   max_loaded_agents / max_llm_calls / behavioral_token_budget /
-#                            promote_min_runs
-#   0 has its own meaning    catalog_line_chars (0 = never truncate) / workdir_ttl (0 = keep
-#                            orphan workdirs) / store_ttl (0 = never garbage-collect)
-# The second group is decided by key presence, so `= 0` is not the same as omitting the key.
-# kill-switch: YAGENT_PLASMA=0
+# ── [plasma] ──────────────────────────────────────────────────────────────
 [plasma]
 enable = true
-python = ""                        # empty = python3 from PATH
-store = ""                         # empty = ~/.yagent/agents
-max_loaded_agents = 12
-catalog_line_chars = 120
-max_llm_calls = 12                 # sampling budget per trampoline generation
-workdir_ttl = "1h"                 # startup GC for orphan workdirs; 0 = keep them
-compile_timeout = "60s"
-structural_fixture_timeout = "60s"
-behavioral_fixture_timeout = "10m"
-behavioral_token_budget = 60000
-sample_timeout = "10m"
-auto_delegate_min_grade = "verified"   # provisional | verified | promoted
-promote_min_runs = 5
-store_ttl = "720h"                 # purge hash dirs not pointed at by index.json; 0 = never
+python = ""                      # "" = PATH 上的 python3
+store = ""                       # "" = ~/.yagent/agents
 evolve_enable = false
-evolve_interval = "30m"
-proposal_dir = ""                  # empty = ~/.yagent/agents/proposals
 
-# ── Context compression (three tiers, internal/compression) ──
-# Trigger measure = max(previous step's provider-reported input tokens + local estimates for
-# messages added since, provider's last reported input) — the provider number is a floor,
-# never undercut by a local estimate.
-# Soft threshold (tier 1, tool-result truncation) = first positive of YAGENT_COMPRESS_THRESHOLD,
-#   context_compression_threshold, 120000 — then capped at model catalog limit.context × 0.75.
-# Hard threshold (tier 2 emergency / tier 3 ultimate) = min(180000, catalog limit.context × 0.90),
-#   raised to the soft threshold if it would otherwise fire earlier.
-# Applies to: Director + Repo / Coding / DevOps / Browser (Chat and Meta are never compressed).
-# Debug valve: YAGENT_COMPRESS_THRESHOLD, when set, *is* the soft threshold and bypasses the
-# catalog and this file — never use it in production.
-[enhanced_commander]
-enable_context_compression = true    # default ON; an explicit false disables active compression
-                                     # (there used to be a second `enable` that had to be true
-                                     # as well — that trap is gone)
-# context_compression_threshold = 120000  # explicit soft-threshold override; omit = default 120000
-# tool_result_keep_tokens = 200           # tokens kept after a tier-1 truncation
-enable_ultimate_compression = true   # tier 3. validate() no longer writes true back, so an
-                                     # explicit false really does turn tier 3 off
-# ultimate_compression_keep_plans = 0     # Thought & Plan blocks kept on rebuild; 0 = keep all.
-                                         # (It now reaches the Coding Agent too — that side used to
-                                         # hardcode 0.)
-# max_delegation_depth is gone: delegation depth was never config-driven.
-
-# ── Git checkpoints ──
-# Checkpoints are created by the agent itself via git_checkpoint_create at milestones.
-# auto_checkpoint / checkpoint_interval / max_checkpoints were deleted: the auto-checkpoint hook
-# had no caller left (its only effect was a deprecation warning per step) and nothing trimmed tags.
-# WARNING: section presence is all-or-nothing for booleans. If you write this section, write every
-# flag you want on — only the two prefixes are filled in for you.
+# ── [git_checkpoint] ──────────────────────────────────────────────────────
 [git_checkpoint]
-enabled = true                       # master switch (the workspace must also be a git repo)
-agent_branch_prefix = "agent"        # working branch prefix → agent/<session>
-checkpoint_tag_prefix = "checkpoint/coding"
-stash_dirty_worktree = true          # stash uncommitted changes at start
-squash_on_exit = true                # squash the agent branch's commits into one at exit
-auto_merge_on_exit = false           # false = keep the branch for manual review/merge
-cleanup_agent_branch = true          # delete the agent branch at exit (only if really merged)
-cleanup_checkpoint_tags = true       # delete checkpoint tags at exit
-generate_commit_message = true       # use an LLM to write checkpoint commit messages
+enable = true
+agent_branch_prefix = "agent"
+auto_merge_on_exit = false
 
-# ═══════════════════════════════════════════════════════════════
-# TUI keybindings
-# Anything you omit uses the Go default — the values below ARE the defaults.
-# Format: Bubble Tea **v2** key event strings (lowercase):
-#   modifiers "ctrl+e" / "alt+s" / "alt+enter"; plain keys "j" / "?"; special "enter" / "esc" / "tab"
-# Setting a value **replaces** the default binding and frees the default key.
-# It used to only add an alias, so a "moved" action stayed reachable on the old key.
-# Conflicts (two actions wanting one key) keep the action declared first and warn at startup.
-# ═══════════════════════════════════════════════════════════════
+# ── [tui] ─────────────────────────────────────────────────────────────────
 [tui]
   [tui.keybindings]
     [tui.keybindings.edit]

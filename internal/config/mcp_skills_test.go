@@ -42,8 +42,8 @@ func TestMCPConfigDefaultsWhenSectionAbsent(t *testing.T) {
 	cfg := loadMCPCfg(t, "")
 	d := DefaultMCPConfig()
 
-	if cfg.mcpSectionDefined {
-		t.Error("没有 [mcp] 段时 mcpSectionDefined 该是 false")
+	if !reflect.DeepEqual(cfg.MCP, d) {
+		t.Errorf("cfg.MCP = %+v, want 默认 %+v（归一化后不留零值）", cfg.MCP, d)
 	}
 	active := GlobalMCP()
 	if !active.Enable {
@@ -65,12 +65,15 @@ func TestMCPConfigDefaultsWhenSectionAbsent(t *testing.T) {
 
 // 段写了但没写 enable：仍然必须是"开"（归一化有 !Section 与 !Enable 两条路径）。
 func TestMCPConfigEnableFalseIsHonored(t *testing.T) {
-	loadMCPCfg(t, "\n[mcp]\nmax_reconnects = 1\n")
+	loadMCPCfg(t, "\n[mcp]\nmax_tools_per_server = 12\n")
 	if !GlobalMCP().Enable {
 		t.Error("写了 [mcp] 段但没写 enable，被当成关掉（坑 26）")
 	}
+	if GlobalMCP().MaxToolsPerServer != 12 {
+		t.Errorf("max_tools_per_server = %d, want 12", GlobalMCP().MaxToolsPerServer)
+	}
 
-	loadMCPCfg(t, "\n[mcp]\nenable = false\nstatus_line = false\nmax_reconnects = 1\n")
+	loadMCPCfg(t, "\n[mcp]\nenable = false\nstatus_line = false\nmax_tools_per_server = 12\n")
 	active := GlobalMCP()
 	if active.Enable {
 		t.Error("显式 enable = false 没有生效")
@@ -179,8 +182,8 @@ request_timeout = 9
 
 func TestSkillsConfigDefaultsWhenSectionAbsent(t *testing.T) {
 	cfg := loadSkillsCfg(t, "")
-	if cfg.skillsSectionDefined {
-		t.Error("没有 [skills] 段时 skillsSectionDefined 该是 false")
+	if !reflect.DeepEqual(cfg.Skills, DefaultSkillsConfig()) {
+		t.Errorf("cfg.Skills = %+v, want 默认 %+v", cfg.Skills, DefaultSkillsConfig())
 	}
 	active := GlobalSkills()
 	if !active.Enable {
@@ -197,22 +200,17 @@ func TestSkillsConfigDefaultsWhenSectionAbsent(t *testing.T) {
 	}
 }
 
-// inject_into 里不认识的名字必须 warn 后丢掉；显式 [] 是"一处都不注入"。
-func TestSkillsConfigInjectIntoUnknownIsDropped(t *testing.T) {
-	loadSkillsCfg(t, "\n[skills]\ninject_into = [\"coding\", \"browser\", \"CODING\", \" \"]\n")
-	if got := strings.Join(GlobalSkills().InjectInto, ","); got != "coding" {
-		t.Errorf("inject_into = %q, want 只剩 coding（不认识的名字被丢掉、重复被折叠）", got)
+// inject_into 已从 [skills] 删除：写了也不再改变注入名单，且必须被 removedKeyReports 点名。
+func TestSkillsRemovedKeysAreReportedAndIgnored(t *testing.T) {
+	loadSkillsCfg(t, "\n[skills]\ninject_into = []\ncatalog_max_tokens = 5\nbody_max_tokens = 7\n")
+	active := GlobalSkills()
+	if got := strings.Join(active.InjectInto, ","); got != "director,coding,repo,chat" {
+		t.Errorf("inject_into（已删除）不该改变生效值: %q", got)
 	}
-	if SkillsInjectedInto("browser") {
-		t.Error("browser 不在名单里却被判成要注入")
-	}
-
-	loadSkillsCfg(t, "\n[skills]\ninject_into = []\n")
-	if len(GlobalSkills().InjectInto) != 0 {
-		t.Errorf("显式空数组 = 一处都不注入，得到 %v", GlobalSkills().InjectInto)
-	}
-	if SkillsInjectedInto("coding") {
-		t.Error("显式 [] 之后仍判成注入")
+	if active.CatalogMaxTokens != DefaultSkillsConfig().CatalogMaxTokens ||
+		active.BodyMaxTokens != DefaultSkillsConfig().BodyMaxTokens ||
+		active.CatalogLineChars != DefaultSkillsConfig().CatalogLineChars {
+		t.Errorf("被删的预算键必须取默认值: %+v", active)
 	}
 }
 
@@ -222,10 +220,6 @@ func TestSkillsConfigEachKeyChangesBehavior(t *testing.T) {
 [skills]
 enable = false
 dirs = ["/tmp/skills-a", "/tmp/skills-b"]
-inject_into = ["repo"]
-catalog_max_tokens = 111
-catalog_line_chars = 22
-body_max_tokens = 333
 `)
 	active := GlobalSkills()
 	if active.Enable {
@@ -237,8 +231,13 @@ body_max_tokens = 333
 	if !reflect.DeepEqual(active.Dirs, []string{"/tmp/skills-a", "/tmp/skills-b"}) {
 		t.Errorf("dirs = %v", active.Dirs)
 	}
-	if active.CatalogMaxTokens != 111 || active.CatalogLineChars != 22 || active.BodyMaxTokens != 333 {
-		t.Errorf("预算 = %d/%d/%d, want 111/22/333", active.CatalogMaxTokens, active.CatalogLineChars, active.BodyMaxTokens)
+	if active.CatalogMaxTokens != DefaultSkillsConfig().CatalogMaxTokens ||
+		active.CatalogLineChars != DefaultSkillsConfig().CatalogLineChars ||
+		active.BodyMaxTokens != DefaultSkillsConfig().BodyMaxTokens {
+		t.Errorf("预算 = %d/%d/%d, want 代码默认 %d/%d/%d",
+			active.CatalogMaxTokens, active.CatalogLineChars, active.BodyMaxTokens,
+			DefaultSkillsConfig().CatalogMaxTokens, DefaultSkillsConfig().CatalogLineChars,
+			DefaultSkillsConfig().BodyMaxTokens)
 	}
 
 	loadSkillsCfg(t, "\n[skills]\nenable = false\n")

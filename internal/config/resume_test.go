@@ -2,11 +2,14 @@ package config
 
 // resume_test.go — [resume] 的缺省归一与 kill-switch（docs/pause-resume-design.md §8.4）。
 //
-// 每条用例都对应一个"错了不报错"的形状：整段缺省会把重放预算归零
-// （表现是"恢复永远超预算"），显式 0 被当成没写会让用户"放开上限"的意图失效。
+// [resume] 现在只剩 enable 一个键：检查点/重放的预算与策略键已从 TOML 删除，
+// 生效值固定取 DefaultResumeConfig()（2000 条 / token 预算 0 / warn / 检查工作区）。
 
 import (
+	"strings"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 )
 
 func loadResumeCfg(t *testing.T, section string) *Config {
@@ -25,11 +28,8 @@ func TestResumeDefaultsWhenSectionAbsent(t *testing.T) {
 	cfg := loadResumeCfg(t, "")
 	d := DefaultResumeConfig()
 
-	if cfg.resumeSectionDefined {
-		t.Error("resumeSectionDefined = true, want false for a config without the section")
-	}
-	if cfg.Resume != (ResumeConfig{}) {
-		t.Errorf("raw decode = %+v, want all zero (TOML filled nothing)", cfg.Resume)
+	if cfg.Resume != d {
+		t.Errorf("cfg.Resume = %+v, want %+v（归一化后不留零值）", cfg.Resume, d)
 	}
 	active := GlobalResume()
 	if active != d {
@@ -42,63 +42,44 @@ func TestResumeDefaultsWhenSectionAbsent(t *testing.T) {
 	if active.MaxReplayMessages != 2000 {
 		t.Errorf("MaxReplayMessages = %d, want 2000", active.MaxReplayMessages)
 	}
+	if active.DegradeOnWorkspaceChange != DegradeWorkspaceWarn || !active.CheckpointWorkspace {
+		t.Errorf("策略默认值变了: %+v", active)
+	}
 }
 
-// 显式写 0 = 不限条数。把它当"没写"补成 2000，用户放宽上限的意图就消失了；
-// 反过来把"没写"当成 0（不限），一次几万条的存量 rollout 会被整个塞进上下文。
-func TestResumeExplicitZeroMessageCap(t *testing.T) {
-	loadResumeCfg(t, `
+// 被删掉的四个键（replay_token_budget / max_replay_messages /
+// degrade_on_workspace_change / checkpoint_workspace）：写了也不再生效，
+// 并且必须被 removedKeyReports 点名。
+func TestResumeRemovedKeysAreReportedAndIgnored(t *testing.T) {
+	path := minimalConfig(t, `
 [resume]
 max_replay_messages = 0
-`)
-	if got := GlobalResume().MaxReplayMessages; got != 0 {
-		t.Errorf("MaxReplayMessages = %d, want 0 (显式 0 = 不限)", got)
-	}
-}
-
-func TestResumeNegativeValuesFallBack(t *testing.T) {
-	loadResumeCfg(t, `
-[resume]
-max_replay_messages = -5
-replay_token_budget = -1
-`)
-	active := GlobalResume()
-	if active.MaxReplayMessages != 2000 {
-		t.Errorf("MaxReplayMessages = %d, want 2000 for a negative value", active.MaxReplayMessages)
-	}
-	if active.ReplayTokenBudget != 0 {
-		t.Errorf("ReplayTokenBudget = %d, want 0 for a negative value", active.ReplayTokenBudget)
-	}
-}
-
-// 认不出来的策略必须回落到默认并播报，不能"看起来配上了"。
-// 回落成 block 比回落成 warn 更糟：用户会以为危险的重放被挡住了。
-func TestResumeUnknownWorkspacePolicyFallsBackToWarn(t *testing.T) {
-	loadResumeCfg(t, `
-[resume]
+replay_token_budget = 12345
 degrade_on_workspace_change = "blockk"
+checkpoint_workspace = false
 `)
-	if got := GlobalResume().DegradeOnWorkspaceChange; got != DegradeWorkspaceWarn {
-		t.Errorf("DegradeOnWorkspaceChange = %q, want %q", got, DegradeWorkspaceWarn)
+	cfg, err := LoadFromFile(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
 	}
-}
+	if cfg.Resume != DefaultResumeConfig() {
+		t.Errorf("被删键不该改变生效值: %+v", cfg.Resume)
+	}
+	if got := GlobalResume(); got != DefaultResumeConfig() {
+		t.Errorf("全局 resume = %+v, want defaults", got)
+	}
 
-func TestResumeExplicitBlockPolicyKept(t *testing.T) {
-	loadResumeCfg(t, `
-[resume]
-degrade_on_workspace_change = "block"
-`)
-	if got := GlobalResume().DegradeOnWorkspaceChange; got != DegradeWorkspaceBlock {
-		t.Errorf("DegradeOnWorkspaceChange = %q, want %q", got, DegradeWorkspaceBlock)
+	md, err := toml.DecodeFile(path, &rawConfig{})
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if reports := strings.Join(removedKeyReports(md), "; "); !strings.Contains(reports, "resume") {
+		t.Errorf("removedKeyReports 里没有 [resume] 的已删键: %s", reports)
 	}
 }
 
 func TestResumeEnableFalseIsHonoured(t *testing.T) {
-	loadResumeCfg(t, `
-[resume]
-enable = false
-checkpoint_workspace = false
-`)
+	loadResumeCfg(t, "\n[resume]\nenable = false\n")
 	active := GlobalResume()
 	if active.Enable {
 		t.Error("Enable = false 被归一化改回了 true")
@@ -106,8 +87,8 @@ checkpoint_workspace = false
 	if ResumeEnabled() {
 		t.Error("ResumeEnabled() 在 enable=false 时必须为假")
 	}
-	if active.CheckpointWorkspace {
-		t.Error("CheckpointWorkspace = false 被改回 true")
+	if !active.CheckpointWorkspace || active.MaxReplayMessages != 2000 {
+		t.Errorf("其余字段必须取默认: %+v", active)
 	}
 }
 
@@ -127,35 +108,20 @@ func TestResumeKillSwitchBeatsConfig(t *testing.T) {
 	}
 }
 
-// 只剩失效键的段落 = 与没写过同样处理（[blackboard] 已确立的口径）：
-// 如果按"表头在就尊重段内取值"处理，一段全是拼错键的配置会把默认值全丢掉。
-// 用户的正确性靠 stale 键告警兜住，而不是靠把这段当成"配置过"。
+// 只剩失效键的段落 = 与没写过同样处理：enable 的缺省仍然是 true。
 func TestResumeStaleOnlySectionFallsBackToDefaults(t *testing.T) {
-	cfg := loadResumeCfg(t, `
-[resume]
-enble = false
-`)
-	if cfg.resumeSectionDefined {
-		t.Error("resumeSectionDefined = true, want false: 只剩失效键的段落等于没写过")
-	}
+	loadResumeCfg(t, "\n[resume]\nenble = false\n")
 	if !GlobalResume().Enable {
 		t.Error("enble 不是合法键，不该被当成 enable=false 生效")
 	}
 	if GlobalResume().MaxReplayMessages != 2000 {
-		t.Errorf("MaxReplayMessages = %d, want 2000（缺段必须回到整表默认）", GlobalResume().MaxReplayMessages)
+		t.Errorf("MaxReplayMessages = %d, want 2000", GlobalResume().MaxReplayMessages)
 	}
 }
 
-// 失效键与显式取值混写：段仍算"被写过"，那个能解析的键必须被尊重。
+// 失效键与显式取值混写：能解析的那个键必须被尊重。
 func TestResumeStaleKeyAlongsideExplicitValve(t *testing.T) {
-	cfg := loadResumeCfg(t, `
-[resume]
-enable = false
-enble = true
-`)
-	if !cfg.resumeSectionDefined {
-		t.Error("resumeSectionDefined = false, want true：段里有一个能解析的键")
-	}
+	loadResumeCfg(t, "\n[resume]\nenable = false\nenble = true\n")
 	if GlobalResume().Enable {
 		t.Error("显式的 enable=false 被拼错的键带偏了")
 	}

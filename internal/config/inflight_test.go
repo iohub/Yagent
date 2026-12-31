@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"testing"
 )
 
@@ -24,7 +23,7 @@ func TestLoadFromFile_MaxInFlightRequests(t *testing.T) {
 		{"max_in_flight_requests = 3", 3},
 		{"max_in_flight_requests = -1", 8},
 	} {
-		body := twoProviders + fmt.Sprintf("\n[llm]\n%s\n", arm.line)
+		body := twoProvidersWithLLM(arm.line + "\n")
 		cfg, err := LoadFromFile(writeCfg(t, body))
 		if err != nil {
 			t.Fatalf("line %q: load: %v", arm.line, err)

@@ -332,28 +332,30 @@ func TestPlasmaMissingSectionUsesDefaultsEvenWithZeroes(t *testing.T) {
 	}
 }
 
-// 模板里必须写上 [plasma] 段：它是用户发现这组键存在的唯一入口，
+// 参考模板（config/config.toml）里必须写上 [plasma] 段：它是用户发现这组键存在的唯一入口，
 // 而 TestTemplatesDecodeCompletelyAndValidate 只保证"写了能被解析"。
+// 首启模板（default_config.toml）是精简版，只有 [llm] 与少数几个键，不要求 [plasma]。
 func TestPlasmaSectionIsInTemplates(t *testing.T) {
-	for _, path := range []string{"default_config.toml", filepath.Join("..", "..", "config", "config.toml")} {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Logf("跳过 %s: %v", path, err)
-			continue
+	path := filepath.Join("..", "..", "config", "config.toml")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Logf("跳过 %s: %v", path, err)
+		return
+	}
+	body := string(raw)
+	if !strings.Contains(body, "[plasma]") {
+		t.Errorf("%s 里没有 [plasma] 段", path)
+	}
+	// schema v2 之后 [plasma] 只剩 enable / python / store / evolve_enable 四个键。
+	for _, key := range []string{"enable", "python", "store", "evolve_enable"} {
+		if !strings.Contains(body, key) {
+			t.Errorf("%s 的 [plasma] 段缺键 %s", path, key)
 		}
-		body := string(raw)
-		if !strings.Contains(body, "[plasma]") {
-			t.Errorf("%s 里没有 [plasma] 段", path)
-		}
-		for _, key := range []string{
-			"max_loaded_agents", "catalog_line_chars", "max_llm_calls", "workdir_ttl",
-			"compile_timeout", "structural_fixture_timeout", "behavioral_fixture_timeout",
-			"behavioral_token_budget", "sample_timeout", "auto_delegate_min_grade",
-			"promote_min_runs", "store_ttl", "evolve_enable", "evolve_interval", "proposal_dir",
-		} {
-			if !strings.Contains(body, key) {
-				t.Errorf("%s 的 [plasma] 段缺键 %s", path, key)
-			}
+	}
+	// 被删掉的键不许再出现在模板里（否则 template_test 的 0-undecoded 断言会红）。
+	for _, gone := range []string{"max_loaded_agents", "catalog_line_chars", "max_llm_calls", "workdir_ttl", "proposal_dir"} {
+		if strings.Contains(body, gone) {
+			t.Errorf("%s 里还留着已删除的键 %s", path, gone)
 		}
 	}
 }

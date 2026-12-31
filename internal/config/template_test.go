@@ -37,7 +37,9 @@ func TestTemplatesDecodeCompletelyAndValidate(t *testing.T) {
 			name = name + "@" + filepath.Dir(path)
 		}
 		t.Run(name, func(t *testing.T) {
-			md, err := toml.DecodeFile(path, &Config{})
+			// 解码目标是 raw 层（raw.go）：Config 已不再直接被 TOML 解码，
+			// 只有 raw 层能如实回答"这个键 schema 认不认"。
+			md, err := toml.DecodeFile(path, &rawConfig{})
 			if err != nil {
 				t.Fatalf("template does not decode: %v", err)
 			}

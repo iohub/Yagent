@@ -52,7 +52,7 @@ func TestLoadFromFile_ToolResultBudgetDefaultWithoutAgentSection(t *testing.T) {
 // 它能把 tool_result_max_tokens 写进 [agent] 段而且注释逐字节保留 —— 键存在性判定走
 // tombstone 解码，写不进去等于这个开关在写回路径上是死的。
 func TestSetKeyInSection_ToolResultMaxTokens(t *testing.T) {
-	path := writeCfg(t, twoProviders+"\n[agent]\nmax_steps = 50 # keep me\n")
+	path := writeCfg(t, twoProviders+"\n[agent]\nmeta_retry_count = 7 # keep me\n")
 
 	if err := SetKeyInSection(path, "agent", "tool_result_max_tokens", "2500"); err != nil {
 		t.Fatalf("SetKeyInSection: %v", err)
@@ -70,7 +70,7 @@ func TestSetKeyInSection_ToolResultMaxTokens(t *testing.T) {
 		t.Fatalf("read file: %v", err)
 	}
 	raw := string(rawBytes)
-	if !strings.Contains(raw, "max_steps = 50 # keep me") {
+	if !strings.Contains(raw, "meta_retry_count = 7 # keep me") {
 		t.Errorf("写回把同段其它行的注释改了：\n%s", raw)
 	}
 	// 再写一次（键已存在）走替换分支，同样生效。
