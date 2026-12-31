@@ -14,7 +14,8 @@ import (
 // 为什么是「已序列化好的字符串」而不是结构化类型：本包**不得** import
 // yagent/internal/llm（会成环，见 pin.go 的包注释），所以 llm.Message / ToolDef /
 // Response.Choices 的 JSON 序列化留在 internal/llm 侧做，本包只负责按
-// YAGENT_TELEMETRY_CONTENT 把它放到 span 上（全仓唯一允许写 gen_ai.* 属性名的地方）。
+// telemetry.ContentModeValue()（默认 off）把它放到 span 上（全仓唯一允许写
+// gen_ai.* 属性名的地方）。
 type ChatContent struct {
 	InputMessages      string // JSON of request messages
 	OutputMessages     string // JSON of response choices
@@ -66,7 +67,7 @@ func (cc ChatContent) parts() [4]contentPart {
 	}
 }
 
-// AttachChatContent 按 YAGENT_TELEMETRY_CONTENT 把 Opt-In 内容写进 span：
+// AttachChatContent 按 telemetry.ContentModeValue()（默认 off：不上报消息体）把 Opt-In 内容写进 span：
 //
 //	off  → 什么都不做（默认；绝不落任何正文，设计文档 §9 / §11 内容泄露风险行）
 //	full → 内联：span.SetAttr(AttrInputMessages, cc.InputMessages) 等 4 个属性
@@ -181,7 +182,7 @@ const (
 	toolCallTruncatedSuffix = "…[truncated]"
 )
 
-// AttachToolCall 按 YAGENT_TELEMETRY_CONTENT 把工具调用内容写进 execute_tool span：
+// AttachToolCall 按 telemetry.ContentModeValue()（只有 full 才写）把工具调用内容写进 execute_tool span：
 //
 //	full → 写 gen_ai.tool.call.id / .arguments / .result（超长按 rune 截断到 2000 并加后缀；
 //	       空值不写 —— 空 result 会让查看器凭空多渲染一个空的 tool_result 步）

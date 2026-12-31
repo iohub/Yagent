@@ -12,6 +12,7 @@ import (
 
 	"yagent/internal/config"
 	"yagent/internal/logging"
+	"yagent/internal/telemetry"
 	"yagent/internal/util"
 
 	"log/slog"
@@ -622,6 +623,32 @@ func (c *Client) PersistCompression(threshold, keepTokens int) error {
 	slog.Info("Persisted compression thresholds to config file",
 		"context_compression_threshold", threshold, "tool_result_keep_tokens", keepTokens,
 		"config_path", c.ConfigPath)
+	return nil
+}
+
+// SetTelemetryContent 运行时切换 OTel trace 的消息体上报档位（off | ref | full）：
+// 只写 telemetry 包的原子 override，**不写盘**（持久化用 PersistTelemetryContent）。
+// 写入点（genai.AttachChatContent/AttachToolCall、llm.attachChatContent）每次调用都查
+// telemetry.ContentModeValue()，所以立刻生效、不等下一次装配。
+func (c *Client) SetTelemetryContent(mode string) error {
+	m, ok := telemetry.ParseContentMode(mode)
+	if !ok {
+		return fmt.Errorf("SetTelemetryContent: invalid content mode %q (want off|ref|full)", mode)
+	}
+	telemetry.SetContentMode(m)
+	slog.Info("Telemetry trace content mode updated", "mode", m.String())
+	return nil
+}
+
+// PersistTelemetryContent 把 trace 消息体档位写回 config.toml 的 [telemetry] content。
+func (c *Client) PersistTelemetryContent(mode string) error {
+	if c.ConfigPath == "" {
+		return fmt.Errorf("PersistTelemetryContent: config path is empty (set Client.ConfigPath to enable persistence)")
+	}
+	if err := config.PersistTelemetryContent(c.ConfigPath, mode); err != nil {
+		return fmt.Errorf("PersistTelemetryContent: %w", err)
+	}
+	slog.Info("Persisted telemetry content mode to config file", "mode", mode, "config_path", c.ConfigPath)
 	return nil
 }
 

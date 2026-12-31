@@ -48,7 +48,7 @@ func compressionTestModel(t *testing.T, compressionSection string) (*model, stri
 	return m, path
 }
 
-// openCompressionDialog 走真实路径打开压缩对话框：alt+m 面板 → G 跳到最后一行 → Enter。
+// openCompressionDialog 走真实路径打开压缩对话框：alt+m 面板 → G 跳到末行 → k 上移一格 → Enter。
 func openCompressionDialog(t *testing.T, m *model) *components.CompressionDialog {
 	t.Helper()
 	if cmd := m.processCommand(":model"); cmd != nil {
@@ -57,9 +57,13 @@ func openCompressionDialog(t *testing.T, m *model) *components.CompressionDialog
 	if _, ok := m.dialogStack.Top().(*components.AgentSelectDialog); !ok {
 		t.Fatalf(":model 没打开目标选择器，栈顶 = %T", m.dialogStack.Top())
 	}
-	// compression 行追加在末尾（位置耦合见 tui_model_switch_test.go:122，插到 agents 前会破它）。
+	// 位置耦合：settings 组三行按 timeout / compression / telemetry_content 追加在末尾
+	// （见 showModelSelectionDialog），所以 G 只能到 telemetry_content 行，compression 是倒数第二行。
 	if _, _, handled := m.handleDialogStackKey(tea.KeyPressMsg{Code: 'G', Text: "G"}); !handled {
 		t.Fatal("目标选择器的 G 没被对话框层消费")
+	}
+	if _, _, handled := m.handleDialogStackKey(tea.KeyPressMsg{Code: 'k', Text: "k"}); !handled {
+		t.Fatal("目标选择器的 k 没被对话框层消费")
 	}
 	if _, _, handled := m.handleDialogStackKey(pressEnter()); !handled {
 		t.Fatal("目标选择器的 Enter 没被对话框层消费")

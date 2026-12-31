@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"yagent/internal/telemetry"
 )
 
 type ProviderConfig struct {
@@ -338,6 +340,16 @@ type Config struct {
 	EnhancedCommander EnhancedCommanderConfig `toml:"enhanced_commander" json:"enhanced_commander"`
 
 	TUI TUIConfig `toml:"tui"`
+
+	// Telemetry 是 OTel trace 的消息体上报档位（[telemetry] content）。
+	Telemetry TelemetryConfig `toml:"telemetry"`
+}
+
+// TelemetryConfig 对应 [telemetry] 段。
+// Content 的有效值是 "off" | "ref" | "full"；"" = 文件里没写（或写了非法值），
+// 此时落回 env YAGENT_TELEMETRY_CONTENT，再默认 off。
+type TelemetryConfig struct {
+	Content string
 }
 
 // 注意：Config 上的 12 个非导出 presence 字段（*SectionDefined / *KeyDefined）已随
@@ -652,6 +664,15 @@ func LoadFromFile(path string) (*Config, error) {
 	SetGlobalLLMTimeout(cfg.LLM.Timeout)
 	SetGlobalStreamIdleTimeout(cfg.LLM.StreamIdleTimeout)
 	SetGlobalFirstByteTimeout(cfg.LLM.FirstByteTimeout)
+	// [telemetry] content：trace 的消息体上报档位。显式写了合法值 → 盖过 env
+	// YAGENT_TELEMETRY_CONTENT；没写（或写了非法值，normalize 已置 ""）→ 清掉覆盖回落
+	// 到 env / 默认 off。只能走运行期 override 原子，不能用 telemetry.Init 重建 state
+	// （那会 flush 并停掉旧 store/exporter）。
+	if m, ok := telemetry.ParseContentMode(cfg.Telemetry.Content); ok {
+		telemetry.SetContentMode(m)
+	} else {
+		telemetry.ResetContentMode()
+	}
 
 	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("config validation failed: %w", err)

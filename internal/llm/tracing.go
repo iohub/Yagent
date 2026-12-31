@@ -73,9 +73,10 @@ func (t *TracingEngine) GenerateContent(ctx context.Context, messages []Message,
 	usage := chatUsageOf(resp)
 	finishReasons := finishReasonsOf(resp)
 
-	// Opt-In 内容属性（设计文档 §9 / 附录 B 的 Opt-In 行）：默认 YAGENT_TELEMETRY_CONTENT=full
-	// → 正文（含 prompt.N / completion.N 扁平键）落进 span，agx 这类 GenAI 渲染器才看得见；
-	// 显式设成 off 时 attachChatContent 立刻返回，连 JSON 序列化都不做。
+	// Opt-In 内容属性（设计文档 §9 / 附录 B 的 Opt-In 行）：默认档位是 off（不上报消息体），
+	// 显式写成 ref / full（[telemetry] content、TUI 设置项或 YAGENT_TELEMETRY_CONTENT）才采集正文
+	// → 正文（含 prompt.N / completion.N 扁平键）落进 span；off 时 attachChatContent 立刻返回，
+	// 连 JSON 序列化都不做。
 	attachChatContent(span, messages, tools, resp)
 
 	// 先给业务口径的 error.type，再 FinishChat（其 SetError 保留已设的分类并置 Status=error）。

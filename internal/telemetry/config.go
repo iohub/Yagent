@@ -15,16 +15,17 @@ import (
 // ContentMode 控制 Opt-In 内容属性（输入/输出消息正文、系统提示词、工具定义、
 // 工具调用参数与结果）的采集级别（设计文档 §9）。
 //
-// 默认值自「agx 直读 trace」起是 **ContentFull**（环境变量显式写 off / ref 仍可降级）：
-// 默认 off 时 span 上没有任何正文字段，agx 这类 GenAI 渲染器打开 trace 只能看到空步。
+// 默认值是 **ContentOff**（不上报消息体：正文会让 trace 文件迅速膨胀）。要看正文
+// 必须显式开启：config.toml 的 [telemetry] content / TUI 设置面板，或环境变量
+// YAGENT_TELEMETRY_CONTENT（见 ContentModeValue 的优先级注释）。
 type ContentMode int
 
 const (
-	// ContentOff：不采任何内容属性（YAGENT_TELEMETRY_CONTENT=off 显式开启这条隐私口径）。
+	// ContentOff：不采任何内容属性（默认值）。
 	ContentOff ContentMode = iota
 	// ContentRef 只写内容在 artifact store 里的引用 ID（*_ref 属性）。
 	ContentRef
-	// ContentFull 内联正文（默认值：正文直接落在 span 属性上）。
+	// ContentFull 内联正文（正文直接落在 span 属性上，trace 文件最大）。
 	ContentFull
 )
 
@@ -40,6 +41,22 @@ func (m ContentMode) String() string {
 	}
 }
 
+// ParseContentMode 把外部文本（env / config.toml / TUI 选择）解析成 ContentMode：
+// trim + 小写后命中 off / ref / full 才算合法，其余一律 (0, false) —— 调用方据此
+// 按「没写」处理，不要把拼错的值静默当成某个档位。
+func ParseContentMode(s string) (ContentMode, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "off":
+		return ContentOff, true
+	case "ref":
+		return ContentRef, true
+	case "full":
+		return ContentFull, true
+	default:
+		return 0, false
+	}
+}
+
 // Config 是 Init 的显式配置；**零值字段回落到环境变量默认**。
 type Config struct {
 	// Mode: off | local | otlp。"" → YAGENT_TELEMETRY，默认 local。
@@ -52,8 +69,8 @@ type Config struct {
 	Dir string
 	// RetentionDays 是 jsonl 保留天数。<=0 → YAGENT_TELEMETRY_RETENTION_DAYS，再默认 7。
 	RetentionDays int
-	// Content 是内容采集级别。零值（ContentOff）→ YAGENT_TELEMETRY_CONTENT，默认 full
-	// （显式写 off / ref 才降级；见 ContentMode 的注释）。
+	// Content 是内容采集级别。零值（ContentOff）→ YAGENT_TELEMETRY_CONTENT，再默认 off
+	// （默认不上报消息体；显式写 ref / full 才采集正文，见 ContentMode 的注释）。
 	Content ContentMode
 
 	// ── OTLP/HTTP 远程上报（设计文档 §6.1；零值字段同样回落到 OTEL_EXPORTER_OTLP_* env）──
@@ -124,6 +141,22 @@ var (
 	global atomic.Pointer[runtimeState]
 	initMu sync.Mutex
 )
+
+// contentOverride 是内容采集级别的**运行时覆盖**（config.toml 的 [telemetry] content
+// 与 TUI 设置面板都写这里）。-1 = 未覆盖（回落到 state / env / 默认 off）：
+// 必须显式初始化成 -1，否则 0 与 ContentOff 分不开，off 会永远被当成「用户显式设了」。
+//
+// 为什么不用 telemetry.Init 重建 state 来切换：Init 会 flush 并停掉旧 store/exporter，
+// 而内容级别只影响 span 属性写入，改一个原子就够，不该动存储生命周期。
+var contentOverride atomic.Int32
+
+func init() { contentOverride.Store(-1) }
+
+// SetContentMode 设置运行期内容采集级别（仅本进程，不写盘）。
+func SetContentMode(m ContentMode) { contentOverride.Store(int32(m)) }
+
+// ResetContentMode 清掉运行期覆盖，回落到 state / env / 默认 off。
+func ResetContentMode() { contentOverride.Store(-1) }
 
 // resolvedConfig 是 resolveConfig 的结果：Config 零值字段逐项回落到环境变量默认之后的
 // **生效配置**（内部结构，不是 exported API）。
@@ -201,18 +234,13 @@ func resolveConfig(cfg Config) resolvedConfig {
 
 	content := cfg.Content
 	if content == ContentOff {
-		switch strings.ToLower(strings.TrimSpace(os.Getenv(envContent))) {
-		case "off":
+		if m, ok := ParseContentMode(os.Getenv(envContent)); ok {
+			content = m
+		} else {
+			// 默认 off：不上报消息体 —— 正文（对话、系统提示词、工具参数/结果）会让
+			// trace 文件迅速膨胀。要看正文必须显式写 YAGENT_TELEMETRY_CONTENT=ref|full，
+			// 或在 config.toml 的 [telemetry] content / TUI 设置面板里选。
 			content = ContentOff
-		case "ref":
-			content = ContentRef
-		case "full":
-			content = ContentFull
-		default:
-			// 默认 full：正文要落进 span，agx（agx-tui）这类按 GenAI 属性渲染的查看器才看得见
-			// 对话与工具参数/结果 —— 默认 off 时用户打开 trace 只能看到一堆空步。
-			// 只要显式写 YAGENT_TELEMETRY_CONTENT=off（或 ref）就能把正文关掉/降级成引用。
-			content = ContentFull
 		}
 	}
 	res.content = content
@@ -502,13 +530,20 @@ func Enabled() (on bool) {
 	return resolveConfig(Config{}).mode != "off"
 }
 
-// ContentModeValue 返回生效的内容采集级别（未初始化时读 env 默认）。
+// ContentModeValue 返回生效的内容采集级别（每次调用动态求值，写入点只查这一个函数）。
+//
+// 优先级：运行期显式值（config.toml [telemetry] content / TUI 设置面板 → 原子 override）
+// > env YAGENT_TELEMETRY_CONTENT（显式设置了 off / ref / full 时）
+// > 默认 off（不上报消息体）。
 func ContentModeValue() (m ContentMode) {
 	defer func() {
 		if recover() != nil {
 			m = ContentOff
 		}
 	}()
+	if v := contentOverride.Load(); v >= 0 {
+		return ContentMode(v)
+	}
 	if st := global.Load(); st != nil {
 		return st.content
 	}

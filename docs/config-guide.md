@@ -44,7 +44,7 @@ recognises (§2.3).
 
 ### 1.3 What changes at runtime (and gets written back)
 
-There is no hot reload: the file is parsed once at startup. Three controls change a value mid-session and
+There is no hot reload: the file is parsed once at startup. A few controls change a value mid-session and
 write their key back with a text-level edit that preserves comments and ordering
 (`internal/config/persist.go`):
 
@@ -53,6 +53,7 @@ write their key back with a text-level edit that preserves comments and ordering
 | `/model` (also Alt+M) | `[llm] use_provider`, `[llm.agents] <agent>`, `[llm.tools] <tool>` | Immediate engine re-resolution; `deepthinking` is hot-swapped too |
 | `/timeout` | `[llm] timeout` | New global per-call timeout, from the next call |
 | `/route` | `[llm.routing] mode` | Switches auto-routing between `auto` and `fixed` |
+| Alt+M → trace content row | `[telemetry] content` | Trace message-body level (`off` / `ref` / `full`), effective immediately |
 
 `PersistUseProvider` still accepts the historical section strings its callers pass (`global.llm` /
 `agents.llm.<agent>` / `tools.llm.<tool>`) and translates them to the new targets, so a write-back never
@@ -168,6 +169,7 @@ choose the default.
 | `[skills]` · `[blackboard]` · `[resume]` · `[blueprint]` · `[plasma]` | Extra skill directories · note-board index · stop/resume · blueprint injection · generative agent layer | No |
 | `[git_checkpoint]` | Git checkpoint / branch lifecycle | No |
 | `[tui]` | TUI keybindings | No |
+| `[telemetry]` | OTel trace message-body level (`content` = `off` / `ref` / `full`) | No |
 
 ---
 
@@ -452,15 +454,25 @@ equivalent.
 
 ### 5.13 Telemetry: local files and OTLP/HTTP remote export
 
-Telemetry is environment-only — there is no `config.toml` section. Spans and metrics are written to local
+Storage and export settings are environment-only; the **message-body level** has a small `config.toml`
+section, `[telemetry] content = "off" | "ref" | "full"` (also reachable from the TUI: Alt+M → trace
+content row). Spans and metrics are written to local
 JSONL files and can additionally be shipped to a collector over **OTLP/HTTP with JSON encoding**.
+
+| Key | Default | Effect |
+|-----|---------|--------|
+| `[telemetry] content` | — (unset) | `off` = no content attributes; `ref` = the body goes to the artifact store and the span carries only an `artifact://` URI; `full` = the whole conversation/tool payload is inlined into the span (largest trace files) |
+
+Precedence: an explicit `[telemetry] content` wins over the environment variable below; when the key is
+absent (or an unknown value) the environment variable decides, and when that is unset too the level is
+`off` — no message bodies are recorded, which keeps trace files small.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
 | `YAGENT_TELEMETRY` | `local` | `off` = every tracer/meter call is a no-op; `local` = local files only; `otlp` = local files **plus** remote export |
 | `YAGENT_TELEMETRY_DIR` | `~/.yagent/data/traces` | Root directory of the local files |
 | `YAGENT_TELEMETRY_RETENTION_DAYS` | `7` | How long local JSONL files are kept |
-| `YAGENT_TELEMETRY_CONTENT` | `full` | Prompt/completion content: `off` / `ref` / `full` |
+| `YAGENT_TELEMETRY_CONTENT` | `off` | Prompt/completion content: `off` / `ref` / `full` (ignored when `[telemetry] content` is set) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | — | Generic base URL; `/v1/traces` and `/v1/metrics` are appended |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `..._METRICS_ENDPOINT` | — | Used **verbatim** (write the full path); wins over the generic base |
 | `OTEL_EXPORTER_OTLP_HEADERS` | — | Comma-separated `k=v` headers. Request-only: never written to local files or metric labels |

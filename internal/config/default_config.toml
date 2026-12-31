@@ -22,3 +22,11 @@ api_key = "your-key"          # ← replace, or run `yagent setup`
 # [agent]
 # yolo_mode = "off"
 # lang = ""
+
+# OTel trace message bodies: off | ref | full (default off — no message bodies are
+# recorded, which keeps trace files small). off = no content attrs, ref = content
+# goes to the artifact store and the span carries only an artifact:// URI,
+# full = the whole conversation/tool payload is inlined into the span.
+# Leave this key out to fall back to YAGENT_TELEMETRY_CONTENT, then to off.
+# [telemetry]
+# content = "off"

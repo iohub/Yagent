@@ -29,6 +29,14 @@ type rawConfig struct {
 	Plasma        *rawPlasma        `toml:"plasma"`
 	GitCheckpoint *rawGitCheckpoint `toml:"git_checkpoint"`
 	TUI           *TUIConfig        `toml:"tui"`
+	Telemetry     *rawTelemetry     `toml:"telemetry"`
+}
+
+// rawTelemetry 对应 [telemetry]：目前只有 content（OTel trace 的消息体上报档位
+// off | ref | full）。用指针区分「这个键没写」与「写了值」—— 没写要落回
+// telemetry 包的 env 口径（YAGENT_TELEMETRY_CONTENT），写了就得盖过 env。
+type rawTelemetry struct {
+	Content *string `toml:"content"`
 }
 
 // rawLLM 对应合并后的 [llm]（原 [global.llm] + [llm] + 根级 task_timeout）。
@@ -223,6 +231,7 @@ func normalizeConfig(rc *rawConfig) *Config {
 	normalizeBlueprint(cfg, rc)
 	normalizePlasma(cfg, rc)
 	normalizeGitCheckpoint(cfg, rc)
+	normalizeTelemetry(cfg, rc)
 
 	cfg.Artifact = DefaultArtifactConfig()
 	if rc.TUI != nil {
@@ -626,6 +635,24 @@ func normalizeGitCheckpoint(cfg *Config, rc *rawConfig) {
 		g.AutoMergeOnExit = r.AutoMergeOnExit
 	}
 	cfg.GitCheckpoint = g
+}
+
+// normalizeTelemetry 归一化 [telemetry]：content 只认 off | ref | full（trim + 小写），
+// 非法值按「没写」处理（置 ""，由 telemetry 包回落到 env / 默认 off）——
+// 拼错一个档位不该把 trace 悄悄切成 full，那会把消息体全量写进 trace 文件。
+func normalizeTelemetry(cfg *Config, rc *rawConfig) {
+	t := TelemetryConfig{}
+	if rc != nil && rc.Telemetry != nil && rc.Telemetry.Content != nil {
+		v := strings.ToLower(strings.TrimSpace(*rc.Telemetry.Content))
+		switch v {
+		case "off", "ref", "full":
+			t.Content = v
+		default:
+			slog.Warn("[telemetry] content 取值不认识，按未设置处理",
+				"value", *rc.Telemetry.Content, "expected", "off / ref / full")
+		}
+	}
+	cfg.Telemetry = t
 }
 
 // sortedKeys 让 map 迭代有确定顺序（告警与测试输出可预期）。

@@ -337,6 +337,16 @@ func PersistLLMTimeout(path string, d time.Duration) error {
 	return SetKeyInSection(path, "llm", "timeout", tomlBasicString(FormatLLMTimeout(d)))
 }
 
+// PersistTelemetryContent 把 OTel trace 的消息体上报档位（off | ref | full）写回
+// [telemetry] content。段不存在时 SetKeyInSection 会在文件末尾追加段头（注释不动）。
+func PersistTelemetryContent(path, mode string) error {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode != "off" && mode != "ref" && mode != "full" {
+		return fmt.Errorf("config: invalid telemetry content mode %q (want off|ref|full)", mode)
+	}
+	return SetKeyInSection(path, "telemetry", "content", tomlBasicString(mode))
+}
+
 // WriteCompression 写 [compression] 段的两个数值旋钮（与 level 同段，段本身不动）。
 //
 // 语义与 WriteFirstRun 的 LLMTimeout 一致：<=0 = 取代码默认，因此**永不写 0** ——

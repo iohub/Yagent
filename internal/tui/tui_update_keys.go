@@ -151,6 +151,11 @@ func (m *model) handleDialogStackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) 
 				m.dialogStack.Pop()
 				return m, m.showCompressionDialog(), true
 			}
+			// 设置项：OTel trace 消息体上报档位（[telemetry] content）。同上必须早 return。
+			if target == telemetryContentTarget {
+				m.dialogStack.Pop()
+				return m, m.showTelemetryContentDialog(), true
+			}
 			if target == "global" {
 				m.pendingModelTarget = ""
 			} else {
@@ -421,6 +426,25 @@ func (m *model) handleDialogStackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) 
 		}
 		switch key {
 		case "esc", "q", "Q":
+			m.dialogStack.Pop()
+			return m, nil, true
+		}
+		return m, nil, true
+
+	case *components.TelemetryContentDialog:
+		_, cmd := d.Update(msg)
+		if cmd != nil {
+			return m, cmd, true
+		}
+		// 非空 Selected = 用户确认了档位：应用（Space 才持久化）后关闭。
+		if d.Selected != "" {
+			m.applyTelemetryContent(d.Selected, d.Persist)
+			m.dialogStack.Pop()
+			return m, nil, true
+		}
+		switch key {
+		case "esc", "q", "Q":
+			d.Selected = ""
 			m.dialogStack.Pop()
 			return m, nil, true
 		}

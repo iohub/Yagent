@@ -11,6 +11,7 @@ import (
 	"yagent/internal/http"
 	"yagent/internal/llm"
 	"yagent/internal/pause"
+	"yagent/internal/telemetry"
 	"yagent/internal/tui/components"
 
 	tea "charm.land/bubbletea/v2"
@@ -255,6 +256,10 @@ const timeoutTarget = "timeout"
 // compressionTarget 是模型设置面板中"压缩阈值"行的哨兵 Target 值（同上，选中它弹压缩对话框）。
 const compressionTarget = "compression"
 
+// telemetryContentTarget 是模型设置面板中"trace 消息体上报档位"行的哨兵 Target 值（同上，
+// 选中它弹内容档位对话框，而不是 provider 选择器）。
+const telemetryContentTarget = "telemetry_content"
+
 // compressionThresholdLabel 把 [compression] context_compression_threshold 渲染成面板上的摘要：
 // <=0 = 文件里没写（或写了 <=0）= 按模型目录窗口自动解析。
 func compressionThresholdLabel(v int) string {
@@ -359,6 +364,13 @@ func (m *model) showModelSelectionDialog() tea.Cmd {
 		Target: compressionTarget,
 		Group:  components.TargetGroupSettings,
 		Model:  compressionThresholdLabel(threshold) + " / " + compressionKeepLabel(keepTokens),
+	})
+	// 设置项：OTel trace 消息体上报档位（三态 off / ref / full）。model 列显示**进程内**
+	// 当前生效值（运行期 override 优先，见 telemetry.ContentModeValue 的优先级注释）。
+	entries = append(entries, components.ConfigEntry{
+		Target: telemetryContentTarget,
+		Group:  components.TargetGroupSettings,
+		Model:  telemetry.ContentModeValue().String(),
 	})
 	dialog := components.NewAgentSelectDialog(entries)
 	dialog.SetBounds(m.termWidth, m.termHeight)
@@ -500,6 +512,61 @@ func (m *model) applyLLMTimeout(d time.Duration, persist bool) {
 		return
 	}
 	logStatus("status", fmt.Sprintf("LLM call timeout set to %s (runtime only — LLM client not available)", config.FormatLLMTimeout(d)))
+}
+
+// showTelemetryContentDialog 打开 trace 消息体上报档位对话框：游标落在当前生效值上，
+// Enter 仅运行时应用、Space 应用并持久化到 config.toml 的 [telemetry] content。
+func (m *model) showTelemetryContentDialog() tea.Cmd {
+	d := components.NewTelemetryContentDialog(telemetry.ContentModeValue().String())
+	d.SetBounds(m.termWidth, m.termHeight)
+	m.dialogStack.Push(d)
+	return nil
+}
+
+// applyTelemetryContent 应用内容档位并写日志：① 运行期生效（telemetry 包的原子 override，
+// 写入点每次调用都查 ContentModeValue()，所以立刻生效）→ ② persist=true 时写回 config.toml。
+func (m *model) applyTelemetryContent(mode string, persist bool) {
+	logStatus := func(kind, content string) {
+		m.logEntries = append(m.logEntries, logEntry{
+			timestamp: time.Now(),
+			eventType: kind,
+			content:   content,
+		})
+		m.appendLogEntry(&m.logEntries[len(m.logEntries)-1])
+	}
+	var client *llm.Client
+	if m.assistant != nil {
+		client = m.assistant.GetClient()
+	}
+
+	// 1) 运行时生效：不依赖 client（telemetry 包是全局单例），client 只负责内存配置那一步。
+	if client != nil {
+		if err := client.SetTelemetryContent(mode); err != nil {
+			logStatus("error", fmt.Sprintf("Telemetry content mode not applied: %v", err))
+			return
+		}
+	} else if mm, ok := telemetry.ParseContentMode(mode); ok {
+		telemetry.SetContentMode(mm)
+	} else {
+		logStatus("error", fmt.Sprintf("Telemetry content mode not applied: invalid mode %q", mode))
+		return
+	}
+
+	// 2) persist=false：仅运行时生效（如对话框 Enter），不写 config.toml
+	if !persist {
+		logStatus("status", fmt.Sprintf("Telemetry trace content set to %s (runtime only)", mode))
+		return
+	}
+
+	if client != nil {
+		if err := client.PersistTelemetryContent(mode); err != nil {
+			logStatus("status", fmt.Sprintf("Telemetry trace content set to %s (runtime only — not persisted: %v)", mode, err))
+			return
+		}
+		logStatus("status", fmt.Sprintf("Telemetry trace content set to %s (persisted to config.toml)", mode))
+		return
+	}
+	logStatus("status", fmt.Sprintf("Telemetry trace content set to %s (runtime only — LLM client not available)", mode))
 }
 
 // showCompressionDialog 打开 [compression] 两个数值旋钮的对话框：两格按**原始 TOML**现状预填

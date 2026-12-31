@@ -65,7 +65,7 @@ func artifactFiles(t *testing.T, root string) []string {
 	return files
 }
 
-// TestAttachChatContentOff：off 是显式降级档（默认已是 full），什么都不写。
+// TestAttachChatContentOff：off 是默认档（不上报消息体），什么都不写。
 func TestAttachChatContentOff(t *testing.T) {
 	initTestTelemetryWithContent(t, "off")
 	root := useTestContentStore(t)

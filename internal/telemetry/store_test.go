@@ -224,31 +224,32 @@ func TestInitReentrant(t *testing.T) {
 }
 
 func TestContentModeValue(t *testing.T) {
-	// 默认值自「agx 直读 trace」起是 full：env 置空时正文内联进 span。
+	// 默认值是 off：不上报消息体（正文会让 trace 文件迅速膨胀）。
 	t.Setenv("YAGENT_TELEMETRY", "off")
 	t.Setenv("YAGENT_TELEMETRY_CONTENT", "")
+	t.Cleanup(ResetContentMode)
 
 	if err := Init(Config{Dir: t.TempDir()}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	if got := ContentModeValue(); got != ContentFull {
-		t.Fatalf("默认内容级别应为 full，得到 %v", got)
-	}
-
-	// 显式写 off 仍能把正文关掉（隐私口径不能被默认值改没）。
-	t.Setenv("YAGENT_TELEMETRY_CONTENT", "off")
-	if err := Init(Config{Dir: t.TempDir()}); err != nil {
-		t.Fatalf("Init env off: %v", err)
-	}
 	if got := ContentModeValue(); got != ContentOff {
-		t.Fatalf("env off 得到 %v", got)
+		t.Fatalf("默认内容级别应为 off，得到 %v", got)
 	}
 
-	if err := Init(Config{Dir: t.TempDir(), Content: ContentRef}); err != nil {
-		t.Fatalf("Init ref: %v", err)
+	// 显式写 ref / full 才采集正文。
+	t.Setenv("YAGENT_TELEMETRY_CONTENT", "ref")
+	if err := Init(Config{Dir: t.TempDir()}); err != nil {
+		t.Fatalf("Init env ref: %v", err)
 	}
 	if got := ContentModeValue(); got != ContentRef {
-		t.Fatalf("显式 ContentRef 得到 %v", got)
+		t.Fatalf("env ref 得到 %v", got)
+	}
+
+	if err := Init(Config{Dir: t.TempDir(), Content: ContentFull}); err != nil {
+		t.Fatalf("Init full: %v", err)
+	}
+	if got := ContentModeValue(); got != ContentFull {
+		t.Fatalf("显式 ContentFull 得到 %v", got)
 	}
 
 	t.Setenv("YAGENT_TELEMETRY_CONTENT", "full")

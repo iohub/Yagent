@@ -128,6 +128,10 @@ func labelsOf(t *testing.T, metric map[string]any) map[string]any {
 // TestTracingEngine_ChatSpanAndMetrics：一次成功调用的 span 属性与指标全量断言。
 func TestTracingEngine_ChatSpanAndMetrics(t *testing.T) {
 	dir := setupTelemetry(t)
+	// 正文属性要显式开：默认档位是 off（不上报消息体），本用例断言 prompt.N /
+	// completion.N 这组正文键，所以把运行期 override 拨到 full（用完复位，避免污染其他用例）。
+	telemetry.SetContentMode(telemetry.ContentFull)
+	t.Cleanup(telemetry.ResetContentMode)
 
 	inner := scripted.NewForIdentity("coding", []scripted.Step{
 		func(messages []llm.Message, tools []llm.ToolDef) *llm.Response {
@@ -190,7 +194,7 @@ func TestTracingEngine_ChatSpanAndMetrics(t *testing.T) {
 		genai.AttrUsageCacheReadTokens:     int64(3),
 		genai.AttrUsageCacheCreationTokens: int64(2),
 		genai.AttrResponseFinishReasons:    []any{"stop"},
-		// 扁平数组键（agx 读这一组）：默认内容级别 full。
+		// 扁平数组键（agx 读这一组）：本用例显式把内容档位拨到 full。
 		genai.AttrPromptPrefix + "0" + genai.AttrRoleSuffix:        string(llm.RoleUser),
 		genai.AttrPromptPrefix + "0" + genai.AttrContentSuffix:     "hi",
 		genai.AttrCompletionPrefix + "0" + genai.AttrRoleSuffix:    string(llm.RoleAssistant),
