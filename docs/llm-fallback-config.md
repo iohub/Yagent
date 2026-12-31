@@ -7,9 +7,10 @@
 当主 LLM Provider 因限流（429）、服务器故障（5xx）、网络超时等原因调用失败时，Yagent 会自动把请求切换到
 备选 Provider，保障 Agent 任务不中断。
 
-> ⚠️ **已知缺口（当前构建）**：`internal/llm/llm.go:396` 仍用内部字段 `Config.LLM.EnableFallback`
-> 判定是否包 `FallbackEngine`，而该字段在 schema v2 之后没有任何配置入口（只有 `defaults.go` 写它，
-> 值为 `false`）。所以**本文描述的 fallback 行为目前不会真正生效**，等代码侧修复。
+> **关于 `EnableFallback`**：`internal/llm/llm.go` 用它做 failover 的总闸门，但它**不是配置项**
+> （没有 TOML 键）——加载期 `normalizeLLM`（`internal/config/raw.go` 的 `anyFallbackProviders`）
+> 从「任一 provider 配了非空 `fallback_providers`」推导出它。所以**配了 `fallback_providers`
+> 就等于启用了 failover**，不需要也不能再写别的开关。
 
 ---
 

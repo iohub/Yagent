@@ -593,10 +593,11 @@ points: `SetRoutingMode`, `GetRouteSnapshot`.
 | `provider_error.go` | provider error classification, used by the compression predicate (`CompactionReasonProviderError`) and by the Director's `planner_provider_error.go` |
 | `inflight.go` | process-wide in-flight request cap `max_in_flight_requests` (default 8; retries and streams both hold a slot) |
 
-> ⚠️ **Known gap**: `[llm] enable_fallback` is gone from the schema, but `internal/llm/llm.go` still
-> decides whether to wrap a `FallbackEngine` on the internal field `Config.LLM.EnableFallback`, which
-> now only ever takes the `defaults.go` value `false` — so a configured `fallback_providers` list has
-> no effect. Waiting for a code-side fix (old→new mapping: [config-guide.md](./config-guide.md) §7).
+> `[llm] enable_fallback` is gone from the schema, but `Config.LLM.EnableFallback` remains an
+> **internal** field (`internal/llm/llm.go:396` uses it as the gate) with no TOML key of its own:
+> `normalizeLLM` (`anyFallbackProviders` in `internal/config/raw.go`) derives it from the provider
+> lists — **a non-empty `fallback_providers` on any provider turns failover on**. No extra switch is
+> (or can be) written; old→new mapping: [config-guide.md](./config-guide.md) §7.
 
 ### 5.5 Model Catalog models.json
 

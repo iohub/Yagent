@@ -73,6 +73,61 @@ type FallbackProvider struct {
 	Weight   int    `toml:"weight"`
 }
 
+// UnmarshalTOML 是 fallback_providers 两种写法的唯一解码入口：
+//
+//	fallback_providers = ["deepseek_v4_pro"]                          # 短写：裸字符串
+//	fallback_providers = [{ provider = "deepseek_v4_pro", weight = 10 }] # 全写：内联表
+//
+// toml.Decoder 里 Unmarshaler 优先于 encoding.TextUnmarshaler，所以短写字符串也会走到
+// 这里（data 是 string）——直接复用 UnmarshalText，短写的解析只有那一处。
+// 不实现本方法时全写会解码失败："TOML value has type map[string]any; destination has
+// type primitive (string-like)"（TextUnmarshaler 被套到了内联表上）。
+func (fp *FallbackProvider) UnmarshalTOML(v any) error {
+	switch x := v.(type) {
+	case string:
+		return fp.UnmarshalText([]byte(x))
+	case map[string]any:
+		*fp = FallbackProvider{}
+		for key, raw := range x {
+			switch strings.ToLower(strings.TrimSpace(key)) {
+			case "provider":
+				name, ok := raw.(string)
+				if !ok {
+					return fmt.Errorf("fallback_providers 表项的 provider 必须是字符串，实际是 %T", raw)
+				}
+				fp.Provider = strings.TrimSpace(name)
+			case "weight":
+				w, ok := fallbackWeight(raw)
+				if !ok {
+					return fmt.Errorf("fallback_providers 表项的 weight 必须是整数，实际是 %v (%T)", raw, raw)
+				}
+				fp.Weight = w
+			default:
+				return fmt.Errorf("fallback_providers 表项只认 provider / weight，多出了 %q", key)
+			}
+		}
+		if fp.Provider == "" {
+			return fmt.Errorf("fallback_providers 表项缺少 provider（%v）", x)
+		}
+		return nil
+	default:
+		return fmt.Errorf("fallback_providers 只支持字符串或 { provider, weight } 表，实际是 %T", v)
+	}
+}
+
+// fallbackWeight 把 TOML 解出来的整数归一成 int。toml 库给的是 int64；int 留给
+// 程序里手工构造的 map（测试 / 上一版 UnmarshalTOML 的调用方）。
+func fallbackWeight(raw any) (int, bool) {
+	switch w := raw.(type) {
+	case int64:
+		return int(w), true
+	case int:
+		return w, true
+	default:
+		return 0, false
+	}
+}
+
 func (fp *FallbackProvider) UnmarshalText(text []byte) error {
 	fp.Provider = string(text)
 	fp.Weight = 0

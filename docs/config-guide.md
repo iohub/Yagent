@@ -227,10 +227,11 @@ Listed on the provider itself. There is no global switch any more: `enable_fallb
 `fallback_max_retries` are removed — whether there is a fallback is decided by whether the provider
 lists one, and the fallback reuses `max_retries`.
 
-> ⚠️ **Known gap in the current build**: `internal/llm/llm.go:396` still gates the `FallbackEngine` on the
-> internal `Config.LLM.EnableFallback` field, which the TOML schema can no longer set (only `defaults.go`
-> writes it, to `false`). A configured `fallback_providers` list therefore has **no effect** until that
-> code is fixed.
+`Config.LLM.EnableFallback` still exists as an **internal** field (it is the gate
+`internal/llm/llm.go` reads), but it has no TOML key: the loader derives it from the provider lists
+— `normalizeLLM` sets it to true as soon as **any** provider carries a non-empty
+`fallback_providers`. A provider with a `fallback_providers` list therefore turns failover on by
+itself; no extra switch is (or can be) written.
 
 ```toml
 [llm.providers.aliyun]

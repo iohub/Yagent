@@ -552,10 +552,11 @@ TUI 可在运行期切换并把该行写回配置。`app` 侧入口：`SetRoutin
 | `provider_error.go` | provider 错误归类，供压缩判据（`CompactionReasonProviderError`）与 Director 的 `planner_provider_error.go` 使用 |
 | `inflight.go` | 全进程在飞请求上限 `max_in_flight_requests`（默认 8；重试与流式都占槽） |
 
-> ⚠️ **已知缺口**：`[llm] enable_fallback` 已从 schema 删除，但 `internal/llm/llm.go` 仍以内部字段
-> `Config.LLM.EnableFallback` 判定是否包 `FallbackEngine`，而该字段现在只会取 `defaults.go` 的 `false`
-> —— 配了 `fallback_providers` 也**不会真正生效**。待代码侧修（旧→新对照见
-> [config-guide.md](./config-guide.md) §7）。
+> `[llm] enable_fallback` 已从 schema 删除，但 `Config.LLM.EnableFallback` 仍是内部字段
+> （`internal/llm/llm.go:396` 用它做总闸门），只是不再有 TOML 键：`normalizeLLM`
+> （`internal/config/raw.go` 的 `anyFallbackProviders`）从「任一 provider 配了非空
+> `fallback_providers`」推导它 —— **配了 `fallback_providers` 即自动启用 failover**
+> （旧→新对照见 [config-guide.md](./config-guide.md) §7）。
 
 ### 5.5 模型目录 models.json
 

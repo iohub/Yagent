@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/BurntSushi/toml"
 )
 
 // 三级 provider 覆盖是"哪一个模型在跟用户说话"的唯一决定者。它出错的表现不是
@@ -230,7 +232,8 @@ func fallbackNames(fs []FallbackProvider) string {
 }
 
 // fallback_providers = ["deepseek"] 的字符串形式与 { provider=..., weight=... }
-// 的表形式共用一个类型，靠 UnmarshalText 支持前者。
+// 的表形式共用一个类型：短写走 UnmarshalText，全写走 UnmarshalTOML（内联表解不成
+// 字符串，只能自己接 map[string]any）。
 func TestFallbackProviderUnmarshalText(t *testing.T) {
 	var fp FallbackProvider
 	if err := fp.UnmarshalText([]byte("mimo")); err != nil {
@@ -239,6 +242,101 @@ func TestFallbackProviderUnmarshalText(t *testing.T) {
 	if fp.Provider != "mimo" || fp.Weight != 0 {
 		t.Errorf("解析结果 = %+v, want Provider=mimo Weight=0", fp)
 	}
+}
+
+// 文档（docs/config-guide.md §4.5、docs/llm-fallback-config.md）同时给出了短写与全写两种
+// 写法，所以解码器两条路都得真的通。只实现 UnmarshalText 时全写会在加载期直接失败：
+// "TOML value has type map[string]any; destination has type primitive (string-like)"。
+func TestFallbackProvidersDecodeBothForms(t *testing.T) {
+	body := `[llm]
+use_provider = "main"
+
+[llm.providers.main]
+model = "m-main"
+api_base_url = "http://127.0.0.1:1"
+api_key = "k"
+fallback_providers = [
+    "plain",
+    { provider = "other", weight = 10 },
+    { provider = "third", weight = 5 },
+]
+
+[llm.providers.other]
+model = "m-other"
+api_base_url = "http://127.0.0.1:1"
+api_key = "k"
+
+[llm.providers.third]
+model = "m-third"
+api_base_url = "http://127.0.0.1:1"
+api_key = "k"
+
+[llm.providers.plain]
+model = "m-plain"
+api_base_url = "http://127.0.0.1:1"
+api_key = "k"
+`
+	cfg, err := LoadFromFile(writeCfg(t, body))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	got := cfg.Global.LLM.Providers["main"].FallbackProviders
+	want := []FallbackProvider{
+		{Provider: "plain", Weight: 0},  // 短写：裸字符串，weight 归零
+		{Provider: "other", Weight: 10}, // 全写：内联表
+		{Provider: "third", Weight: 5},  // 同上，顺序按书写保留
+	}
+	if len(got) != len(want) {
+		t.Fatalf("解出 %d 条 fallback_providers，want %d: %+v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("fallback_providers[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	// 权重必须在排序时真的被看到：装了 weight 后高权重要排前面。
+	all := cfg.Global.LLM.Providers
+	main := all["main"]
+	if names := fallbackNames(main.GetSortedFallbackProviders(all)); names != "other,third,plain" {
+		t.Errorf("带权重的解码结果排序 = %s, want other,third,plain", names)
+	}
+}
+
+// 全写写错时必须是加载期可读的报错，而不是静默解成空 provider（空名字会让
+// FallbackEngine 拿不到配置又没有任何提示）。
+func TestFallbackProviderTableErrors(t *testing.T) {
+	cases := map[string]struct {
+		entry string
+		want  string
+	}{
+		"缺 provider":     {`{ weight = 3 }`, "缺少 provider"},
+		"多了不认识的键":        {`{ provider = "a", wieght = 3 }`, "只认 provider / weight"},
+		"weight 不是整数":    {`{ provider = "a", weight = "high" }`, "weight 必须是整数"},
+		"provider 不是字符串": {`{ provider = 1 }`, "provider 必须是字符串"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var fp FallbackProvider
+			err := fp.UnmarshalTOML(mustTomlTable(t, tc.entry))
+			if err == nil {
+				t.Fatalf("entry %s 解成了 %+v，want error 含 %q", tc.entry, fp, tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %v, want 含 %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// mustTomlTable 把 "{ provider = \"a\" }" 这样的内联表真正过一遍 toml 解码器，
+// 拿到的东西与生产路径传给 UnmarshalTOML 的完全一致（整数是 int64）。
+func mustTomlTable(t *testing.T, inline string) any {
+	t.Helper()
+	var doc map[string]any
+	if _, err := toml.Decode("entry = "+inline+"\n", &doc); err != nil {
+		t.Fatalf("解析内联表 %s: %v", inline, err)
+	}
+	return doc["entry"]
 }
 
 // ---------- routing ----------
