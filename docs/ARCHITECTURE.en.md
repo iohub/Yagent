@@ -712,7 +712,7 @@ Scope: Director and Repo / Coding / DevOps / Browser; **Chat and Meta are never 
 |---|---|---|---|
 | 1: rule truncation | soft threshold | truncate over-budget tool results by `Trunc` priority (keeping `tool_result_keep_tokens`, default 200 tokens) | `compressor.go` + `truncate_results.go` |
 | 2: emergency compression | hard threshold | LLM-summarize the Thinklink Thought & Plan blocks and replace the history | `emergency.go` |
-| 3: ultimate compression | hard threshold + switch + non-empty thinklink store | **rebuild** the context from the thinklink journal (keeping `ultimate_compression_keep_plans` Thought & Plan blocks, 0 = keep all) | `compressor.go` + `internal/thinklink` |
+| 3: ultimate compression | hard threshold + switch + non-empty thinklink store | **rebuild** the context from the thinklink journal (keeping all Thought & Plan blocks, decremented one by one by the loop guard when over budget) | `compressor.go` + `internal/thinklink` |
 
 ### 8.3 Switches and Parameters
 
@@ -723,10 +723,10 @@ Scope: Director and Repo / Coding / DevOps / Browser; **Chat and Meta are never 
 | `[agent] tool_result_max_tokens` | write-side budget for a single tool result (default 4000; beyond that it lands in an artifact) |
 
 The whole `[enhanced_commander]` section is gone (`enable_context_compression` /
-`context_compression_threshold` / `tool_result_keep_tokens` / `enable_ultimate_compression` /
-`ultimate_compression_keep_plans` no longer exist): `level` folds into two booleans (see
+`context_compression_threshold` / `tool_result_keep_tokens` / `enable_ultimate_compression` no longer
+exist, together with the earlier-removed tier-3 keep-count key): `level` folds into two booleans (see
 `normalizeCompression` in `internal/config/raw.go`) and the rest take the `internal/compression` code
-defaults (soft threshold 256000, tier-1 keeps 200 tokens, keep_plans 0 = keep all).
+defaults (soft threshold 256000, tier-1 keeps 200 tokens).
 
 ---
 

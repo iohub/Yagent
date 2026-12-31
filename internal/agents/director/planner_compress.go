@@ -148,7 +148,7 @@ func (p *Planner) applyContextCompression(ctx context.Context, messages []llm.Me
 
 	if p.cfg.Compression.UltimateEnabled && p.cfg.Journal != nil && compression.OverThreshold(messages, measured, hard) {
 		audit.entryEstimate() // 同上：第二档没触发时列表还是入口那一份
-		newMessages, ultStats := p.cfg.Compressor.ApplyUltimate(messages, hard, mem, p.cfg.Compression.UltimateKeepPlans)
+		newMessages, ultStats := p.cfg.Compressor.ApplyUltimate(messages, hard, mem)
 		messages = newMessages
 		measured = compression.Prefix{} // 同 emergency：列表被重建
 		if p.cfg.Publisher != nil && ultStats != nil {

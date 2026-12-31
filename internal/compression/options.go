@@ -4,8 +4,8 @@ package compression
 //
 // 存在的理由：同一组语义曾经在 ExecutorConfig 与 PlannerConfig 里各写一份、还各用一套名字
 // （EnableContextCompression / CompressEnable、ContextCompressionThreshold / CompressThreshold、
-// ToolResultKeepTokens / CompressKeepTokens、EnableUltimateCompression / UltimateCompressEnable、
-// UltimateKeepPlans / UltimateCompressKeepPlans），装配层因此要复制两遍。两份同形配置必然漂移
+// ToolResultKeepTokens / CompressKeepTokens、EnableUltimateCompression / UltimateCompressEnable），
+// 装配层因此要复制两遍。两份同形配置必然漂移
 // （根 AGENTS.md §11 坑 33），所以这里只留一份，命名保持中性、不偏向任何一侧循环。
 //
 // 字段与 [enhanced_commander] 的对应关系只由 internal/agents 的
@@ -13,8 +13,7 @@ package compression
 //
 // 零值语义：**全部零值 = 不覆盖，走 compression 包既有的兜底**。
 //   - Threshold == 0 → ResolveThreshold 回落到模型目录窗口或 DefaultContextCompressionThreshold；
-//   - KeepTokens == 0 → 调用方回落到 DefaultToolResultKeepTokens；
-//   - UltimateKeepPlans == 0 → ApplyUltimate 全部保留。
+//   - KeepTokens == 0 → 调用方回落到 DefaultToolResultKeepTokens。
 //
 // 因此这里刻意**不**重复一套默认值：默认值在 threshold.go / truncate_results.go 已经各有一份，
 // 在这里再抄一份就是第二个真相。
@@ -29,9 +28,10 @@ type Options struct {
 	// UltimateEnabled 是第三档（从 ThinkLink/timeline 重建上下文）的开关。
 	// 第三档还需要第二个条件：重建原料非 nil（子 Agent 侧 ThinkLinkJournal、
 	// Director 侧 Journal），两侧一致。
+	//
+	// 第三档没有"保留数量上限"配置项：默认保留全部 Thought & Plan 块，
+	// 超预算时由 ApplyUltimate 的循环保护逐步递减（见 compressor.go）。
 	UltimateEnabled bool
-	// UltimateKeepPlans 是第三档保留的 Thought & Plan 块数上限；0 = 全部保留。
-	UltimateKeepPlans int
 }
 
 // DefaultOptions 返回"什么都不覆盖"的选项：压缩关闭、其余走 compression 包既有兜底。

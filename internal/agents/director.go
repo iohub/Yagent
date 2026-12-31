@@ -1196,8 +1196,7 @@ func (a *DirectorAgent) applyEmergencyCompression(ctx context.Context, messages 
 type UltimateCompressionStats = compression.UltimateCompressionStats
 
 func (a *DirectorAgent) applyUltimateCompression(messages []llm.Message, threshold int) ([]llm.Message, *UltimateCompressionStats) {
-	return a.compressor.ApplyUltimate(messages, threshold, a.currentMemory,
-		compressionOptionsFromConfig(a.EnhancedCommanderCfg).UltimateKeepPlans)
+	return a.compressor.ApplyUltimate(messages, threshold, a.currentMemory)
 }
 
 func validateAndRepairToolCallPairs(messages []llm.Message) []llm.Message {

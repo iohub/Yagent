@@ -1007,16 +1007,16 @@ type EnhancedCommanderConfig struct {
 	// 两个布尔由 normalizeConfig 折算好，读字段就是读生效值，不再需要存在性标记。
 	EnableContextCompression bool `toml:"enable_context_compression" json:"enable_context_compression"`
 
-	// 以下三个键已从 TOML 删除（Config 字段保留，供 internal/agents 与 internal/compression 读取）；
+	// 以下两个键已从 TOML 删除（Config 字段保留，供 internal/agents 与 internal/compression 读取）；
 	// 0 表示"取代码默认"：阈值由 compression.ResolveThresholds 按模型窗口解析，
-	// ToolResultKeepTokens 由 validate 回填 200，keep_plans 0 = 不限制保留数量。
+	// ToolResultKeepTokens 由 validate 回填 200。
 	ContextCompressionThreshold int `toml:"context_compression_threshold" json:"context_compression_threshold"`
 
 	ToolResultKeepTokens int `toml:"tool_result_keep_tokens" json:"tool_result_keep_tokens"`
 
+	// EnableUltimateCompression 是第三档（终极压缩）开关；它不保留数量上限，
+	// 默认保留全部 Thought & Plan 块（超预算时由 ApplyUltimate 的循环保护递减）。
 	EnableUltimateCompression bool `toml:"enable_ultimate_compression" json:"enable_ultimate_compression"`
-
-	UltimateCompressionKeepPlans int `toml:"ultimate_compression_keep_plans" json:"ultimate_compression_keep_plans"`
 
 	// compressionLevelDefined 记录 [compression] level 是否已经被 normalizeCompression 折算成
 	// 上面两个布尔。未导出：它不是一个可配置项，只是存在性标记（BurntSushi/toml 忽略未导出字段）。

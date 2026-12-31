@@ -13,23 +13,21 @@ import (
 // 编译器不会响、现有行为测试也不会响（表现只是那项配置在执行层静默失效）—— 那正是本次
 // 单源化要消除的漂移（根 AGENTS.md §11 坑 33）。
 //
-// 五个字段各取互不相同的值：任何一条映射接错行也会被抓住。
+// 四个字段各取互不相同的值：任何一条映射接错行也会被抓住。
 func TestCompressionOptionsFromConfig_MapsEveryConfigField(t *testing.T) {
 	ec := config.EnhancedCommanderConfig{
-		EnableContextCompression:     true,
-		ContextCompressionThreshold:  1234,
-		ToolResultKeepTokens:         56,
-		EnableUltimateCompression:    true,
-		UltimateCompressionKeepPlans: 789,
+		EnableContextCompression:    true,
+		ContextCompressionThreshold: 1234,
+		ToolResultKeepTokens:        56,
+		EnableUltimateCompression:   true,
 	}
 
 	got := compressionOptionsFromConfig(ec)
 	want := compression.Options{
-		Enabled:           true,
-		Threshold:         1234,
-		KeepTokens:        56,
-		UltimateEnabled:   true,
-		UltimateKeepPlans: 789,
+		Enabled:         true,
+		Threshold:       1234,
+		KeepTokens:      56,
+		UltimateEnabled: true,
 	}
 	if got != want {
 		t.Errorf("compressionOptionsFromConfig() = %+v, want %+v", got, want)

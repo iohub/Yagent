@@ -409,8 +409,8 @@ func normalizeTools(cfg *Config, rc *rawConfig) {
 }
 
 // normalizeCompression 把 [compression] level 折成 EnhancedCommanderConfig 的两个布尔
-// （被删掉的三个键——context_compression_threshold / tool_result_keep_tokens /
-// ultimate_compression_keep_plans——保持零值，由 internal/compression 的兜底解析）。
+// （被删掉的两个键——context_compression_threshold / tool_result_keep_tokens——保持零值，
+// 由 internal/compression 的兜底解析）。
 func normalizeCompression(cfg *Config, rc *rawConfig) {
 	level := strings.ToLower(strings.TrimSpace(compressionLevel(rc)))
 	ec := EnhancedCommanderConfig{}

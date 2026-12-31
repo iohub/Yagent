@@ -104,11 +104,10 @@ func (c *ContextCompressor) ApplyEmergency(ctx context.Context, messages []llm.M
 //   - 循环保护：若重建后的输入自身仍超预算，逐步减少保留的 T&P 块数量
 //     （保留最近 N-1、N-2……直至只留用户原始输入），仍超限则对重建内容做硬截断，
 //     确保重建后必然低于阈值，绝不进入死循环；
-//   - keepPlansLimit：配置指定的 T&P 块保留数量上限（0=全部保留），
-//     每次调用时传入，保持配置的动态语义。
+//   - 保留数量没有配置项：起点恒为全部 T&P 块，只有循环保护会把它降下来。
 //
 // 逻辑逐字搬迁自 DirectorAgent.applyUltimateCompression（依赖改为注入形式）。
-func (c *ContextCompressor) ApplyUltimate(messages []llm.Message, threshold int, mem *memory.ConversationMemory, keepPlansLimit int) ([]llm.Message, *UltimateCompressionStats) {
+func (c *ContextCompressor) ApplyUltimate(messages []llm.Message, threshold int, mem *memory.ConversationMemory) ([]llm.Message, *UltimateCompressionStats) {
 	originalTokens := EstimateMessagesTokens(messages)
 
 	// system（非 user）消息原样保留，不计入 user 内容预算
@@ -127,10 +126,6 @@ func (c *ContextCompressor) ApplyUltimate(messages []llm.Message, threshold int,
 
 	totalPlans := c.thinkLink.Count(thinklink.KindThoughtPlan)
 	keep := totalPlans
-	// 配置指定保留数量上限时，取配置值与全部数量的较小值（0=全部保留）
-	if cfgKeep := keepPlansLimit; cfgKeep > 0 && cfgKeep < keep {
-		keep = cfgKeep
-	}
 
 	// 循环保护：从 keep 开始逐步递减；keep==0（只留用户原始输入）仍超限时硬截断兜底
 	var prompt string

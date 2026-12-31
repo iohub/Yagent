@@ -259,7 +259,7 @@ func TestCompressorApplyEmergencyNilMemory(t *testing.T) {
 // ─── 组 2:ApplyUltimate ─────────────────────────────────────────────────────
 
 // newUltimateFixtures 构造带 fake thinklink（2 plans + 1 user input）的压缩组件与 memory。
-// 保留数量上限（keepPlansLimit）是 ApplyUltimate 的入参，不属于夹具，由各自用例直接传。
+// 保留数量没有配置入口：ApplyUltimate 恒从全部 T&P 块起步，只有超预算时的循环保护会递减。
 func newUltimateFixtures(t *testing.T) (*ContextCompressor, *fakeThinkLink, *memory.ConversationMemory, []llm.Message) {
 	t.Helper()
 	engine := newCompressorTestEngine()
@@ -284,7 +284,7 @@ func newUltimateFixtures(t *testing.T) (*ContextCompressor, *fakeThinkLink, *mem
 func TestCompressorApplyUltimateRebuildContext(t *testing.T) {
 	c, store, mem, msgs := newUltimateFixtures(t)
 
-	out, stats := c.ApplyUltimate(msgs, 100000, mem, 0)
+	out, stats := c.ApplyUltimate(msgs, 100000, mem)
 
 	if len(out) != 2 {
 		t.Fatalf("len(out) = %d, want 2", len(out))
@@ -328,7 +328,7 @@ func TestCompressorApplyUltimateTinyBudgetHardTruncates(t *testing.T) {
 	// threshold=1:远小于重建提示的固有体积 → 递减到 0 后硬截断兜底
 	c, store, mem, msgs := newUltimateFixtures(t)
 
-	out, stats := c.ApplyUltimate(msgs, 1, mem, 0)
+	out, stats := c.ApplyUltimate(msgs, 1, mem)
 
 	if stats.Truncated != true {
 		t.Errorf("stats.Truncated = %v, want true (tiny budget hard-truncates)", stats.Truncated)
@@ -345,33 +345,11 @@ func TestCompressorApplyUltimateTinyBudgetHardTruncates(t *testing.T) {
 	}
 }
 
-// TestCompressorApplyUltimateKeepPlansLimit 配置指定保留数量上限（0=全部保留）时，
-// 取配置值与全部数量的较小值。
-func TestCompressorApplyUltimateKeepPlansLimit(t *testing.T) {
-	c, store, mem, msgs := newUltimateFixtures(t)
-
-	out, stats := c.ApplyUltimate(msgs, 100000, mem, 1)
-
-	if stats.Truncated {
-		t.Errorf("stats.Truncated = true, want false (budget sufficient)")
-	}
-	if stats.KeptPlans != 1 {
-		t.Errorf("stats.KeptPlans = %d, want 1 (capped by keepPlansLimit)", stats.KeptPlans)
-	}
-	if len(store.rebuildCalls) != 1 || store.rebuildCalls[0] != 1 {
-		t.Errorf("RebuildPrompt calls = %v, want [1]", store.rebuildCalls)
-	}
-	// 上限生效时只保留最近的块（PLAN_TWO），最早的 PLAN_ONE 不出现
-	if !strings.Contains(out[1].Content, "PLAN_TWO") || strings.Contains(out[1].Content, "PLAN_ONE") {
-		t.Errorf("rebuilt content should keep only the most recent plan (PLAN_TWO), got: %q", out[1].Content)
-	}
-}
-
 // TestCompressorApplyUltimateNilMemory mem 为 nil 时跳过 memory 操作，不 panic。
 func TestCompressorApplyUltimateNilMemory(t *testing.T) {
 	c, _, _, msgs := newUltimateFixtures(t)
 
-	out, stats := c.ApplyUltimate(msgs, 100000, nil, 0)
+	out, stats := c.ApplyUltimate(msgs, 100000, nil)
 
 	if out == nil || len(out) != 2 {
 		t.Fatalf("len(out) = %d, want 2 (nil memory should not panic)", len(out))
@@ -392,7 +370,7 @@ func TestCompressorApplyUltimateZeroTotalPlans(t *testing.T) {
 	mem := memory.NewConversationMemory(10)
 	msgs := []llm.Message{{Role: llm.RoleSystem, Content: "SYSTEM_KEEP"}}
 
-	out, stats := c.ApplyUltimate(msgs, 100000, mem, 0)
+	out, stats := c.ApplyUltimate(msgs, 100000, mem)
 
 	if stats.TotalPlans != 0 || stats.KeptPlans != 0 {
 		t.Errorf("stats = total %d kept %d, want 0/0", stats.TotalPlans, stats.KeptPlans)
@@ -437,7 +415,7 @@ func TestCompressorApplyUltimateNegativeBudgetClamped(t *testing.T) {
 	c, _, mem, msgs := newUltimateFixtures(t)
 
 	// threshold=1 而 system 消息 token 已 > 1 → userBudget = 0（钳位）
-	out, stats := c.ApplyUltimate(msgs, 1, mem, 0)
+	out, stats := c.ApplyUltimate(msgs, 1, mem)
 
 	if stats.Truncated != true {
 		t.Errorf("stats.Truncated = %v, want true (negative budget clamped to 0, hard truncate)", stats.Truncated)

@@ -666,7 +666,7 @@ JSON-RPC 通道吃掉。
 |---|---|---|---|
 | 一档：规则截断 | 软阈值 | 把超预算的工具结果按 `Trunc` 优先级截断（保留 `tool_result_keep_tokens`，默认 200 token） | `compressor.go` + `truncate_results.go` |
 | 二档：紧急压缩 | 硬阈值 | 对 Thinklink 的 Thought & Plan 块做 LLM 摘要，替换历史 | `emergency.go` |
-| 三档：终极压缩 | 硬阈值 + 开关 + 非空 thinklink 存储 | 用 thinklink 日志**重建**上下文（保留 `ultimate_compression_keep_plans` 个 Thought & Plan，0 = 全保留） | `compressor.go` + `internal/thinklink` |
+| 三档：终极压缩 | 硬阈值 + 开关 + 非空 thinklink 存储 | 用 thinklink 日志**重建**上下文（保留全部 Thought & Plan 块，超预算时由循环保护逐次递减） | `compressor.go` + `internal/thinklink` |
 
 ### 8.3 开关与参数
 
@@ -677,9 +677,9 @@ JSON-RPC 通道吃掉。
 | `[agent] tool_result_max_tokens` | 单条工具结果写入侧预算（默认 4000，超则落 artifact） |
 
 旧 `[enhanced_commander]` 整节已删除（`enable_context_compression` / `context_compression_threshold` /
-`tool_result_keep_tokens` / `enable_ultimate_compression` / `ultimate_compression_keep_plans` 全都没了）：
-`level` 折成两个布尔（见 `internal/config/raw.go` 的 `normalizeCompression`），其余三项固定取
-`internal/compression` 的代码默认值（软阈值 256000、截断保留 200 token、keep_plans 0 = 全保留）。
+`tool_result_keep_tokens` / `enable_ultimate_compression` 全都没了，连同早先删除的第三档保留数量上限键）：
+`level` 折成两个布尔（见 `internal/config/raw.go` 的 `normalizeCompression`），其余两项固定取
+`internal/compression` 的代码默认值（软阈值 256000、截断保留 200 token）。
 
 ---
 

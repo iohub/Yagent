@@ -680,7 +680,7 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 					if compression.OverThreshold(messages, measured, hard) && cfg.Compression.UltimateEnabled && cfg.UltimateThinkLink != nil {
 						entryEstimate() // 同上：第二档没触发时列表还是入口那一份
 						ultCompressor := compression.NewContextCompressor(cfg.LLM, cfg.AgentName, cfg.UltimateThinkLink)
-						newMessages, ultStats := ultCompressor.ApplyUltimate(messages, hard, nil, cfg.Compression.UltimateKeepPlans)
+						newMessages, ultStats := ultCompressor.ApplyUltimate(messages, hard, nil)
 						messages = newMessages
 						measured = compression.Prefix{}
 						history = make([]llm.Message, len(messages))

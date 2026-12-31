@@ -5,8 +5,8 @@ import "testing"
 // TestDefaultOptionsIsAllZero 钉住"DefaultOptions 不许携带任何默认值"。
 //
 // 存在的理由：阈值与保留量的默认值已经各有一份真相 ——
-// ResolveThreshold（threshold.go）与 DefaultToolResultKeepTokens / UltimateKeepPlans=0
-// （truncate_results.go、ApplyUltimate）。在这里再写一遍数字，就会有两套默认值：
+// ResolveThreshold（threshold.go）与 DefaultToolResultKeepTokens（truncate_results.go）。
+// 在这里再写一遍数字，就会有两套默认值：
 // 改一处、另一处静默保留旧值，而调用方拿到的是哪个完全取决于它走哪条路径。
 // 因此 DefaultOptions 的唯一合法实现就是零值。
 func TestDefaultOptionsIsAllZero(t *testing.T) {
@@ -24,8 +24,5 @@ func TestOptionsZeroValueFallsBackToPackageDefaults(t *testing.T) {
 	}
 	if keep := DefaultOptions().KeepTokens; keep > 0 {
 		t.Errorf("零值 KeepTokens = %d, want 0（调用方据此回落到 DefaultToolResultKeepTokens=%d）", keep, DefaultToolResultKeepTokens)
-	}
-	if plans := DefaultOptions().UltimateKeepPlans; plans != 0 {
-		t.Errorf("零值 UltimateKeepPlans = %d, want 0（= 全部保留）", plans)
 	}
 }

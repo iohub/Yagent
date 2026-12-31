@@ -232,7 +232,6 @@ func TestCharacterizationApplyUltimateCompression(t *testing.T) {
 	buildAgent := func(t *testing.T) *DirectorAgent {
 		t.Helper()
 		agent := newCharDirectorAgent(t, &mockEngine{}, t.TempDir())
-		agent.EnhancedCommanderCfg.UltimateCompressionKeepPlans = 0 // 0 = 不限制保留数量
 		agent.currentMemory = memory.NewConversationMemory(10)
 		agent.currentMemory.AddHumanMessage("old stale history")
 		agent.thinkLink.AddUserInput(userTask, 1)
