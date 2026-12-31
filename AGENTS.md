@@ -236,8 +236,7 @@ getter/setter。**任何重建 Agent 引擎的地方都必须保留 `*RoutingEng
 ### 6.5 三档上下文压缩（`internal/compression`）
 
 **阈值** = `min(256000, 模型目录 limit.context × 0.75)`（目录是上限；`YAGENT_COMPRESS_THRESHOLD` 可压过）。
-旧键 `[enhanced_commander] context_compression_threshold` 与 provider 的 `context_window` 都已删除
-（schema v2），代码里的 configured 分支恒为 0。
+`[compression] context_compression_threshold` / `tool_result_keep_tokens` 就是这两个数的配置层（TUI setup 可设，0 或留空 = 取代码默认 256000 / 200）；旧段 `[enhanced_commander]` 与 provider 的 `context_window` 仍不存在（schema v2）。
 判定口径 = 上一步 provider 报的 `Usage.TotalInputTokens` 打底 + 此后新增消息的本地估算；计量缺失、还没跑过
 一步、或列表被第二/三档整段重写时必须作废。判定只有一处实现 `compression.OverThreshold`，两个循环各两处
 调用点共四处——**不要再抄 `EstimateMessagesTokens(messages) > threshold`**。总开关只有
@@ -383,7 +382,7 @@ coding = "high"
 repo = "balanced"
 
 [compression]                   # 取代整节 [enhanced_commander]
-level = "full"                  # off | soft | full
+level = "full"                  # off | soft | full（那两个数值键见 §6.5）
 
 [blackboard]  index_max_notes = 12   # **0 = 关掉索引注入**；负数/没写 = 默认
 [resume]      enable = true          # 整体退出是 YAGENT_RESUME=0

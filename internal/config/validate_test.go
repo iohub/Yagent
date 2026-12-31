@@ -335,6 +335,57 @@ func TestLoadFromFile_EnhancedCommanderSectionIsRemoved(t *testing.T) {
 	}
 }
 
+// [compression] 段的两个数值键（TUI setup 向导写的就是它们）必须真被解出来 ——
+// 否则写进文件也是"配了没用"。写了 <=0 与没写同义：保持 0，交给代码兜底。
+func TestLoadFromFile_CompressionThresholds(t *testing.T) {
+	t.Run("写了正数", func(t *testing.T) {
+		cfg, err := LoadFromFile(writeCfg(t, twoProviders+
+			"[compression]\nlevel = \"soft\"\ncontext_compression_threshold = 300000\ntool_result_keep_tokens = 500\n"))
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if got := cfg.EnhancedCommander.ContextCompressionThreshold; got != 300000 {
+			t.Errorf("ContextCompressionThreshold = %d, want 300000", got)
+		}
+		if got := cfg.EnhancedCommander.ToolResultKeepTokens; got != 500 {
+			t.Errorf("ToolResultKeepTokens = %d, want 500", got)
+		}
+		// 同段的 level 折换不受影响：soft = 只开工具结果压缩。
+		if !cfg.EnhancedCommander.EnableContextCompression || cfg.EnhancedCommander.EnableUltimateCompression {
+			t.Errorf("level=\"soft\" 折成了 (%v,%v), want (true,false)",
+				cfg.EnhancedCommander.EnableContextCompression, cfg.EnhancedCommander.EnableUltimateCompression)
+		}
+	})
+
+	t.Run("写了零与没写同义", func(t *testing.T) {
+		cfg, err := LoadFromFile(writeCfg(t, twoProviders+
+			"[compression]\nlevel = \"full\"\ncontext_compression_threshold = 0\ntool_result_keep_tokens = 0\n"))
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if got := cfg.EnhancedCommander.ContextCompressionThreshold; got != 0 {
+			t.Errorf("ContextCompressionThreshold = %d, want 0（0 = 取代码默认）", got)
+		}
+		if got := cfg.EnhancedCommander.ToolResultKeepTokens; got != 200 {
+			t.Errorf("ToolResultKeepTokens = %d, want 200（validate 回填）", got)
+		}
+	})
+
+	t.Run("负数也当没写", func(t *testing.T) {
+		cfg, err := LoadFromFile(writeCfg(t, twoProviders+
+			"[compression]\ncontext_compression_threshold = -1\ntool_result_keep_tokens = -5\n"))
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if got := cfg.EnhancedCommander.ContextCompressionThreshold; got != 0 {
+			t.Errorf("ContextCompressionThreshold = %d, want 0", got)
+		}
+		if got := cfg.EnhancedCommander.ToolResultKeepTokens; got != 200 {
+			t.Errorf("ToolResultKeepTokens = %d, want 200", got)
+		}
+	})
+}
+
 // LoadConfig 只是 LoadFromFile 的别名：两条路径的校验强度必须一致，
 // 否则 --config 与默认路径的行为会不同。
 func TestLoadConfigSameAsLoadFromFile(t *testing.T) {

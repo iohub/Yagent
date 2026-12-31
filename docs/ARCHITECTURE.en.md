@@ -698,7 +698,7 @@ The runtime source of truth is `internal/protocol/agent_events.go`.
 
 | Item | Fact |
 |---|---|
-| Soft threshold | `min(model catalog limit.context × 0.75, context_compression_threshold)`; only when neither is available does it fall back to 256000. Resolution precedence: `YAGENT_COMPRESS_THRESHOLD` (debug override) → (the old `[enhanced_commander] context_compression_threshold` key is gone, so there is no config layer and the value stays 0) → catalog → `DefaultContextCompressionThreshold` (256000) |
+| Soft threshold | `min(model catalog limit.context × 0.75, context_compression_threshold)`; only when neither is available does it fall back to 256000. Resolution precedence: `YAGENT_COMPRESS_THRESHOLD` (debug override) → `[compression] context_compression_threshold` (config layer; 0 / omitted skips this step) → catalog → `DefaultContextCompressionThreshold` (256000) |
 | Hard threshold | `min(180000, limit.context × 0.90)` (`DefaultContextCompressionHardThreshold`); raised to the soft threshold when it falls below it |
 | API | `ResolveThreshold(model, configured)`, `ResolveThresholdInfo(model, configured) *ThresholdInfo{Soft,Hard,SoftSource,HardSource,Window}`, `ResolveThresholds`; `Source ∈ {env, configured, catalog, default, soft}` |
 | Trigger predicate | **the single implementation is `OverThreshold(messages, prefix, threshold)` in `truncate.go` (strictly greater)**; 4 call sites: two in `internal/agents/executor.go`, two in `internal/agents/director/planner_compress.go` |
@@ -719,14 +719,17 @@ Scope: Director and Repo / Coding / DevOps / Browser; **Chat and Meta are never 
 | Config key | Notes |
 |---|---|
 | `[compression] level` | the **only** compression switch: `off` = no compression · `soft` = tool results only · `full` = tool results + ultimate compression (default `full`) |
+| `[compression] context_compression_threshold` | soft-threshold config layer; **0 or omitted = code default** (resolved from the model catalog window). Settable from the TUI setup wizard (empty = the key is removed) |
+| `[compression] tool_result_keep_tokens` | tokens kept per tool result after tier-1 truncation; 0 or omitted = 200 (filled in by `validate`). Also settable in the TUI setup wizard |
 | `YAGENT_COMPRESS_THRESHOLD` | debug environment variable with the highest precedence |
 | `[agent] tool_result_max_tokens` | write-side budget for a single tool result (default 4000; beyond that it lands in an artifact) |
 
-The whole `[enhanced_commander]` section is gone (`enable_context_compression` /
-`context_compression_threshold` / `tool_result_keep_tokens` / `enable_ultimate_compression` no longer
-exist, together with the earlier-removed tier-3 keep-count key): `level` folds into two booleans (see
-`normalizeCompression` in `internal/config/raw.go`) and the rest take the `internal/compression` code
-defaults (soft threshold 256000, tier-1 keeps 200 tokens).
+The `[enhanced_commander]` section itself is still gone (`enable_context_compression` /
+`enable_ultimate_compression` are derived from `[compression] level`, see `normalizeCompression` in
+`internal/config/raw.go`, together with the earlier-removed tier-3 keep-count key). The two numeric
+keys now live in `[compression]` and are decoded in place into `EnhancedCommanderConfig`; 0 still
+means "take the `internal/compression` code default" (soft threshold 256000, tier-1 keeps 200
+tokens).
 
 ---
 
@@ -1300,6 +1303,7 @@ enable = false                            # off → no tool surface contains ptc
 python = "python3"
 [compression]
 level = "full"                            # off | soft | full (replaces the whole [enhanced_commander])
+# context_compression_threshold / tool_result_keep_tokens: 0 or omitted = code default (256000 / 200)
 [browser]
 enable = true
 mode = "headless"                         # headless | headed
@@ -1346,7 +1350,7 @@ auto_merge_on_exit = false
 | `protocol/schema/` directory | **does not exist** | `protocol/agent-events.schema.json` + `go/` + `ts/` |
 | the built-in Meta-Agent role (the `MetaAgent` facade and the old `delegate_meta` implementation) | **removed** | `delegate_meta` is now the plasma trampoline driver; generation lives in Python |
 | Config surface: `[global.llm]` / `[agents.llm.*]` / `[tools.llm.*]` / `[routing]` / `[codeseek]` | **removed** (merged by schema v2) | one `[llm]` tree: `[llm.providers.*]`, `[llm.agents]`, `[llm.tools]`, `[llm.routing]`, `[llm.codeseek]` |
-| Config surface: the whole `[enhanced_commander]` section (including the `enable` double switch) | **removed** | `[compression] level = "off" \| "soft" \| "full"` |
+| Config surface: the whole `[enhanced_commander]` section (including the `enable` double switch) | **removed** | `[compression]`: `level = "off" \| "soft" \| "full"` plus the two numeric keys `context_compression_threshold` / `tool_result_keep_tokens` (0 or empty = code default) |
 | Config surface: the whole `[artifact]` section, the six `[agent] *_max_steps` keys, `[agent] full_yolo_mode` | **removed** | budgets take code defaults; steps move to `[agent.max_steps]`; YOLO folds into the `[agent] yolo_mode` enum |
 | per-tool hot/cold configuration lists | **removed** | re-tiering only happens in `profiles.go`'s `Promote`/`Demote` |
 | nested `internal/**/AGENTS.md` | **removed** (2026-12-27) | conventions and the pitfalls index are unified in the root `AGENTS.md` |

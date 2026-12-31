@@ -162,7 +162,7 @@ choose the default.
 | `[agent]` + `[agent.max_steps]` | Autonomy, language, tool-result budget, concurrency, delegation watchdog, step caps | No |
 | `[tools.deferred]` | Deferred tool-schema behaviour (catalog + `load_tool`) | No |
 | `[tools.ptc]` | Programmatic tool calling switch + interpreter | No |
-| `[compression]` | Context compression level | No |
+| `[compression]` | Context compression level + its two numeric knobs (`context_compression_threshold` / `tool_result_keep_tokens`) | No |
 | `[browser]` | Browser-Agent driving the external `browser-control` CLI | No |
 | `[mcp]` + `[[mcp.servers]]` | Generic MCP servers (lifecycle, discovery, write policy) | No |
 | `[skills]` · `[blackboard]` · `[resume]` · `[blueprint]` · `[plasma]` | Extra skill directories · note-board index · stop/resume · blueprint injection · generative agent layer | No |
@@ -327,10 +327,13 @@ are removed keys (§7); their replacement is the code default.
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
 | `level` | enum | `"full"` | `off` = nothing; `soft` = tool-result compaction only; `full` = tool results **plus** the ultimate (thinklink) rebuild. An unrecognised value is treated as `full` with a warning |
+| `context_compression_threshold` | int | `0` | Soft threshold in tokens. `0` / omitted = automatic: `min(model catalog limit.context × 0.75, 256000)`. Set from the TUI setup wizard's compression screen |
+| `tool_result_keep_tokens` | int | `0` | Tokens kept per tool result after tier-1 truncation. `0` / omitted = code default (200, filled in by `validate`) |
 
 `[compression] level` replaces the whole `[enhanced_commander]` section: the old booleans
-`enable_context_compression` / `enable_ultimate_compression` are derived from this one enum, and the
-three threshold/keep keys fell back to their code defaults (§7).
+`enable_context_compression` / `enable_ultimate_compression` are derived from this one enum. The two
+numeric knobs above live in this same section now (0 = code default, so the wizard never writes 0 —
+leaving the field empty removes the key).
 
 ### 5.7 `[browser]` — Browser-Agent
 
@@ -539,6 +542,8 @@ With `api_key_env`, leaving that variable unset makes startup fail naming it (§
 ```toml
 [compression]
 level = "soft"        # off | soft | full (default full)
+# context_compression_threshold = 300000   # empty / 0 = auto from the model window
+# tool_result_keep_tokens = 200            # empty / 0 = code default (200)
 ```
 
 Catalog models have huge windows (1M tokens ⇒ threshold 750k), so a long task may never reach the first
@@ -570,7 +575,7 @@ file cleanly; `config/config.toml` is the current annotated catalogue.
 | `[codeseek]` | `[llm.codeseek]`, `binary_path` only |
 | `[artifact]` | Nothing — the whole section is deleted; `read_artifact` / `search_artifact` budgets are code defaults |
 | `task_timeout` (root field) | `[llm] task_timeout` |
-| `[enhanced_commander]` | `[compression] level = "off" \| "soft" \| "full"` |
+| `[enhanced_commander]` | `[compression]`: `level = "off" \| "soft" \| "full"` plus `context_compression_threshold` / `tool_result_keep_tokens` (0 or empty = code default) |
 | `llm.step_retries` | Deleted — the retry policy is `max_retries` alone |
 | `llm.circuit_breaker_threshold` | Deleted — the circuit breaker is gone |
 | `llm.circuit_breaker_reset_timeout` | Deleted — the circuit breaker is gone |
@@ -613,7 +618,7 @@ file cleanly; `config/config.toml` is the current annotated catalogue.
 | `git_checkpoint.checkpoint_interval` | Nothing — the auto-checkpoint hook is deleted |
 | `git_checkpoint.max_checkpoints` | Nothing — no code read it to trim tags or branches |
 | `git_checkpoint` (other keys) | Only `enable` / `agent_branch_prefix` / `auto_merge_on_exit` remain |
-| `compression` (other keys) | Only `level` exists |
+| `compression` (other keys) | Only `level` / `context_compression_threshold` / `tool_result_keep_tokens` exist |
 | `app.enable_streaming` | Nothing — both engines always use the streaming API |
 | `keywords.default_path` | Nothing — fixed to `~/.yagent/keywords.txt` and `<project>/.yagent/keywords.txt` |
 | `keywords.hot_reload` | Nothing — the hot-reload code is removed |

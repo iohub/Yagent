@@ -417,7 +417,7 @@ var removedKeyHints = map[string]string{
 	"plasma":         "只剩 enable / python / store / evolve_enable；其余键已删除，固定取代码默认值",
 	"mcp":            "只剩 enable / status_line / max_tools_per_server 与 [[mcp.servers]]；startup_timeout / reconnect_backoff / max_reconnects / status_max_lines 已删除",
 	"git_checkpoint": "只剩 enable（旧键 enabled）/ agent_branch_prefix / auto_merge_on_exit；其余键已删除，固定取代码默认值",
-	"compression":    "只剩 level = \"off\" | \"soft\" | \"full\"",
+	"compression":    "只剩 level = \"off\" | \"soft\" | \"full\" 与 context_compression_threshold / tool_result_keep_tokens（两者 0 或留空 = 取代码默认）",
 }
 
 var removedProviderKeyHints = map[string]string{
@@ -1007,9 +1007,9 @@ type EnhancedCommanderConfig struct {
 	// 两个布尔由 normalizeConfig 折算好，读字段就是读生效值，不再需要存在性标记。
 	EnableContextCompression bool `toml:"enable_context_compression" json:"enable_context_compression"`
 
-	// 以下两个键已从 TOML 删除（Config 字段保留，供 internal/agents 与 internal/compression 读取）；
-	// 0 表示"取代码默认"：阈值由 compression.ResolveThresholds 按模型窗口解析，
-	// ToolResultKeepTokens 由 validate 回填 200。
+	// 以下两个键在 [compression] 段里（与 level 同段，raw 层就地解码；0 或没写 = "取代码默认"）：
+	// 0 时阈值由 compression.ResolveThresholdInfo 按模型目录窗口解析，
+	// ToolResultKeepTokens 由 validate 回填 200。TUI setup 向导可以直接设置这两项。
 	ContextCompressionThreshold int `toml:"context_compression_threshold" json:"context_compression_threshold"`
 
 	ToolResultKeepTokens int `toml:"tool_result_keep_tokens" json:"tool_result_keep_tokens"`

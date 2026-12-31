@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"yagent/internal/compression"
 	"yagent/internal/config"
 	"yagent/internal/models"
 
@@ -392,6 +393,10 @@ func (w *setupWizard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for i := range w.inputs {
 			w.inputs[i].SetWidth(w.fieldWidth())
 		}
+		w.ensureCompInputs()
+		for i := range w.compInputs {
+			w.compInputs[i].SetWidth(w.compFieldWidth())
+		}
 		return w, nil
 
 	case probeResultMsg:
@@ -440,6 +445,17 @@ func (w *setupWizard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return w, cmd
 		}
 	}
+	if w.step == stepCompression {
+		switch msg.(type) {
+		case tea.MouseMsg, tea.FocusMsg, tea.BlurMsg:
+			if w.cursor < 0 || w.cursor >= len(w.compInputs) {
+				return w, nil
+			}
+			var cmd tea.Cmd
+			w.compInputs[w.cursor], cmd = w.compInputs[w.cursor].Update(msg)
+			return w, cmd
+		}
+	}
 	return w, nil
 }
 
@@ -481,6 +497,8 @@ func (w *setupWizard) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return w.handleProbeKey(key)
 	case stepDefault:
 		return w.handleDefaultKey(key)
+	case stepCompression:
+		return w.handleCompressionKey(msg, key)
 	case stepFirstRun:
 		return w.handleFirstRunKey(key)
 	case stepSummary:
@@ -733,17 +751,157 @@ func (w *setupWizard) handleDefaultKey(key string) (tea.Model, tea.Cmd) {
 		}
 		w.queueDefaultOp(w.rowAt(rows).draft.Name)
 		w.errMsg = ""
-		w.step = stepFirstRun
-		w.cursor = 0
+		return w.enterCompressionStep()
 	default:
 		if idx, ok := digitIndex(key, len(rows)); ok {
 			w.cursor = idx
 			w.queueDefaultOp(rows[idx].draft.Name)
-			w.step = stepFirstRun
-			w.cursor = 0
+			return w.enterCompressionStep()
 		}
 	}
 	return w, nil
+}
+
+// ── 压缩阈值（[compression] 的两个数值键） ──
+
+// compRow 是压缩设置屏的一行。整数输入复用 provider 表单那一套（单行 textarea + 只放行
+// 0-9 的字符过滤 + posIntString/atoiOrZero），写回目标是 [compression] 段。
+type compRow struct {
+	key         string
+	label       string
+	placeholder string
+	hint        string
+}
+
+// 两行的语义与 internal/compression 的兜底一致：留空 = 文件里不写这个键 = 取代码默认
+// （阈值由 ResolveThresholdInfo 按模型目录窗口解析，截断保留量 200）。
+var compRows = []compRow{
+	{
+		key:         "context_compression_threshold",
+		label:       "context_compression_threshold",
+		placeholder: strconv.Itoa(compression.DefaultContextCompressionThreshold),
+		hint:        "empty = auto from model window (compression.ResolveThresholds)",
+	},
+	{
+		key:         "tool_result_keep_tokens",
+		label:       "tool_result_keep_tokens",
+		placeholder: strconv.Itoa(compression.DefaultToolResultKeepTokens),
+		hint:        fmt.Sprintf("empty = code default (%d)", compression.DefaultToolResultKeepTokens),
+	},
+}
+
+// compressionDraft 是压缩设置屏提交出去的两个取值；<=0 表示"不写这个键"。
+type compressionDraft struct {
+	threshold  int
+	keepTokens int
+}
+
+func (w *setupWizard) ensureCompInputs() {
+	if len(w.compInputs) == len(compRows) {
+		return
+	}
+	w.compInputs = make([]textarea.Model, len(compRows))
+	for i, r := range compRows {
+		w.compInputs[i] = w.newFieldTextarea(r.placeholder)
+	}
+}
+
+// enterCompressionStep 把默认档屏的确认接进压缩设置屏：现状先读进两个输入框
+// （文件里没写 = 空框），游标回到第 0 行并把焦点交给它。
+func (w *setupWizard) enterCompressionStep() (tea.Model, tea.Cmd) {
+	w.step = stepCompression
+	w.cursor = 0
+	w.errMsg = ""
+	w.note = ""
+	w.ensureCompInputs()
+	w.loadCompIntoInputs()
+	return w, w.focusComp()
+}
+
+func (w *setupWizard) loadCompIntoInputs() {
+	values := []string{posIntString(w.snap.compThreshold), posIntString(w.snap.compKeepTokens)}
+	for i, v := range values {
+		w.compInputs[i].SetValue(v)
+		w.compInputs[i].SetWidth(w.compFieldWidth())
+		w.compInputs[i].Blur()
+	}
+}
+
+func (w *setupWizard) blurComp() {
+	for i := range w.compInputs {
+		w.compInputs[i].Blur()
+	}
+}
+
+func (w *setupWizard) focusComp() tea.Cmd {
+	if w.cursor < 0 || w.cursor >= len(w.compInputs) {
+		return nil
+	}
+	w.compInputs[w.cursor].Focus()
+	return textarea.Blink
+}
+
+func (w *setupWizard) moveComp(delta int) (tea.Model, tea.Cmd) {
+	n := len(w.compInputs)
+	if n == 0 {
+		return w, nil
+	}
+	w.blurComp()
+	w.cursor = (w.cursor + delta + n) % n
+	return w, w.focusComp()
+}
+
+// compDraft 从两个输入框收回取值：留空或非法 = 0 = 不写这个键（取代码默认）。
+func (w *setupWizard) compDraft() compressionDraft {
+	w.ensureCompInputs()
+	return compressionDraft{
+		threshold:  atoiOrZero(w.compInputs[0].Value()),
+		keepTokens: atoiOrZero(w.compInputs[1].Value()),
+	}
+}
+
+// commitCompression 排队写盘并走向首启屏。摘要屏全量确认之前一个字节都不会落盘。
+func (w *setupWizard) commitCompression() (tea.Model, tea.Cmd) {
+	w.blurComp()
+	w.dropOpsOfKind("compression")
+	w.ops = append(w.ops, pendingOp{
+		kind: "compression",
+		comp: w.compDraft(),
+		note: "write [compression] thresholds",
+	})
+	w.step = stepFirstRun
+	w.cursor = 0
+	return w, nil
+}
+
+func (w *setupWizard) handleCompressionKey(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "up", "k":
+		return w.moveComp(-1)
+	case "down", "j", "tab":
+		return w.moveComp(1)
+	case "c":
+		return w.commitCompression()
+	case "enter":
+		if w.cursor == len(compRows)-1 {
+			return w.commitCompression()
+		}
+		return w.moveComp(1)
+	case "backspace", "delete", "left", "right", "home", "end", "ctrl+u":
+		// 编辑键照常进 textarea：0-9 过滤不能把退格也拦掉（打错一位就只剩放弃这一屏）。
+	default:
+		for _, r := range key {
+			if r < '0' || r > '9' {
+				return w, nil
+			}
+		}
+	}
+	if w.cursor < 0 || w.cursor >= len(w.compInputs) {
+		return w, nil
+	}
+	var cmd tea.Cmd
+	w.compInputs[w.cursor], cmd = w.compInputs[w.cursor].Update(msg)
+	return w, cmd
 }
 
 // 首启必答项（决策记录 D3）：第一次用就必须决定、手写 TOML 时最容易漏的五项；每行是离散取值，左右键循环。

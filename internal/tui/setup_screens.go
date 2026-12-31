@@ -1,4 +1,4 @@
-// 引导向导的七屏正文（docs/setup-wizard-ui-design.md §3、§4）。
+// 引导向导的八屏正文（docs/setup-wizard-ui-design.md §3、§4）。
 //
 // 排版规则只有一条：所有宽度从 setupLayout 取，所有截断/列宽/滚动走 common 那份内核。
 // 屏幕自己算宽度 = 第二份实现 = 迟早漂走的那一份。
@@ -7,6 +7,7 @@ package tui
 import (
 	"fmt"
 	"image/color"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,8 @@ func (w *setupWizard) body(c setupColors, L setupLayout) []string {
 		return w.probeBody(c, L)
 	case stepDefault:
 		return w.defaultBody(c, L)
+	case stepCompression:
+		return w.compBody(c, L)
 	case stepFirstRun:
 		return w.firstRunBody(c, L)
 	case stepSummary:
@@ -584,7 +587,54 @@ func (w *setupWizard) defaultBody(c setupColors, L setupLayout) []string {
 	return append(out, "", cardStyle(c, L.contentW).Render(strings.Join(lines, "\n")))
 }
 
-// ── 6 首启五项 ──
+// ── 6 压缩阈值 ──
+
+// compLabelWidth / compFieldWidth 是本屏自己的一份列宽：两行标签都很长（29 / 22 列），
+// 沿用 provider 表单那 16 列标签列会把它们截成同一个前缀。两行画在卡片里，所以基数是
+// cardInner 而不是 contentW；marker 占 2 列，也要一起算掉，否则整行会越过卡片内宽。
+func (w *setupWizard) compInnerWidth() int { return cardInner(w.layout(0).contentW) }
+
+func (w *setupWizard) compLabelWidth() int {
+	return clampInt(w.compInnerWidth()-2-2-1-12, 12, 29)
+}
+
+func (w *setupWizard) compFieldWidth() int {
+	return clampInt(w.compInnerWidth()-2-2-w.compLabelWidth()-1, 8, 20)
+}
+
+func (w *setupWizard) compBody(c setupColors, L setupLayout) []string {
+	w.ensureCompInputs()
+	out := w.screenHead(c, "Compression thresholds",
+		"[compression] · empty = code default", L)
+	cw := cardInner(L.contentW)
+	labelW := w.compLabelWidth()
+	var lines []string
+	for i, r := range compRows {
+		active := i == w.cursor
+		marker := "  "
+		if active {
+			marker = common.CursorIndicatorStyle(c.ColorTokens).Render("▶ ")
+		}
+		labelStyle := lipgloss.NewStyle().Foreground(c.TextMuted)
+		if active {
+			labelStyle = lipgloss.NewStyle().Foreground(c.TextPrimary).Bold(true)
+		}
+		w.compInputs[i].SetWidth(w.compFieldWidth())
+		lines = append(lines, "  "+marker+
+			labelStyle.Render(padTo(common.Ellipsize(r.label, labelW), labelW))+" "+
+			w.compInputs[i].View())
+		if !active {
+			continue
+		}
+		// 焦点行的说明：这格的"留空"到底等于什么，只在用户手里这格上说一次。
+		indent := strings.Repeat(" ", 2+2+labelW+1)
+		lines = append(lines, indent+lipgloss.NewStyle().Foreground(c.TextMuted).Italic(true).
+			Render(truncate(r.hint, max(cw-lipgloss.Width(indent), 8))))
+	}
+	return append(out, "", cardStyle(c, L.contentW).Render(strings.Join(lines, "\n")))
+}
+
+// ── 7 首启五项 ──
 
 func (w *setupWizard) firstRunBody(c setupColors, L setupLayout) []string {
 	out := w.screenHead(c, "First-run choices", "h/l cycles a row · nothing is written yet", L)
@@ -648,7 +698,7 @@ func (w *setupWizard) firstRunDescription(i int) string {
 	return firstRunDescriptions[i]
 }
 
-// ── 7 摘要 ──
+// ── 8 摘要 ──
 
 type summaryLine struct {
 	sign   string
@@ -766,6 +816,12 @@ func (w *setupWizard) summaryLines(c setupColors) []summaryLine {
 				grouped["choices"] = true
 			}
 			out = append(out, w.firstRunSummaryLines(c, op.firstRun, op.note)...)
+		case "compression":
+			if !grouped["compression"] {
+				add("COMPRESSION")
+				grouped["compression"] = true
+			}
+			out = append(out, w.compressionSummaryLines(c, op.comp, op.note)...)
 		}
 	}
 	return out
@@ -841,6 +897,43 @@ func (w *setupWizard) firstRunSummaryLines(c setupColors, d config.FirstRunDraft
 	return append([]summaryLine{lang}, out...)
 }
 
+// compressionSummaryLines 两行各一条，判据与 WriteCompression 一一对应：
+// 留空（<=0）= 把键从 [compression] 里删掉 = 取代码默认，所以显示成 auto / default
+// 而不是 0 —— "0" 在文件里不会出现，写成 0 就是承诺了一次不会发生的写入。
+func (w *setupWizard) compressionSummaryLines(c setupColors, d compressionDraft, note string) []summaryLine {
+	taken := false
+	pair := func(what, old, fresh string) summaryLine {
+		n := ""
+		if !taken { // 两条共用一条 note：重复两遍就把对账行变成噪音
+			n, taken = note, true
+		}
+		if old == fresh {
+			return summaryLine{sign: "=", color: c.TextMuted, what: what,
+				detail: old + " (unchanged)", note: n}
+		}
+		return summaryLine{sign: "→", color: c.Primary, what: what,
+			detail: old + " → " + fresh, note: n}
+	}
+	return []summaryLine{
+		pair("ctx threshold", thresholdLabel(w.snap.compThreshold), thresholdLabel(d.threshold)),
+		pair("keep tokens", keepTokensLabel(w.snap.compKeepTokens), keepTokensLabel(d.keepTokens)),
+	}
+}
+
+func thresholdLabel(v int) string {
+	if v <= 0 {
+		return "auto"
+	}
+	return strconv.Itoa(v)
+}
+
+func keepTokensLabel(v int) string {
+	if v <= 0 {
+		return "default"
+	}
+	return strconv.Itoa(v)
+}
+
 // ── 键帽提示（底栏） ──
 
 // hints 必须是 "key desc · key desc" 形状：renderHintBar 按 " · " 切段、
@@ -863,6 +956,8 @@ func (w *setupWizard) hints() string {
 		return "p retry · enter edit provider · esc back to list"
 	case stepDefault:
 		return "j/k move · 1-9 pick · enter confirm · q quit (writes nothing)"
+	case stepCompression:
+		return "j/k row · c continue · q quit (writes nothing)"
 	case stepFirstRun:
 		return "j/k row · h/l change · c continue · q quit (writes nothing)"
 	case stepSummary:

@@ -92,9 +92,14 @@ type rawPTC struct {
 	Python string `toml:"python"`
 }
 
-// rawCompression 对应 [compression]，level 是 off | soft | full（缺省 full）。
+// rawCompression 对应 [compression]：level 是 off | soft | full（缺省 full）；
+// 两个数值键没写或写了 <=0 = 「取代码默认」（阈值由 compression.ResolveThresholdInfo 按模型
+// 目录窗口解析，截断保留量由 compression.DefaultToolResultKeepTokens 兜底），所以用指针表达
+// 「写过没有」，与 schema v2 之前 [enhanced_commander] 里的同名键不是同一段。
 type rawCompression struct {
-	Level string `toml:"level"`
+	Level                       string `toml:"level"`
+	ContextCompressionThreshold *int   `toml:"context_compression_threshold"`
+	ToolResultKeepTokens        *int   `toml:"tool_result_keep_tokens"`
 }
 
 // rawBrowser 对应 [browser]。其余旧键（cdp_timeout / idle_ttl / max_chrome …）已删除，
@@ -408,9 +413,9 @@ func normalizeTools(cfg *Config, rc *rawConfig) {
 	cfg.Tools.PTC = ptc
 }
 
-// normalizeCompression 把 [compression] level 折成 EnhancedCommanderConfig 的两个布尔
-// （被删掉的两个键——context_compression_threshold / tool_result_keep_tokens——保持零值，
-// 由 internal/compression 的兜底解析）。
+// normalizeCompression 把 [compression] 整段折成 EnhancedCommanderConfig：
+// level → 两个布尔；两个数值键（context_compression_threshold / tool_result_keep_tokens）在这里
+// 就地透传，写了 <=0 与没写同义（保持 0 = 取代码默认，由 internal/compression 兜底解析）。
 func normalizeCompression(cfg *Config, rc *rawConfig) {
 	level := strings.ToLower(strings.TrimSpace(compressionLevel(rc)))
 	ec := EnhancedCommanderConfig{}
@@ -427,6 +432,14 @@ func normalizeCompression(cfg *Config, rc *rawConfig) {
 			"value", level, "expected", "off / soft / full")
 		ec.EnableContextCompression = true
 		ec.EnableUltimateCompression = true
+	}
+	if rc != nil && rc.Compression != nil {
+		if c := rc.Compression.ContextCompressionThreshold; c != nil && *c > 0 {
+			ec.ContextCompressionThreshold = *c
+		}
+		if k := rc.Compression.ToolResultKeepTokens; k != nil && *k > 0 {
+			ec.ToolResultKeepTokens = *k
+		}
 	}
 	// 标记「level 已折算过」：没经过本函数的零值 EnhancedCommanderConfig 才会被
 	// ContextCompressionEnabled() 当成缺省 full（见 config.go 的 compressionLevelDefined）。

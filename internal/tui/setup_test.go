@@ -142,6 +142,11 @@ func TestWizardHappyPathWritesUsableConfig(t *testing.T) {
 	}
 	w.Update(pressSpecial(tea.KeyDown))
 	enterKey(t, w)
+	if w.step != stepCompression {
+		t.Fatalf("step = %v, want compression（errMsg=%q）", w.step, w.errMsg)
+	}
+	// 压缩阈值屏：两格都留空 = 两个键都不写（取代码默认）。
+	w.Update(pressKey('c'))
 	if w.step != stepFirstRun {
 		t.Fatalf("step = %v, want firstRun（errMsg=%q）", w.step, w.errMsg)
 	}
@@ -355,6 +360,201 @@ func TestWizardFirstRunDraftMapping(t *testing.T) {
 	if d := w.firstRunDraft(); d.BrowserEnabled {
 		t.Errorf("browser 行切换后仍为 enabled: %+v", d)
 	}
+}
+
+// ── 压缩阈值屏（[compression] 的两个数值键） ──
+
+// openCompressionStep 走到压缩设置屏：welcome → providers → default → compression。
+// 模板自带一家 provider，所以默认档屏按 enter 就能过。
+func openCompressionStep(t *testing.T, w *setupWizard) {
+	t.Helper()
+	enterKey(t, w)
+	w.Update(pressKey('c'))
+	if w.step != stepDefault {
+		t.Fatalf("step = %v, want default（errMsg=%q）", w.step, w.errMsg)
+	}
+	enterKey(t, w)
+	if w.step != stepCompression {
+		t.Fatalf("step = %v, want compression（errMsg=%q）", w.step, w.errMsg)
+	}
+}
+
+// activeLines 去掉注释行与空行：模板里两个键是注释示例，只有非注释行才算真配了。
+func activeLines(body string) []string {
+	var out []string
+	for _, line := range strings.Split(body, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+// 填了正数就写进 [compression]（与 level 同段），下次启动必须读得回来 ——
+// 写进去却被 raw 层当死键丢掉，正是这一屏最容易骗人的失效模式。
+func TestWizardCompressionWritesIntoCompressionSection(t *testing.T) {
+	path := setupConfigWith(t, nil)
+	w := newWizardAt(t, path)
+	openCompressionStep(t, w)
+
+	if got := w.compInputs[0].Value(); got != "" {
+		t.Fatalf("模板里没写阈值，输入框却预填了 %q", got)
+	}
+	typeText(t, w, "300000")
+	w.Update(pressSpecial(tea.KeyDown))
+	typeText(t, w, "500")
+	if got := w.compInputs[1].Value(); got != "500" {
+		t.Fatalf("第二格 = %q, want 500（j/k 换行后焦点没跟过去）", got)
+	}
+
+	// 摘要屏之前，文件一个字节都不该动。
+	before, _ := os.ReadFile(path)
+	w.Update(pressKey('c')) // → 首启屏
+	if w.step != stepFirstRun {
+		t.Fatalf("step = %v, want firstRun", w.step)
+	}
+	w.Update(pressKey('c')) // → 摘要屏
+	if w.step != stepSummary {
+		t.Fatalf("step = %v, want summary", w.step)
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Error("摘要屏之前就改了文件")
+	}
+
+	enterKey(t, w)
+	if !w.Saved() {
+		t.Fatalf("没落盘：%q", w.errMsg)
+	}
+	cfg, err := config.LoadFromFile(path)
+	if err != nil {
+		t.Fatalf("引导写出的文件加载不了: %v\n%s", err, mustReadFile(t, path))
+	}
+	if got := cfg.EnhancedCommander.ContextCompressionThreshold; got != 300000 {
+		t.Errorf("ContextCompressionThreshold = %d, want 300000", got)
+	}
+	if got := cfg.EnhancedCommander.ToolResultKeepTokens; got != 500 {
+		t.Errorf("ToolResultKeepTokens = %d, want 500", got)
+	}
+	// 落点必须是 [compression] 段，不是复活了的 [enhanced_commander]。
+	body := string(mustReadFile(t, path))
+	if strings.Contains(body, "[enhanced_commander]") {
+		t.Errorf("写回了已删除的 [enhanced_commander] 段：\n%s", body)
+	}
+	seg := body[strings.Index(body, "\n[compression]\n"):]
+	if i := strings.Index(seg[1:], "\n["); i >= 0 {
+		seg = seg[:i+1]
+	}
+	for _, want := range []string{"context_compression_threshold = 300000", "tool_result_keep_tokens = 500"} {
+		if !strings.Contains(seg, want) {
+			t.Errorf("[compression] 段里缺 %q：\n%s", want, seg)
+		}
+	}
+}
+
+// 留空（或填 0）= 不写这个键：文件里那两行必须被删掉，不能留一行 "= 0"。
+func TestWizardCompressionRemovesKeysWhenEmpty(t *testing.T) {
+	path := setupConfigWith(t, func(s string) string {
+		return s + "\n[compression]\nlevel = \"full\"\ncontext_compression_threshold = 300000\ntool_result_keep_tokens = 500\n"
+	})
+	w := newWizardAt(t, path)
+	if w.snap.compThreshold != 300000 || w.snap.compKeepTokens != 500 {
+		t.Fatalf("快照没读到现状：threshold=%d keep=%d", w.snap.compThreshold, w.snap.compKeepTokens)
+	}
+	openCompressionStep(t, w)
+	if got := w.compInputs[0].Value(); got != "300000" {
+		t.Fatalf("第一格 = %q, want 300000（现状没读进输入框）", got)
+	}
+	if got := w.compInputs[1].Value(); got != "500" {
+		t.Fatalf("第二格 = %q, want 500", got)
+	}
+	// 全部退格清空 → 两格留空。
+	for i := 0; i < len("300000"); i++ {
+		w.Update(pressSpecial(tea.KeyBackspace))
+	}
+	w.Update(pressSpecial(tea.KeyDown))
+	for i := 0; i < len("500"); i++ {
+		w.Update(pressSpecial(tea.KeyBackspace))
+	}
+	if w.compInputs[0].Value() != "" || w.compInputs[1].Value() != "" {
+		t.Fatalf("退格没能清空：%q / %q", w.compInputs[0].Value(), w.compInputs[1].Value())
+	}
+	w.Update(pressKey('c'))
+	w.Update(pressKey('c'))
+	enterKey(t, w)
+	if !w.Saved() {
+		t.Fatalf("没落盘：%q", w.errMsg)
+	}
+	for _, line := range activeLines(string(mustReadFile(t, path))) {
+		if strings.HasPrefix(line, "context_compression_threshold") || strings.HasPrefix(line, "tool_result_keep_tokens") {
+			t.Errorf("留空却留下了这一行：%q", line)
+		}
+	}
+	cfg, err := config.LoadFromFile(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.EnhancedCommander.ContextCompressionThreshold != 0 {
+		t.Errorf("ContextCompressionThreshold = %d, want 0（取代码默认）", cfg.EnhancedCommander.ContextCompressionThreshold)
+	}
+	if cfg.EnhancedCommander.ToolResultKeepTokens != 200 {
+		t.Errorf("ToolResultKeepTokens = %d, want 200（validate 回填）", cfg.EnhancedCommander.ToolResultKeepTokens)
+	}
+}
+
+// 整数格只放行 0-9，但退格必须能用 —— 打错一位就只剩放弃整屏填写是荒唐的。
+func TestWizardCompressionFieldFiltersNonDigits(t *testing.T) {
+	path := setupConfigWith(t, nil)
+	w := newWizardAt(t, path)
+	openCompressionStep(t, w)
+
+	typeText(t, w, "2x5") // x 既不是数字也不是行导航键
+	if got := w.compInputs[0].Value(); got != "25" {
+		t.Errorf("输入框 = %q, want 过滤掉字母后的 \"25\"", got)
+	}
+	w.Update(pressSpecial(tea.KeyBackspace))
+	if got := w.compInputs[0].Value(); got != "2" {
+		t.Errorf("退格后 = %q, want \"2\"（过滤把编辑键一起拦掉了）", got)
+	}
+}
+
+// 摘要屏必须说清这两格改了什么，留空说成 auto / default 而不是 0（写 0 是它从不会做的事）。
+func TestWizardCompressionSummaryLines(t *testing.T) {
+	path := setupConfigWith(t, nil)
+	w := newWizardAt(t, path)
+	openCompressionStep(t, w)
+	typeText(t, w, "300000")
+	w.Update(pressKey('c'))
+
+	c := setupPaletteColors()
+	var rendered strings.Builder
+	for _, l := range w.summaryLines(c) {
+		rendered.WriteString(l.what + " " + l.detail + " " + l.note + "\n")
+	}
+	out := rendered.String()
+	if !strings.Contains(out, "ctx threshold auto → 300000") {
+		t.Errorf("摘要没写出阈值的变化（未设 → 300000）：\n%s", out)
+	}
+	if !strings.Contains(out, "keep tokens default (unchanged)") {
+		t.Errorf("没动的那一格没说成 unchanged：\n%s", out)
+	}
+	if strings.Contains(out, "→ 0") {
+		t.Errorf("把留空显示成了写入 0：\n%s", out)
+	}
+	if n := strings.Count(out, "write [compression] thresholds"); n != 1 {
+		t.Errorf("compression 的 note 出现 %d 次, want 1（两条共用一条对账行）：\n%s", n, out)
+	}
+}
+
+// mustReadFile 读测试夹具文件，失败即终止。
+func mustReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return data
 }
 
 // 阶段轨的"已完成"来自账本而不是游标（决策 DB）—— "默认档指向一个不存在的块"必须让 DEFAULT 段退回未完成，否则轨道在承诺一个写不出来的状态。
@@ -648,7 +848,8 @@ func TestWizardSummaryLinesCarryTheirNote(t *testing.T) {
 	w.Update(pressKey('c'))
 	w.Update(pressSpecial(tea.KeyDown))
 	enterKey(t, w)
-	w.Update(pressKey('c'))
+	w.Update(pressKey('c')) // 压缩阈值屏 → 首启屏
+	w.Update(pressKey('c')) // 首启屏 → 摘要屏
 	if w.step != stepSummary {
 		t.Fatalf("step = %v, want summary", w.step)
 	}
@@ -707,7 +908,7 @@ func TestWizardSummaryTellsUnsetLangStays(t *testing.T) {
 func TestWizardRenderWidthMatrix(t *testing.T) {
 	widths := []int{40, 50, 60, 72, 80, 100, 120, 160, 200, 240}
 	heights := []int{18, 24, 40}
-	steps := []setupStep{stepWelcome, stepProviders, stepProviderForm, stepProbe, stepDefault, stepFirstRun, stepSummary}
+	steps := []setupStep{stepWelcome, stepProviders, stepProviderForm, stepProbe, stepDefault, stepCompression, stepFirstRun, stepSummary}
 
 	for _, width := range widths {
 		for _, height := range heights {
@@ -786,6 +987,7 @@ func TestWizardHintsAreNotDecoration(t *testing.T) {
 			w.probeModel = "some-model"
 		}},
 		{stepDefault, func(t *testing.T, w *setupWizard) {}},
+		{stepCompression, func(t *testing.T, w *setupWizard) {}},
 		{stepFirstRun, func(t *testing.T, w *setupWizard) {}},
 		{stepSummary, func(t *testing.T, w *setupWizard) {
 			w.ops = append(w.ops, pendingOp{kind: "default", name: "aliyun", note: `use_provider = "aliyun"`})
@@ -885,6 +1087,9 @@ func wizardState(w *setupWizard) string {
 		b.WriteString(op.kind + op.name)
 	}
 	for _, in := range w.inputs {
+		b.WriteString(in.Value())
+	}
+	for _, in := range w.compInputs {
 		b.WriteString(in.Value())
 	}
 	return b.String()
@@ -1040,7 +1245,8 @@ func TestStandaloneWizardQuitsTheProgram(t *testing.T) {
 	w.Update(pressCtrl('s'))
 	w.Update(pressKey('c'))
 	enterKey(t, w)
-	w.Update(pressKey('c'))
+	w.Update(pressKey('c')) // 压缩阈值屏 → 首启屏
+	w.Update(pressKey('c')) // 首启屏 → 摘要屏
 	_, cmd := w.Update(pressSpecial(tea.KeyEnter))
 	if cmdPtr(cmd) != cmdPtr(tea.Quit) {
 		t.Errorf("落盘后没产出 tea.Quit —— 摘要屏会卡住进程: %v", cmdPtr(cmd))

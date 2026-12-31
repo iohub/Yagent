@@ -652,7 +652,7 @@ JSON-RPC 通道吃掉。
 
 | 项 | 事实 |
 |---|---|
-| 软阈值 | `min(模型目录 limit.context × 0.75, context_compression_threshold)`；都无值才 256000。解析优先级：`YAGENT_COMPRESS_THRESHOLD`（调试覆盖）→（旧键 `[enhanced_commander] context_compression_threshold` 已删除，无配置层，恒为 0）→ 目录 → `DefaultContextCompressionThreshold`（256000） |
+| 软阈值 | `min(模型目录 limit.context × 0.75, context_compression_threshold)`；都无值才 256000。解析优先级：`YAGENT_COMPRESS_THRESHOLD`（调试覆盖）→ `[compression] context_compression_threshold`（配置层，0/没写 = 不进这一档）→ 目录 → `DefaultContextCompressionThreshold`（256000） |
 | 硬阈值 | `min(180000, limit.context × 0.90)`（`DefaultContextCompressionHardThreshold`）；低于软阈值时被抬到软阈值 |
 | API | `ResolveThreshold(model, configured)`、`ResolveThresholdInfo(model, configured) *ThresholdInfo{Soft,Hard,SoftSource,HardSource,Window}`、`ResolveThresholds`；`Source ∈ {env, configured, catalog, default, soft}` |
 | 触发判定 | **唯一实现 `truncate.go` 的 `OverThreshold(messages, prefix, threshold)`（严格大于）**；调用点 4 处：`internal/agents/executor.go` 两处、`internal/agents/director/planner_compress.go` 两处 |
@@ -673,13 +673,16 @@ JSON-RPC 通道吃掉。
 | 配置键 | 说明 |
 |---|---|
 | `[compression] level` | **唯一**压缩开关：`off` = 不压缩 · `soft` = 只压工具结果 · `full` = 工具结果 + 终极压缩（缺省 `full`） |
+| `[compression] context_compression_threshold` | 软阈值配置层；**0 或没写 = 取代码默认**（按模型目录窗口解析）。TUI setup 向导可直接设置（留空 = 删键） |
+| `[compression] tool_result_keep_tokens` | 一档截断后每条工具结果保留量；0 或没写 = 200（validate 回填）。同样能在 TUI setup 里设置 |
 | `YAGENT_COMPRESS_THRESHOLD` | 调试用环境变量，优先级最高 |
 | `[agent] tool_result_max_tokens` | 单条工具结果写入侧预算（默认 4000，超则落 artifact） |
 
-旧 `[enhanced_commander]` 整节已删除（`enable_context_compression` / `context_compression_threshold` /
-`tool_result_keep_tokens` / `enable_ultimate_compression` 全都没了，连同早先删除的第三档保留数量上限键）：
-`level` 折成两个布尔（见 `internal/config/raw.go` 的 `normalizeCompression`），其余两项固定取
-`internal/compression` 的代码默认值（软阈值 256000、截断保留 200 token）。
+旧段 `[enhanced_commander]` 整节仍然不存在（`enable_context_compression` /
+`enable_ultimate_compression` 两个布尔由 `[compression] level` 折算，见 `internal/config/raw.go`
+的 `normalizeCompression`；连同早先删除的第三档保留数量上限键）。`[compression]` 段里的两个数值键
+由 raw 层就地解码进 `EnhancedCommanderConfig`，0 仍表示取 `internal/compression` 的代码默认
+（软阈值 256000、截断保留 200 token）。
 
 ---
 
@@ -1232,6 +1235,7 @@ enable = false                            # 关 → 所有工具面都没有 ptc
 python = "python3"
 [compression]
 level = "full"                            # off | soft | full（取代整节 [enhanced_commander]）
+# context_compression_threshold / tool_result_keep_tokens：0 或留空 = 取代码默认（256000 / 200）
 [browser]
 enable = true
 mode = "headless"                         # headless | headed
@@ -1278,7 +1282,7 @@ auto_merge_on_exit = false
 | `protocol/schema/` 目录 | **不存在** | `protocol/agent-events.schema.json` + `go/` + `ts/` |
 | 内建 Meta-Agent 角色（`MetaAgent` 门面与 `delegate_meta` 旧实现） | **已删** | `delegate_meta` 现为 plasma trampoline 驱动器；生成职责在 Python |
 | 配置面：`[global.llm]` / `[agents.llm.*]` / `[tools.llm.*]` / `[routing]` / `[codeseek]` | **已删**（schema v2 合并） | `[llm]` 一棵树：`[llm.providers.*]`、`[llm.agents]`、`[llm.tools]`、`[llm.routing]`、`[llm.codeseek]` |
-| 配置面：`[enhanced_commander]` 整节（含 `enable` 双开关） | **已删** | `[compression] level = "off" \| "soft" \| "full"` |
+| 配置面：`[enhanced_commander]` 整节（含 `enable` 双开关） | **已删** | `[compression]`：`level = "off" \| "soft" \| "full"` 与两个数值键 `context_compression_threshold` / `tool_result_keep_tokens`（0 或留空 = 取代码默认） |
 | 配置面：`[artifact]` 整节、`[agent]` 6 个 `*_max_steps`、`[agent]` 的 `full_yolo_mode` | **已删** | 预算固定取代码默认值；步数改 `[agent.max_steps]`；YOLO 折成 `[agent] yolo_mode` 枚举 |
 | 工具级 hot/cold 配置列表 | **已删** | 重分档只在 `profiles.go` 的 `Promote`/`Demote` |
 | 嵌套 `internal/**/AGENTS.md` | **已删**（2026-12-27） | 开发规范与坑索引统一在根 `AGENTS.md` |

@@ -326,6 +326,87 @@ lang = ""
 	}
 }
 
+// [compression] 的两个数值键：正数写进文件并能被下次启动读回；<=0 则删行（永不写 0）。
+func TestWriteCompression_RoundTrips(t *testing.T) {
+	path := writeWizardConfig(t, wizardBase+"\n[compression]\nlevel = \"full\"\n# 这行注释不许丢\n")
+	if err := WriteCompression(path, 300000, 500); err != nil {
+		t.Fatalf("WriteCompression: %v", err)
+	}
+	cfg, err := LoadFromFile(path)
+	if err != nil {
+		t.Fatalf("写出来的文件加载不了: %v\n%s", err, mustFile(t, path))
+	}
+	if got := cfg.EnhancedCommander.ContextCompressionThreshold; got != 300000 {
+		t.Errorf("ContextCompressionThreshold = %d, want 300000", got)
+	}
+	if got := cfg.EnhancedCommander.ToolResultKeepTokens; got != 500 {
+		t.Errorf("ToolResultKeepTokens = %d, want 500", got)
+	}
+	body := string(mustFile(t, path))
+	if strings.Count(body, "[compression]") != 1 {
+		t.Errorf("重复造了一段 [compression]：\n%s", body)
+	}
+	if !strings.Contains(body, "# 这行注释不许丢") {
+		t.Errorf("写回弄丢了 [compression] 里的注释：\n%s", body)
+	}
+	// level 不归 WriteCompression 管，必须原样留着。
+	if !strings.Contains(body, `level = "full"`) {
+		t.Errorf("level 被改动了：\n%s", body)
+	}
+}
+
+// 留空（0）= 把键从段里删掉 = 取代码默认；文件里永远不该出现 "= 0"。
+func TestWriteCompression_RemovesWhenZero(t *testing.T) {
+	path := writeWizardConfig(t, wizardBase+
+		"\n[compression]\nlevel = \"full\"\ncontext_compression_threshold = 300000\ntool_result_keep_tokens = 500\n")
+	if err := WriteCompression(path, 0, 0); err != nil {
+		t.Fatalf("WriteCompression: %v", err)
+	}
+	body := string(mustFile(t, path))
+	for _, key := range []string{"context_compression_threshold", "tool_result_keep_tokens"} {
+		if strings.Contains(body, key) {
+			t.Errorf("%s 没被删掉（写 0 就是「没写」，文件里不该留这一行）：\n%s", key, body)
+		}
+	}
+	if !strings.Contains(body, `level = "full"`) {
+		t.Errorf("删键顺带弄丢了 level：\n%s", body)
+	}
+	// 删完仍是一份能加载的配置：两个键回到代码默认。
+	cfg, err := LoadFromFile(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.EnhancedCommander.ContextCompressionThreshold != 0 {
+		t.Errorf("ContextCompressionThreshold = %d, want 0", cfg.EnhancedCommander.ContextCompressionThreshold)
+	}
+	if cfg.EnhancedCommander.ToolResultKeepTokens != 200 {
+		t.Errorf("ToolResultKeepTokens = %d, want 200（validate 回填）", cfg.EnhancedCommander.ToolResultKeepTokens)
+	}
+}
+
+// 段不存在时写正数会把段建出来；两个键都不写时则一个字节都不该动（避免凭空长出一段）。
+func TestWriteCompression_CreatesSectionOnlyWhenNeeded(t *testing.T) {
+	noSection := writeWizardConfig(t, wizardBase)
+	before := string(mustFile(t, noSection))
+	if err := WriteCompression(noSection, 0, 0); err != nil {
+		t.Fatalf("WriteCompression: %v", err)
+	}
+	if after := string(mustFile(t, noSection)); after != before {
+		t.Errorf("两个键都留空却改动了文件：\n--- before ---\n%s\n--- after ---\n%s", before, after)
+	}
+
+	if err := WriteCompression(noSection, 123456, 0); err != nil {
+		t.Fatalf("WriteCompression: %v", err)
+	}
+	body := string(mustFile(t, noSection))
+	if !strings.Contains(body, "[compression]") || !strings.Contains(body, "context_compression_threshold = 123456") {
+		t.Errorf("缺失的 [compression] 段没被建出来：\n%s", body)
+	}
+	if strings.Contains(body, "tool_result_keep_tokens") {
+		t.Errorf("留空的那一项被写进去了：\n%s", body)
+	}
+}
+
 // 权限：写回继承原文件权限，而模板首建是 0600，所以密钥文件的权限一路收窄。
 func TestSetKeyInSection_KeepsFileMode(t *testing.T) {
 	path := writeWizardConfig(t, wizardBase)
