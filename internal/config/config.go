@@ -172,8 +172,10 @@ type AgentConfig struct {
 
 	// ToolResultMaxTokens 是单条工具结果进入 messages / rollout 的 token 预算（默认 4000，
 	// 见 DefaultToolResultMaxTokens）。**0 = 不限制**（回退零闸门的旧行为，是显式的逃生口）；
-	// 负数在 validate() 里归一成 0 并告警。缺省判定看键的存在性（"没写"也是 0，与
-	// max_in_flight_requests 同一个坑 26），所以存在性记在 Config.toolResultMaxTokensKeyDefined。
+	// 负数在 validate() 里归一成 0 并告警。"这个键写没写"由 raw 层的指针表达
+	// （rawAgent.ToolResultMaxTokens：nil = 没写 → normalizeAgent 补 DefaultToolResultMaxTokens，
+	// 显式写 0 就照抄 0），与 max_in_flight_requests 同一个坑 26；
+	// 这里读到的已经是归一后的生效值，事后不再有存在性歧义。
 	ToolResultMaxTokens int `toml:"tool_result_max_tokens" json:"tool_result_max_tokens" yaml:"tool_result_max_tokens"`
 
 	// MaxDelegationsPerTurn 是一个 Director turn 里能**真正发起**的 delegate_* 次数上限。
