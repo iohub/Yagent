@@ -66,6 +66,24 @@ func (ds *DialogStack) Pop() Dialog {
 	return d
 }
 
+// SetBounds 把新的终端尺寸广播给栈内每个对话框。
+//
+// 对话框的 width/height 是入栈前由调用方 SetBounds 一次性快照的（组件自己不读
+// 终端尺寸，见各 dialog 的 View），所以终端 resize 时没人重设就会一直用旧值：
+// 高度预算与列宽都从它推导，终端变小会溢出/截断，变大会白留空档，必须重开面板
+// 才生效。这里统一广播，调用方只需在拿到新尺寸时调一次。
+//
+// 之所以不做类型断言：Dialog 内嵌 Component，SetBounds 本就在契约里，栈内任何
+// 对话框都必须实现它 —— 遍历即可，没有"不支持的对话框"这种分支要照顾。
+func (ds *DialogStack) SetBounds(width, height int) {
+	for _, d := range ds.dialogs {
+		if d == nil {
+			continue
+		}
+		d.SetBounds(width, height)
+	}
+}
+
 // Top returns the top dialog without removing it.
 // Returns nil if the stack is empty.
 func (ds *DialogStack) Top() Dialog {

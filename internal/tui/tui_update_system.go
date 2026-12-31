@@ -130,6 +130,13 @@ func (m *model) handleTickMsg(msg tickMsg) (tea.Model, tea.Cmd) {
 func (m *model) handleWindowSizeMsg(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	m.termWidth = msg.Width
 	m.termHeight = msg.Height
+	// 打开中的对话框也要按新尺寸重算：它们的 bounds 是入栈前的快照，不广播的话
+	// 高度预算/列宽停在旧终端上（变小溢出、变大留空档，必须重开面板才生效）。
+	// 弹窗守卫（tui_update.go）把面板打开期间的 WindowSizeMsg 也送到这里，
+	// 所以"面板开着改终端大小"同样立即生效。
+	if m.dialogStack != nil {
+		m.dialogStack.SetBounds(msg.Width, msg.Height)
+	}
 	// 先作废 footer 缓存再算视口尺寸：行高是从 footer 反推的，拿旧终端的缓存算
 	// 会得到另一个行数，View 随即纠正宽度、整段正文白渲染一遍。
 	m.invalidateFooterCache()

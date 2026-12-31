@@ -52,8 +52,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// its handler drops the event when dialogs are open but reschedules the chain.
 	// tickMsg is intercepted here and the tick is re-scheduled (not processed)
 	// so animations keep running without touching the hidden viewport.
-	// Other non-KeyMsg events (WindowSizeMsg, MouseMsg, etc.) also keep both
+	// Other non-KeyMsg events (MouseMsg, publisherReadyMsg, etc.) also keep both
 	// chains alive when the task is running, to prevent permanent TUI freeze.
+	// WindowSizeMsg is the exception: it goes to handleWindowSizeMsg so the open
+	// dialogs get re-bounded (see the case below).
 	if m.dialogStack != nil && m.dialogStack.Len() > 0 {
 		if _, ok := msg.(tea.KeyMsg); !ok {
 			switch msg := msg.(type) {
@@ -63,6 +65,18 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// taskRunning 唯一的清零点：弹窗期间吞掉它，界面就永久卡在"运行中"
 				// （最终答案也不会落地）。与 timeline/history/thinklink 全屏同样透传给 handler。
 				return m.handleTaskCompleteMsg(msg)
+			case tea.WindowSizeMsg:
+				// 终端 resize 不能像其它非按键消息那样丢在 default 里：
+				// ① 栈内对话框的 bounds 是入栈前的快照，handleWindowSizeMsg 里会
+				//    按新尺寸广播（DialogStack.SetBounds），不广播则高度预算/列宽
+				//    停在旧终端上 —— 变小溢出/截断、变大留空档，得重开面板才生效；
+				// ② termWidth/termHeight 也要落地，否则 Overlay 还在旧尺寸里居中，
+				//    面板关掉后主界面也继续按旧尺寸画（下一帧 View 纠正不了整屏）。
+				mod, cmd := m.handleWindowSizeMsg(msg)
+				if m.taskRunning {
+					return mod, tea.Batch(cmd, listenForEvents(m.eventCh))
+				}
+				return mod, cmd
 			case tickMsg:
 				// Keep ticking for animation, but don't touch the viewport
 				if m.taskRunning {
@@ -75,7 +89,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// （它不推进 taskRunning，也不影响对话框，放行无副作用）。
 				return m.handleStartupRecentsMsg(msg)
 			default:
-				// WindowSizeMsg, MouseMsg, publisherReadyMsg, etc.
+				// MouseMsg, publisherReadyMsg, etc. (WindowSizeMsg has its own case)
 				if m.taskRunning {
 					return m, tea.Batch(listenForEvents(m.eventCh), m.ensureTick())
 				}
