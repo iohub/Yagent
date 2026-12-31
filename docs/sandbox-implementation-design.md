@@ -371,7 +371,7 @@ env_passthrough = []          # 追加透传的环境变量名
 | `SetGlobalPTC` 末尾那条 `slog.Info("ptc enabled", …)` | `SetGlobalSandbox` 末尾 `slog.Info("sandbox configured", …)` | 只打一条，避免启动刷屏；`Enabled=false` 额外打一条 `slog.Warn`（逃生门留痕） |
 | `rawTools.PTC *rawPTC`（`internal/config/raw.go:82`，`rawTools` 在 `:80`） | `rawTools.Sandbox *rawSandbox` | 指针表达 presence |
 | `normalizeTools`（`internal/config/raw.go:391`）读 `rc.Tools.PTC` | 同一函数里读 `rc.Tools.Sandbox` | 与 ptc 并列，不改结构 |
-| `SetGlobalPTC(cfg.Tools.PTC, PTCPresence{})`（`internal/config/config.go:641`） | `SetGlobalSandbox(cfg.Tools.Sandbox, SandboxPresence{Enabled: raw.Tools.sandboxEnabledSet()})` | 必须在 `LoadFromFile`（`config.go:594` 起）里灌：装配层不经过 `llm.LoadConfig` 那条路径（与 ptc 同一个坑，见 `config.go:638-640` 注释） |
+| `SetGlobalPTC(cfg.Tools.PTC, PTCPresence{})`（`internal/config/config.go:641`） | `SetGlobalSandbox(cfg.Tools.Sandbox, SandboxPresence{Enabled: raw.Tools.sandboxEnabledSet()})` | 必须在 `LoadFromFile`（`config.go:594` 起）里灌：装配层不经过 `llm.LoadConfig` 那条路径（与 ptc 同一个坑，见 `config.go:639-640` 注释） |
 
 ### 7.2 run_bash 两处 spawn
 
@@ -382,7 +382,7 @@ env_passthrough = []          # 追加透传的环境变量名
 
 - `pol` 的来源：`Workspace: t.workingDir`（`system_operations.go:32` 结构体字段），其余由
   `sandbox.PolicyForWorkspace(t.workingDir)` 从 `GlobalSandbox()` 补齐。
-- 失败形状与既有分支同形（`system_operations.go:60-66` 后台 Start 失败那条）：返回
+- 失败形状与既有分支同形（`system_operations.go:60-65` 后台 Start 失败那条）：返回
   `{"success": false, "error": "sandbox unavailable: …；可用 [tools.sandbox] min_tier = \"none\" 显式降级后重试"}`
   且 Go 层 error 为 `nil` —— 模型看到的是工具结果，不是一个 Go 错误。
 - **env 清洗**（在 `Wrap` 内）：缺省只留 `PATH` `HOME` `LANG` `LC_*` `TERM` `TMPDIR`，其余（`OPENAI_API_KEY`
