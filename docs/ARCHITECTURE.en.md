@@ -719,8 +719,8 @@ Scope: Director and Repo / Coding / DevOps / Browser; **Chat and Meta are never 
 | Config key | Notes |
 |---|---|
 | `[compression] level` | the **only** compression switch: `off` = no compression · `soft` = tool results only · `full` = tool results + ultimate compression (default `full`) |
-| `[compression] context_compression_threshold` | soft-threshold config layer; **0 or omitted = code default** (resolved from the model catalog window). Settable from the TUI setup wizard (empty = the key is removed) |
-| `[compression] tool_result_keep_tokens` | tokens kept per tool result after tier-1 truncation; 0 or omitted = 200 (filled in by `validate`). Also settable in the TUI setup wizard |
+| `[compression] context_compression_threshold` | soft-threshold config layer; **0 or omitted = code default** (resolved from the model catalog window). Settable from the compression row of the `alt+m` model settings panel (empty = the key is removed; takes effect on the next session) |
+| `[compression] tool_result_keep_tokens` | tokens kept per tool result after tier-1 truncation; 0 or omitted = 200 (filled in by `validate`). Set from the same compression row |
 | `YAGENT_COMPRESS_THRESHOLD` | debug environment variable with the highest precedence |
 | `[agent] tool_result_max_tokens` | write-side budget for a single tool result (default 4000; beyond that it lands in an artifact) |
 

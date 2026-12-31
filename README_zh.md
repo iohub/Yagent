@@ -233,7 +233,7 @@ Provider 选择是**三级覆盖：工具 → Agent → 全局**，所以可以�
 - **真正的 vim 模态编辑**——`Esc`→NORMAL、`i`→INSERT、数字前缀（`10j`）、`/` 视口内搜索配合 `n`/`N`，以及完整的 `:` 命令行（`:q :q! :h :mode :language :route :model :timeout :clear :nohl :hist :resume :setup :skills :mcp :pause :continue :profile`）
 - **`/技能名`** 自动补全（来自 `SKILL.md` 注册表），**`@`** 直接调用内嵌 fzf 选文件
 - **Token 面板，单一渲染器**：Σ 总量、按 Agent 明细、`⊕` prompt 缓存命中率（OpenAI 与 Anthropic 口径已归一化）、`⛁` 上下文占窗口比例的绿/黄/红渐变计量，外加 `⧉` 压缩区块显示每一档的节省量（`alt+d` 折叠侧栏仪表盘后，token 面板最小化成一行）
-- **`alt+m` 模型选择器**——运行时改绑全局默认、六个内建 Agent 中任意一个（外加 meta / plasma 那条路径）、`deepthinking` / `design`，或 LLM 超时；按 `space` 额外持久化选择
+- **`alt+m` 模型选择器**——运行时改绑全局默认、六个内建 Agent 中任意一个（外加 meta / plasma 那条路径）、`deepthinking` / `design`，、LLM 超时，或 `[compression]` 两个阈值（保存后下次启动生效）；按 `space` 额外持久化选择
 - **`ctrl+g` thinklink 全屏**并按 Agent 过滤（`f`）、`ctrl+l` 时间线全屏，以及按项目和日期分组的 resume/历史浏览器
 - **`ctrl+z`** 挂起回 shell；`:language` 一键在中英之间切换整个界面
 

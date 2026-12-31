@@ -23,7 +23,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// setupStep 是向导的一屏。顺序即枚举顺序，欢迎 → provider → 默认档 → 压缩阈值 → 首启项 → 摘要。
+// setupStep 是向导的一屏。顺序即枚举顺序，欢迎 → provider → 默认档 → 首启项 → 摘要。
 type setupStep int
 
 const (
@@ -32,7 +32,6 @@ const (
 	stepProviderForm
 	stepProbe
 	stepDefault
-	stepCompression
 	stepFirstRun
 	stepSummary
 )
@@ -49,8 +48,6 @@ func (s setupStep) title() string {
 		return "CONNECTIVITY"
 	case stepDefault:
 		return "DEFAULT PROVIDER"
-	case stepCompression:
-		return "COMPRESSION"
 	case stepFirstRun:
 		return "FIRST-RUN CHOICES"
 	case stepSummary:
@@ -62,10 +59,9 @@ func (s setupStep) title() string {
 // pendingOp 是一次待落盘的修改。只有摘要屏按 enter 才真正写文件，
 // 所以在此之前放弃 = 配置文件逐字节没动过。
 type pendingOp struct {
-	kind     string // write | delete | default | firstrun | compression
+	kind     string // write | delete | default | firstrun
 	provider config.ProviderDraft
 	firstRun config.FirstRunDraft
-	comp     compressionDraft
 	name     string
 	note     string
 }
@@ -88,10 +84,6 @@ type setupSnapshot struct {
 	// browserEnabled 为 nil 表示 [browser] 段里没写过这个键（缺省按 DefaultBrowserConfig 的 true）。
 	browserEnabled *bool
 	llmTimeout     time.Duration
-	// compThreshold / compKeepTokens 是 [compression] 段里的两个数值键；0 = 文件里没写
-	// （或写了 <=0），向导按"取代码默认"展示成空输入框。
-	compThreshold  int
-	compKeepTokens int
 }
 
 // 密钥来源是一行两态（见 setup_keys.go 的 formRows 注释）。常量而不是 bool：
@@ -117,11 +109,8 @@ type setupWizard struct {
 	cursor   int
 	fieldIdx int
 	inputs   []textarea.Model
-	// compInputs 是压缩设置屏的两行整数输入（与 w.inputs 分开：那是 provider 表单的字段，
-	// 一行一个 [llm.providers.*] 键，混在一起写回时会落错段）。游标复用 w.cursor。
-	compInputs []textarea.Model
-	editing    string // 正在编辑的 provider 名（"" = 新增）
-	keyMode    int    // keyFromLiteral | keyFromEnv，见 formRows 的第 3 行
+	editing  string // 正在编辑的 provider 名（"" = 新增）
+	keyMode  int    // keyFromLiteral | keyFromEnv，见 formRows 的第 3 行
 	// ctxAutoValue 记住"上一次由目录回填的那个数"。只有仍等于它时才允许再回填，
 	// 于是手输过的 context_window 永远不会被目录覆盖（§3.2）。
 	ctxAutoValue int
@@ -175,7 +164,6 @@ func newSetupWizard(path string, reason config.SetupReason, detail string) *setu
 	w.snap = readSetupSnapshot(path)
 	w.initFirstRunIdx()
 	w.ensureInputs()
-	w.ensureCompInputs()
 	return w
 }
 
@@ -236,12 +224,6 @@ func readSetupSnapshot(path string) setupSnapshot {
 		if e, ok := b["enable"].(bool); ok {
 			snap.browserEnabled = &e
 		}
-	}
-	// [compression] 段的两个数值键（与 level 同段）；没写或 <=0 一律留 0
-	// （= 取代码默认，向导把它展示成空输入框）。
-	if comp := subMap(raw, "compression"); comp != nil {
-		snap.compThreshold = intAt(comp["context_compression_threshold"])
-		snap.compKeepTokens = intAt(comp["tool_result_keep_tokens"])
 	}
 	return snap
 }
@@ -465,8 +447,6 @@ func (w *setupWizard) applyOps() error {
 			err = config.PersistUseProvider(w.path, "llm", op.name)
 		case "firstrun":
 			err = config.WriteFirstRun(w.path, op.firstRun)
-		case "compression":
-			err = config.WriteCompression(w.path, op.comp.threshold, op.comp.keepTokens)
 		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", op.note, err)

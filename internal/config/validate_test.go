@@ -335,7 +335,7 @@ func TestLoadFromFile_EnhancedCommanderSectionIsRemoved(t *testing.T) {
 	}
 }
 
-// [compression] 段的两个数值键（TUI setup 向导写的就是它们）必须真被解出来 ——
+// [compression] 段的两个数值键（alt+m 模型设置面板的 compression 行写的就是它们）必须真被解出来 ——
 // 否则写进文件也是"配了没用"。写了 <=0 与没写同义：保持 0，交给代码兜底。
 func TestLoadFromFile_CompressionThresholds(t *testing.T) {
 	t.Run("写了正数", func(t *testing.T) {

@@ -594,6 +594,37 @@ func (c *Client) PersistLLMTimeout(d time.Duration) error {
 	return nil
 }
 
+// PersistCompression 把 [compression] 的两个数值旋钮写回 config.toml（<=0 = 删键取代码默认，
+// 由 config.WriteCompression 结构化保证，永不写 0），并同步内存配置。
+//
+// 压缩选项是**装配期读取**的（compressionOptionsFromConfig 在 director / 各 agent 构造时调用），
+// 所以这里没有"仅运行时生效"那一档：写盘的这一份从下次启动（或下一次装配）开始生效，
+// 内存同步只是让同一进程里的后续读取口径不落回旧值。
+func (c *Client) PersistCompression(threshold, keepTokens int) error {
+	if c.ConfigPath == "" {
+		return fmt.Errorf("PersistCompression: config path is empty (set Client.ConfigPath to enable persistence)")
+	}
+	if err := config.WriteCompression(c.ConfigPath, threshold, keepTokens); err != nil {
+		return fmt.Errorf("PersistCompression: %w", err)
+	}
+	// <=0 → 写 0（不是留着旧值）：0 在 config 的口径里就是"取代码默认"，
+	// 留旧值会让面板显示一个文件里已经不存在的数。
+	if threshold < 0 {
+		threshold = 0
+	}
+	if keepTokens < 0 {
+		keepTokens = 0
+	}
+	c.mu.Lock()
+	c.Config.EnhancedCommander.ContextCompressionThreshold = threshold
+	c.Config.EnhancedCommander.ToolResultKeepTokens = keepTokens
+	c.mu.Unlock()
+	slog.Info("Persisted compression thresholds to config file",
+		"context_compression_threshold", threshold, "tool_result_keep_tokens", keepTokens,
+		"config_path", c.ConfigPath)
+	return nil
+}
+
 // overrideEngine 返回该 agent 的运行时 provider 覆盖对应的引擎，没有覆盖时返回 nil。
 func (c *Client) overrideEngine(agentName string) Engine {
 	c.mu.RLock()

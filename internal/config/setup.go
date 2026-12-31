@@ -354,25 +354,6 @@ func yoloModeEnum(yolo, full bool) string {
 	}
 }
 
-// WriteCompression 写 [compression] 段的两个数值旋钮（与 level 同段，段本身不动）。
-//
-// 语义与 WriteFirstRun 的 LLMTimeout 一致：<=0 = 取代码默认，因此**永不写 0** ——
-// 那个键要从文件里消失（RemoveKeyInSection 在键不存在时是 no-op），否则下次启动
-// 读到的 0 与"没写"虽然同义，文件里却留着一行"我设过 0"的自相矛盾。
-func WriteCompression(path string, threshold, keepTokens int) error {
-	if err := writeOrRemovePositive(path, "context_compression_threshold", threshold); err != nil {
-		return err
-	}
-	return writeOrRemovePositive(path, "tool_result_keep_tokens", keepTokens)
-}
-
-func writeOrRemovePositive(path, key string, v int) error {
-	if v > 0 {
-		return SetKeyInSection(path, "compression", key, strconv.Itoa(v))
-	}
-	return RemoveKeyInSection(path, "compression", key)
-}
-
 // placeholderAPIKeys 是模板与文档里出现过的占位密钥。
 // 判据要精确到"这些串"而不是长度启发式：真实密钥也可能很短，误判会把能用的人锁在门外。
 var placeholderAPIKeys = map[string]bool{

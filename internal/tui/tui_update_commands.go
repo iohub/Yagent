@@ -2,9 +2,11 @@ package tui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
+	"yagent/internal/compression"
 	"yagent/internal/config"
 	"yagent/internal/http"
 	"yagent/internal/llm"
@@ -250,6 +252,45 @@ func (m *model) markTaskResumed() {
 // timeoutTarget 是模型设置面板中"LLM 调用超时"行的哨兵 Target 值（见 tui_update_keys.go 的 AgentSelectDialog 分支）。
 const timeoutTarget = "timeout"
 
+// compressionTarget 是模型设置面板中"压缩阈值"行的哨兵 Target 值（同上，选中它弹压缩对话框）。
+const compressionTarget = "compression"
+
+// compressionThresholdLabel 把 [compression] context_compression_threshold 渲染成面板上的摘要：
+// <=0 = 文件里没写（或写了 <=0）= 按模型目录窗口自动解析。
+func compressionThresholdLabel(v int) string {
+	if v <= 0 {
+		return "auto"
+	}
+	return strconv.Itoa(v)
+}
+
+// compressionKeepLabel 同上，对应 tool_result_keep_tokens（<=0 = 代码默认 200）。
+func compressionKeepLabel(v int) string {
+	if v <= 0 {
+		return "default"
+	}
+	return strconv.Itoa(v)
+}
+
+// readCompressionRaw 读 [compression] 两键的**原始 TOML 值**（0 = 没写）。
+//
+// 必须读原始文件而不是 client.Config：validate 会把未写的 tool_result_keep_tokens 回填成 200，
+// 读校验后的结构体分不出"用户写了 200"与"用户没写"—— 前者该在面板上显示 200，后者该显示 default。
+func readCompressionRaw(path string) (threshold, keepTokens int) {
+	if path == "" {
+		return 0, 0
+	}
+	raw, err := config.DecodeRaw(path)
+	if err != nil {
+		return 0, 0
+	}
+	comp := subMap(raw, "compression")
+	if comp == nil {
+		return 0, 0
+	}
+	return intAt(comp["context_compression_threshold"]), intAt(comp["tool_result_keep_tokens"])
+}
+
 // showModelSelectionDialog opens an interactive agent → provider selection dialog
 func (m *model) showModelSelectionDialog() tea.Cmd {
 	// 运行中也能换模型：改的是 Client 的运行时覆盖，正在飞的那次调用不受影响。
@@ -272,7 +313,7 @@ func (m *model) showModelSelectionDialog() tea.Cmd {
 		return contextWindowFromCfg(client.Config, prov)
 	}
 
-	entries := make([]components.ConfigEntry, 0, len(validAgents)+2)
+	entries := make([]components.ConfigEntry, 0, len(validAgents)+3)
 	entries = append(entries, components.ConfigEntry{
 		Target:   "global",
 		Group:    components.TargetGroupGlobal,
@@ -307,6 +348,17 @@ func (m *model) showModelSelectionDialog() tea.Cmd {
 		Target: timeoutTarget,
 		Group:  components.TargetGroupSettings,
 		Model:  config.FormatLLMTimeout(m.llmEffectiveTimeout()),
+	})
+	// 追加在末尾（不要插到 agents 之前）：tui_model_switch_test.go 依赖 global 之后紧跟 validAgents。
+	// 值读原始 TOML：未设显示 auto / default，而不是 validate 回填出来的 200。
+	threshold, keepTokens := 0, 0
+	if client != nil {
+		threshold, keepTokens = readCompressionRaw(client.ConfigPath)
+	}
+	entries = append(entries, components.ConfigEntry{
+		Target: compressionTarget,
+		Group:  components.TargetGroupSettings,
+		Model:  compressionThresholdLabel(threshold) + " / " + compressionKeepLabel(keepTokens),
 	})
 	dialog := components.NewAgentSelectDialog(entries)
 	dialog.SetBounds(m.termWidth, m.termHeight)
@@ -448,6 +500,68 @@ func (m *model) applyLLMTimeout(d time.Duration, persist bool) {
 		return
 	}
 	logStatus("status", fmt.Sprintf("LLM call timeout set to %s (runtime only — LLM client not available)", config.FormatLLMTimeout(d)))
+}
+
+// showCompressionDialog 打开 [compression] 两个数值旋钮的对话框：两格按**原始 TOML**现状预填
+// （未设 = 空框），Enter 保存到 config.toml、Esc 取消。
+func (m *model) showCompressionDialog() tea.Cmd {
+	if m.assistant == nil {
+		m.setInfoMsg("Compression settings unavailable: assistant not initialized")
+		return nil
+	}
+	threshold, keepTokens := 0, 0
+	if client := m.assistant.GetClient(); client != nil {
+		threshold, keepTokens = readCompressionRaw(client.ConfigPath)
+	}
+	d := components.NewCompressionDialog(components.CompressionInfo{
+		Fields: []components.CompressionField{
+			{
+				Key:         "context_compression_threshold",
+				Placeholder: strconv.Itoa(compression.DefaultContextCompressionThreshold),
+				Hint:        "empty = auto from model window",
+			},
+			{
+				Key:         "tool_result_keep_tokens",
+				Placeholder: strconv.Itoa(compression.DefaultToolResultKeepTokens),
+				Hint:        fmt.Sprintf("empty = code default (%d)", compression.DefaultToolResultKeepTokens),
+			},
+		},
+		Threshold:  threshold,
+		KeepTokens: keepTokens,
+	})
+	d.SetBounds(m.termWidth, m.termHeight)
+	m.dialogStack.Push(d)
+	return nil
+}
+
+// applyCompression 把两值写回 config.toml（<=0 = 删键 = 取代码默认）并回显。
+//
+// 压缩选项是**装配期读取**的（compressionOptionsFromConfig 在 director / 各 agent 构造时调用），
+// 没有 timeout 那样的 atomic 运行时全局值，所以这里只有"保存、下次启动生效"这一档 ——
+// 做一个 Enter 的"仅运行时"档只会是假生效。
+func (m *model) applyCompression(threshold, keepTokens int) {
+	logStatus := func(kind, content string) {
+		m.logEntries = append(m.logEntries, logEntry{
+			timestamp: time.Now(),
+			eventType: kind,
+			content:   content,
+		})
+		m.appendLogEntry(&m.logEntries[len(m.logEntries)-1])
+	}
+	summary := compressionThresholdLabel(threshold) + " / " + compressionKeepLabel(keepTokens)
+	var client *llm.Client
+	if m.assistant != nil {
+		client = m.assistant.GetClient()
+	}
+	if client == nil {
+		logStatus("status", "Compression thresholds not saved — LLM client not available")
+		return
+	}
+	if err := client.PersistCompression(threshold, keepTokens); err != nil {
+		logStatus("error", fmt.Sprintf("Failed to save compression thresholds: %v", err))
+		return
+	}
+	logStatus("status", fmt.Sprintf("Compression thresholds saved: %s (applies to the next session)", summary))
 }
 
 // showSkillsDialog 列出已加载的技能（名称/描述/来源/front-matter 档）；入栈前必须 SetBounds（弹窗守卫吞 WindowSizeMsg，漏设则按 0×0 渲染）。

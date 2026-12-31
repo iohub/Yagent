@@ -122,6 +122,7 @@ python = "python3"
 # off = 不压缩；soft = 只压缩工具结果；full = 工具结果 + 终极压缩两者都开。
 [compression]
 level = "full"
+# 两项都能在 alt+m 模型设置面板的 compression 行里改：留空 = 删键 = 取默认，保存后下次启动生效。
 # 软阈值（token）：留空或删掉 = 自动取 min(模型目录窗口 × 0.75, 256000)。写 0 与不写同义。
 # context_compression_threshold = 256000
 # 截断后每条工具结果保留的 token 数：留空或删掉 = 代码默认 200。写 0 与不写同义。

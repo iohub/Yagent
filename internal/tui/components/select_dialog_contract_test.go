@@ -339,6 +339,15 @@ func TestSelectDialogs_KeyContract(t *testing.T) {
 		runSelectDialogKeyContract(t, "timeout", timeoutProbe)
 		runSelectDialogHintContract(t, "timeout", timeoutProbe)
 	})
+	// CompressionDialog 是**输入型**对话框（数字键是"填值"而不是"直选条目"、没有列表游标也没有
+	// Space 保存档），所以不进 runSelectDialogKeyContract；但提示条契约是共用的，照样接进来：
+	// 首段 esc、任何预算下不超宽、不出现半截段。persisted=nil 是因为本对话框的提示里不写
+	// "space save"（Enter 就是保存），契约会据此跳过"提示写了 space 就必须真 Persist"那一档。
+	t.Run("CompressionDialogHint", func(t *testing.T) {
+		runSelectDialogHintContract(t, "compression", func() *selectProbe {
+			return &selectProbe{hint: compressionDialogHint}
+		})
+	})
 }
 
 func TestListDialogs_RenderContract(t *testing.T) {

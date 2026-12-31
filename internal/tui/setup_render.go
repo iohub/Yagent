@@ -169,7 +169,7 @@ func (w *setupWizard) statusInner() int {
 	return max(panelW-bodyChrome, setupMinInner)
 }
 
-const setupStageCount = 5
+const setupStageCount = 4
 
 func (w *setupWizard) stage() int {
 	switch w.step {
@@ -177,12 +177,10 @@ func (w *setupWizard) stage() int {
 		return 0
 	case stepDefault:
 		return 1
-	case stepCompression:
-		return 2
 	case stepFirstRun:
-		return 3
+		return 2
 	case stepSummary:
-		return 4
+		return 3
 	}
 	return 0
 }
@@ -204,19 +202,12 @@ func (w *setupWizard) stageDone(stage int) bool {
 		return false
 	case 2:
 		for _, op := range w.ops {
-			if op.kind == "compression" {
-				return true
-			}
-		}
-		return false
-	case 3:
-		for _, op := range w.ops {
 			if op.kind == "firstrun" {
 				return true
 			}
 		}
 		return false
-	case 4:
+	case 3:
 		return w.saved
 	}
 	return false
@@ -233,7 +224,7 @@ func (w *setupWizard) currentDefault() string {
 }
 
 func (w *setupWizard) rail(c setupColors, L setupLayout) string {
-	names := []string{"PROVIDER", "DEFAULT", "COMPRESS", "CHOICES", "REVIEW"}
+	names := []string{"PROVIDER", "DEFAULT", "CHOICES", "REVIEW"}
 	cur := w.stage()
 	var out []string
 	for i, name := range names {
@@ -279,19 +270,12 @@ func (w *setupWizard) stageDetail(stage int, c setupColors, width int) string {
 		return muted.Render("not set")
 	case 2:
 		for _, op := range w.ops {
-			if op.kind == "compression" {
-				return muted.Render("set")
-			}
-		}
-		return muted.Render("optional")
-	case 3:
-		for _, op := range w.ops {
 			if op.kind == "firstrun" {
 				return muted.Render("answered")
 			}
 		}
 		return muted.Render("5 questions")
-	case 4:
+	case 3:
 		if w.saved {
 			return muted.Render("written")
 		}

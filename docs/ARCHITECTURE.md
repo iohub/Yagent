@@ -673,8 +673,8 @@ JSON-RPC 通道吃掉。
 | 配置键 | 说明 |
 |---|---|
 | `[compression] level` | **唯一**压缩开关：`off` = 不压缩 · `soft` = 只压工具结果 · `full` = 工具结果 + 终极压缩（缺省 `full`） |
-| `[compression] context_compression_threshold` | 软阈值配置层；**0 或没写 = 取代码默认**（按模型目录窗口解析）。TUI setup 向导可直接设置（留空 = 删键） |
-| `[compression] tool_result_keep_tokens` | 一档截断后每条工具结果保留量；0 或没写 = 200（validate 回填）。同样能在 TUI setup 里设置 |
+| `[compression] context_compression_threshold` | 软阈值配置层；**0 或没写 = 取代码默认**（按模型目录窗口解析）。在 alt+m 模型设置面板的 compression 行设置（留空 = 删键，保存后下次启动生效） |
+| `[compression] tool_result_keep_tokens` | 一档截断后每条工具结果保留量；0 或没写 = 200（validate 回填）。同一个 compression 行里设置 |
 | `YAGENT_COMPRESS_THRESHOLD` | 调试用环境变量，优先级最高 |
 | `[agent] tool_result_max_tokens` | 单条工具结果写入侧预算（默认 4000，超则落 artifact） |
 

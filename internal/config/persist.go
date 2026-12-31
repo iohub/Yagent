@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -334,4 +335,23 @@ func PersistLLMTimeout(path string, d time.Duration) error {
 		return fmt.Errorf("config: invalid LLM timeout %s (must be positive)", d)
 	}
 	return SetKeyInSection(path, "llm", "timeout", tomlBasicString(FormatLLMTimeout(d)))
+}
+
+// WriteCompression 写 [compression] 段的两个数值旋钮（与 level 同段，段本身不动）。
+//
+// 语义与 WriteFirstRun 的 LLMTimeout 一致：<=0 = 取代码默认，因此**永不写 0** ——
+// 那个键要从文件里消失（RemoveKeyInSection 在键不存在时是 no-op），否则下次启动
+// 读到的 0 与"没写"虽然同义，文件里却留着一行"我设过 0"的自相矛盾。
+func WriteCompression(path string, threshold, keepTokens int) error {
+	if err := writeOrRemovePositive(path, "context_compression_threshold", threshold); err != nil {
+		return err
+	}
+	return writeOrRemovePositive(path, "tool_result_keep_tokens", keepTokens)
+}
+
+func writeOrRemovePositive(path, key string, v int) error {
+	if v > 0 {
+		return SetKeyInSection(path, "compression", key, strconv.Itoa(v))
+	}
+	return RemoveKeyInSection(path, "compression", key)
 }

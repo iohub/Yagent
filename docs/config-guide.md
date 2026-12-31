@@ -327,7 +327,7 @@ are removed keys (§7); their replacement is the code default.
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
 | `level` | enum | `"full"` | `off` = nothing; `soft` = tool-result compaction only; `full` = tool results **plus** the ultimate (thinklink) rebuild. An unrecognised value is treated as `full` with a warning |
-| `context_compression_threshold` | int | `0` | Soft threshold in tokens. `0` / omitted = automatic: `min(model catalog limit.context × 0.75, 256000)`. Set from the TUI setup wizard's compression screen |
+| `context_compression_threshold` | int | `0` | Soft threshold in tokens. `0` / omitted = automatic: `min(model catalog limit.context × 0.75, 256000)`. Set from the compression row of the `alt+m` model settings panel (empty = the key is removed; takes effect on the next session) |
 | `tool_result_keep_tokens` | int | `0` | Tokens kept per tool result after tier-1 truncation. `0` / omitted = code default (200, filled in by `validate`) |
 
 `[compression] level` replaces the whole `[enhanced_commander]` section: the old booleans

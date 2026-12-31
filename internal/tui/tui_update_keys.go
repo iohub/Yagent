@@ -146,6 +146,11 @@ func (m *model) handleDialogStackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) 
 				m.dialogStack.Pop()
 				return m, m.showTimeoutDialog(), true
 			}
+			// 设置项：压缩阈值（[compression] 两键）。同样必须早 return，别掉进 provider 选择器。
+			if target == compressionTarget {
+				m.dialogStack.Pop()
+				return m, m.showCompressionDialog(), true
+			}
 			if target == "global" {
 				m.pendingModelTarget = ""
 			} else {
@@ -398,6 +403,24 @@ func (m *model) handleDialogStackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) 
 		switch key {
 		case "esc", "q", "Q":
 			d.Selected = ""
+			m.dialogStack.Pop()
+			return m, nil, true
+		}
+		return m, nil, true
+
+	case *components.CompressionDialog:
+		_, cmd := d.Update(msg)
+		if cmd != nil {
+			return m, cmd, true
+		}
+		// Saved = 用户按了 Enter：写回 config.toml（下次启动生效）后关闭。
+		if d.Saved {
+			m.applyCompression(d.Threshold, d.KeepTokens)
+			m.dialogStack.Pop()
+			return m, nil, true
+		}
+		switch key {
+		case "esc", "q", "Q":
 			m.dialogStack.Pop()
 			return m, nil, true
 		}

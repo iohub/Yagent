@@ -1009,7 +1009,8 @@ type EnhancedCommanderConfig struct {
 
 	// 以下两个键在 [compression] 段里（与 level 同段，raw 层就地解码；0 或没写 = "取代码默认"）：
 	// 0 时阈值由 compression.ResolveThresholdInfo 按模型目录窗口解析，
-	// ToolResultKeepTokens 由 validate 回填 200。TUI setup 向导可以直接设置这两项。
+	// ToolResultKeepTokens 由 validate 回填 200。这两项在 alt+m 模型设置面板的 compression 行设置
+	// （留空 = 删键 = 取代码默认，保存后下次启动生效）。
 	ContextCompressionThreshold int `toml:"context_compression_threshold" json:"context_compression_threshold"`
 
 	ToolResultKeepTokens int `toml:"tool_result_keep_tokens" json:"tool_result_keep_tokens"`
