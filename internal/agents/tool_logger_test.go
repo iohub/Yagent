@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// InitToolLogger 每次工具调用都会被 logToolCall 调一次（executor.go 的 logToolCall），
-// 所以它覆盖 toolLogFile 之前必须关掉旧句柄 —— 否则每个工具调用泄漏一个 fd。
-// 这两条用例钉住"旧句柄真的关了"，不靠 /dev/fd 计数（本包有 t.Parallel 用例，
-// 进程级 fd 数会被并发用例扰动，断言会假红）。
-
 func currentToolLogFile() *os.File {
 	toolLoggerMu.Lock()
 	defer toolLoggerMu.Unlock()
@@ -51,7 +46,6 @@ func TestInitToolLogger_ClosesPreviousHandle(t *testing.T) {
 	}
 }
 
-// 连续 N 次（= 连续 N 次工具调用）之后，除当前那一份之外没有别的句柄还开着。
 func TestInitToolLogger_RepeatedCallsLeakNoHandles(t *testing.T) {
 	if err := InitToolLogger(); err != nil {
 		t.Fatalf("InitToolLogger: %v", err)

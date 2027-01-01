@@ -2,13 +2,7 @@ package config
 
 import "testing"
 
-// [llm] enable_fallback 已从 TOML 删除（schema v2 迁移说明：有没有兜底由 provider 的
-// fallback_providers 决定）。这条用例钉住 raw 层的推导：LLMConfig.EnableFallback 不再是
-// "只有 defaults.go 的 false 一个来源"，而是「任一 provider 配了非空兜底链 → true」——
-// 否则消费方（llm.Client 的 getOrCreateEngine）那道总闸门永远关着，fallback_providers 白配。
 func TestEnableFallbackDerivedFromProviderFallbacks(t *testing.T) {
-	// fallbackCfg 把 main 的额外键（必须写在 [llm.providers.main] 表内）拼进一份两个
-	// provider 的最小合法配置。
 	fallbackCfg := func(llmExtra, mainExtra string) string {
 		return `[llm]
 use_provider = "main"
@@ -36,7 +30,6 @@ api_key = "k"
 			want: true,
 		},
 		{
-			// 数组里两个元素都算：EnableFallback 看的是"有没有"，不是有几条。
 			name: "配了两条兜底链",
 			body: fallbackCfg("", "fallback_providers = [\"other\", \"other\"]\n"),
 			want: true,
@@ -71,10 +64,7 @@ api_key = "k"
 	}
 }
 
-// 名字列在 fallback_providers 里但没配过的 provider 不能把开关点亮后又留下空兜底链 ——
-// 这里只钉住"配了（非空列表）就算开"，名字的过滤留给 NewFallbackEngine（它自己 warn + 跳过）。
 func TestEnableFallbackSeesAnyProvider(t *testing.T) {
-	// 兜底链挂在非 active provider 上也必须算：开关是全局的，不是 active provider 的。
 	body := `[llm]
 use_provider = "main"
 

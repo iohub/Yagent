@@ -7,7 +7,6 @@ import (
 	"unicode/utf8"
 )
 
-// TestEstTokens token 估算：ASCII 约 4 字符/token、非 ASCII 约 1 字符/token。
 func TestEstTokens(t *testing.T) {
 	cases := []struct {
 		name string
@@ -18,7 +17,7 @@ func TestEstTokens(t *testing.T) {
 		{"pure ascii 8 chars", "abcdefgh", 2},
 		{"pure ascii 400 chars", strings.Repeat("a", 400), 100},
 		{"pure chinese 7 chars", "天气晴朗很好啊", 7},
-		{"mixed", "ab中", 0 + 1}, // 2 ascii -> 2/4=0（整除）+ 1 non-ascii = 1
+		{"mixed", "ab中", 0 + 1},
 	}
 	for _, c := range cases {
 		if got := EstTokens(c.in); got != c.want {
@@ -27,9 +26,7 @@ func TestEstTokens(t *testing.T) {
 	}
 }
 
-// TestReduceWithinBudget 恰好等于阈值：不截断、返回全文。
 func TestReduceWithinBudget(t *testing.T) {
-	// 400 ascii = 100 token == budget。
 	text := strings.Repeat("a", 400)
 	got, truncated := Reduce(text, "20260219-120000-3fa9c2d1", 100)
 	if truncated {
@@ -40,9 +37,7 @@ func TestReduceWithinBudget(t *testing.T) {
 	}
 }
 
-// TestReduceSlightlyOverBudget 略超 1 token：触发截断。
 func TestReduceSlightlyOverBudget(t *testing.T) {
-	// 404 ascii = 101 token，budget=100 → 截断。
 	text := strings.Repeat("a", 404)
 	got, truncated := Reduce(text, "20260219-120000-3fa9c2d1", 100)
 	if !truncated {
@@ -56,15 +51,8 @@ func TestReduceSlightlyOverBudget(t *testing.T) {
 	}
 }
 
-// markerSep 是正文与截断标记的分界；标记内部的措辞怎么改都不影响这里的切分。
 const markerSep = "\n\n[Truncated:"
 
-// assertReduceContract 钉住截断输出的契约，而不是二分/窗口回退算出来的中间数字
-// （那些随 ReserveForMarker 与估算系数变化）：
-//   - 前缀必须是原文的逐字前缀，并且尽量占满预算（不是一刀砍到几个字符）；
-//   - 标记里的两个数字必须等于实际前缀长度与实际全文长度；
-//   - 标记必须带上 artifact id（否则 Director 无从取回全文）；
-//   - 整体不超过 budget，且以换行收尾。
 func assertReduceContract(t *testing.T, text, got, id string, budget int) (prefix, marker string) {
 	t.Helper()
 
@@ -99,7 +87,6 @@ func assertReduceContract(t *testing.T, text, got, id string, budget int) (prefi
 	return prefix, marker
 }
 
-// TestReducePureASCII 纯 ASCII 截断：满足契约，正文一个换行都没有所以原样截断。
 func TestReducePureASCII(t *testing.T) {
 	const id = "20260219-120000-3fa9c2d1"
 	text := strings.Repeat("a", 2004) // 501 token > DefaultBudgetTokens
@@ -113,7 +100,6 @@ func TestReducePureASCII(t *testing.T) {
 	}
 }
 
-// TestReducePureChinese 纯中文截断：按 rune 计数，契约同样成立。
 func TestReducePureChinese(t *testing.T) {
 	const id = "20260219-120000-00000000"
 	text := strings.Repeat("中", 600) // 600 token > DefaultBudgetTokens
@@ -127,10 +113,10 @@ func TestReducePureChinese(t *testing.T) {
 	}
 }
 
-// TestReduceSingleLineNoNewline 单行超长无换行：不 panic、不回退、契约成立。
 func TestReduceSingleLineNoNewline(t *testing.T) {
 	const id = "20260219-120000-00000001"
-	text := strings.Repeat("b", 2004) // 无任何 '\n'
+	text := strings.Repeat("b", 2004)
+
 	got, truncated := Reduce(text, id, DefaultBudgetTokens)
 	if !truncated {
 		t.Fatal("expected truncation")
@@ -141,10 +127,6 @@ func TestReduceSingleLineNoNewline(t *testing.T) {
 	}
 }
 
-// TestReduceWindowFallbackNewline 截断点落在最后 10% 窗口内时回退到最近的 '\n'。
-//
-// 契约是"回退到**最近**的那个换行"，不是"回退到某个换行"，更不是 kept=160 这个算出来的数：
-// 前缀以换行收尾，而下一个换行边界就会超出预算。
 func TestReduceWindowFallbackNewline(t *testing.T) {
 	const id = "20260219-120000-00000002"
 	text := strings.Repeat("aaaa\n", 100) // 500 ascii = 125 token > budget 100
@@ -169,7 +151,6 @@ func TestReduceWindowFallbackNewline(t *testing.T) {
 	}
 }
 
-// TestDisabled kill-switch：YAGENT_ARTIFACT_DISABLE=1 生效。
 func TestDisabled(t *testing.T) {
 	t.Setenv("YAGENT_ARTIFACT_DISABLE", "1")
 	if !Disabled() {

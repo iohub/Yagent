@@ -50,7 +50,6 @@ func TestApplyEditsNoMatchHasNearestLine(t *testing.T) {
 	if !errors.As(err, &pe) {
 		t.Fatalf("错误不是 *Error: %T", err)
 	}
-	// 最相近的是 `    total = 0`（第 4 行）。
 	if !strings.Contains(pe.Hint, "第 4 行") {
 		t.Errorf("NoMatch 的 Hint 应报最近似行号 4，得到：%s", pe.Hint)
 	}
@@ -90,7 +89,6 @@ func TestApplyEditsBatchIsAtomic(t *testing.T) {
 	if CodeOf(err) != CodeNoMatch {
 		t.Fatalf("第 3 条应报 NoMatch，得到 %v", err)
 	}
-	// 整批原子：出错时不应回内容（调用方也就不会落盘）。
 	out, _ := ApplyEdits(src, []Edit{
 		{Find: "alpha\n", Replace: "ALPHA\n"},
 		{Find: "nope\n", Replace: "X\n"},
@@ -104,7 +102,7 @@ func TestApplyEditsApplyInOrder(t *testing.T) {
 	src := "value = 1\n"
 	out, err := ApplyEdits(src, []Edit{
 		{Find: "value = 1", Replace: "value = 2"},
-		{Find: "value = 2", Replace: "value = 3"}, // 看到的是前一条的结果
+		{Find: "value = 2", Replace: "value = 3"},
 	})
 	if err != nil {
 		t.Fatalf("链式编辑失败：%v", err)

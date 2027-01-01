@@ -9,15 +9,6 @@ import (
 	"yagent/internal/messaging"
 )
 
-// design / deepthinking 的 StreamHandler 只发 ai_chunk（internal/app/app.go），
-// 既没有 ai_stream_start、也没有对应 From 的 ai_stream_end / ai_response：父 Agent
-// 那两条用的是父 Agent 名做槽键。结果这条流的条目 streaming 恒为 true，
-// renderSingleEntry 永远走原文分支 —— 用户看到的就是 "# Role"、"## 1." 这些裸 markdown。
-// 下面这组用例锁住补好的闭环：tool_call_result 收尾 + 定稿后一次性 markdown。
-
-// toolResultEvent 造一条 tool_call_result 事件。result 刻意照抄生产形状：
-// internal/tools/adapter.go 用 json.Marshal(result) 序列化正文，所以它是**带引号的
-// JSON 字符串字面量**，不是裸字符串。
 func toolResultEvent(t *testing.T, agent, toolName, callID, body string) *messaging.MessageEvent {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -31,7 +22,6 @@ func toolResultEvent(t *testing.T, agent, toolName, callID, body string) *messag
 	})
 }
 
-// streamEntryIndexes 找出所有 ai_stream 条目（流式条目的 eventType 就是这个）。
 func streamEntryIndexes(entries []logEntry) []int {
 	var out []int
 	for i := range entries {
@@ -47,7 +37,6 @@ const (
 	designMDTail  = "TAILMARKER4F17"
 )
 
-// 正例：流式中保持原文，tool_call_result 到达后定稿并一次性套上 markdown。
 func TestDesignStream_FinalizedByToolResultRendersMarkdown(t *testing.T) {
 	m := newTestModel()
 
@@ -62,7 +51,6 @@ func TestDesignStream_FinalizedByToolResultRendersMarkdown(t *testing.T) {
 		t.Fatalf("流式中条目必须 streaming=true")
 	}
 
-	// 流式中：仍是原文，不套样式（否则每 80ms 全量 glamour 重渲）。
 	m.rebuildContentCache()
 	streaming := m.contentParts[idx]
 	if strings.Contains(streaming, "\x1b[") {
@@ -72,7 +60,6 @@ func TestDesignStream_FinalizedByToolResultRendersMarkdown(t *testing.T) {
 		t.Fatalf("流式中的原文应保留 markdown 标记：%q", streaming)
 	}
 
-	// 工具结果到达（callID 与 toolCallEntries 配不上，走"未匹配"那条分派路径）。
 	m = feedEvent(m, toolResultEvent(t, "CodingAgent", "design", "call-design-1", designMDPart1))
 
 	le := m.logEntries[idx]
@@ -102,7 +89,6 @@ func TestDesignStream_FinalizedByToolResultRendersMarkdown(t *testing.T) {
 	}
 }
 
-// 按 callID 配对成功的那条分派路径（实时匹配到已有条目）同样要收尾。
 func TestDesignStream_FinalizesOnCallIDMatchedPath(t *testing.T) {
 	m := newTestModel()
 
@@ -130,7 +116,6 @@ func TestDesignStream_FinalizesOnCallIDMatchedPath(t *testing.T) {
 	}
 }
 
-// 累积回归：第二次 design 调用绝不能把内容追加进第一次那条（跨调用串味）。
 func TestDesignStream_TwoCallsDoNotAccumulate(t *testing.T) {
 	m := newTestModel()
 
@@ -170,8 +155,6 @@ func TestDesignStream_TwoCallsDoNotAccumulate(t *testing.T) {
 	}
 }
 
-// 尾部不丢：最后一个 chunk 还留在节流缓冲（未达阈值）时就来 tool_call_result，
-// 这截尾巴必须先落地再定稿。
 func TestDesignStream_TrailingBufferedChunkNotLost(t *testing.T) {
 	m := newTestModel()
 
@@ -182,7 +165,6 @@ func TestDesignStream_TrailingBufferedChunkNotLost(t *testing.T) {
 	}
 	idx := streams[0]
 
-	// 第二个 chunk 进缓冲：1 条、<64 字节、<300ms → 不触发 flush。
 	m = feedEvent(m, buildEvent("ai_chunk", "design", designMDTail))
 	if strings.Contains(m.logEntries[idx].streamContent, designMDTail) {
 		t.Fatalf("用例前提失效：该 chunk 本应留在节流缓冲里")
@@ -206,8 +188,6 @@ func TestDesignStream_TrailingBufferedChunkNotLost(t *testing.T) {
 	}
 }
 
-// 判据只有 rendersMarkdownBody 一处：同一段 markdown，白名单来源套样式、
-// 非白名单来源保持原文。破坏这个判据（恒真或恒假）本用例必红。
 func TestDesignMarkdownCriterionIsSingleSource(t *testing.T) {
 	cases := map[string]bool{
 		"design":       true,
@@ -217,9 +197,11 @@ func TestDesignMarkdownCriterionIsSingleSource(t *testing.T) {
 		"thinking":     false,
 		"micro_agent":  false,
 		"read_file":    false,
-		"designer":     false, // 前缀相似不算
-		"Design":       false, // 大小写敏感
-		"":             false,
+		"designer":     false,
+
+		"Design": false,
+
+		"": false,
 	}
 	for name, want := range cases {
 		if got := rendersMarkdownBody(name); got != want {
@@ -254,8 +236,6 @@ func TestDesignMarkdownCriterionIsSingleSource(t *testing.T) {
 	}
 }
 
-// 父 Agent 的正常流不被误伤：ai_stream_end 之后的条目仍走原路径（不强制 markdown），
-// 而别的工具的结果也不会替它收尾。
 func TestStreamFinalize_LeavesAgentStreamAlone(t *testing.T) {
 	m := newTestModel()
 
@@ -272,7 +252,6 @@ func TestStreamFinalize_LeavesAgentStreamAlone(t *testing.T) {
 		t.Fatalf("ai_stream_end 之后应已定稿")
 	}
 
-	// 无关工具的结果到达：不能替 director 收尾、也不能改写它的条目。
 	before := len(m.logEntries)
 	m = feedEvent(m, toolResultEvent(t, "director", "run_bash", "call-ls", "ok"))
 	if got := len(streamEntryIndexes(m.logEntries)); got != 1 {
@@ -294,7 +273,6 @@ func TestStreamFinalize_LeavesAgentStreamAlone(t *testing.T) {
 	}
 }
 
-// 没有流的工具（绝大多数）：收尾必须安全跳过，不新建条目、不 panic。
 func TestStreamFinalize_NoMatchingStreamIsNoop(t *testing.T) {
 	m := newTestModel()
 
@@ -310,7 +288,6 @@ func TestStreamFinalize_NoMatchingStreamIsNoop(t *testing.T) {
 	if got := len(streamEntryIndexes(m.logEntries)); got != 0 {
 		t.Fatalf("该工具没产生流，不该造出 ai_stream 条目，实际 %d 条", got)
 	}
-	// callID 配对成功 → 就地更新 tool_call_start 那条，不追加新条目。
 	if len(m.logEntries) != before {
 		t.Fatalf("条目数不该变化（就地更新），实际 %d → %d", before, len(m.logEntries))
 	}
@@ -318,7 +295,6 @@ func TestStreamFinalize_NoMatchingStreamIsNoop(t *testing.T) {
 		t.Errorf("结果已到达，条目的 isToolRunning 应为 false")
 	}
 
-	// 仍在流式中的父 Agent 条目也不能被无关工具名收尾。
 	m2 := newTestModel()
 	m2 = feedEvent(m2, buildEvent("ai_stream_start", "Coding", ""))
 	m2 = feedEvent(m2, buildEvent("ai_chunk", "Coding", "流式中"))
@@ -331,12 +307,6 @@ func TestStreamFinalize_NoMatchingStreamIsNoop(t *testing.T) {
 	}
 }
 
-// 判定（因此**不改动** renderTimelineDetailBody）：时间线全屏详情走
-// renderTimelineDetailBody → RenderToolLine，而 design 在注册表里不是 DisplayCompact
-// （toolspec.IsCompactDisplay = Display==DisplayCompact，schemas.json 的 design 没有
-// display 键 → 零值 DisplayFull），所以它的 markdown 正文本来就已经渲染出来。
-// 这条用例钉住这个前提：哪天 design 被标成 DisplayCompact（详情只剩 header、正文丢失），
-// 本用例立刻红。
 func TestDesignTimelineDetailBodyAlreadyRendersMarkdown(t *testing.T) {
 	m := newTestModel()
 

@@ -11,7 +11,6 @@ func TestIsSectionRejectsPrefixSectionItself(t *testing.T) {
 			t.Errorf("%q 应当是合法段落", s)
 		}
 	}
-	// "Modules" 单独不是段落：它必须是 Modules/<path>，否则孤儿判据（§5.3）无从算起。
 	if IsSection(SecModules) {
 		t.Error("Modules 本身不能当段落用")
 	}

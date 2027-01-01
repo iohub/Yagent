@@ -1,10 +1,6 @@
 package artifact
 
-// format_test.go — 落盘格式 v2（front-matter + 原文 body）的编解码、读取口与安全校验。
 //
-// 与 store_test.go 的分工：那边守 Save/Load 的既有契约（字段等价、权限、原子写、
-// ID 白名单），这边守格式本身 —— v1 读兼容、v2 原文 round-trip、LoadMeta/WalkBody/
-// TotalLines 三个新读取口、以及 projectID 白名单与 symlink 拒绝。
 
 import (
 	"encoding/json"
@@ -18,8 +14,6 @@ import (
 
 const testV1ID = "20260101-010203-aabbccdd"
 
-// seedV1Artifact 把一份 v1 老格式文件（整份 Artifact 的 JSON，full_text 在字段里）
-// 直接写到 {root}/{projectID}/{id}.json，模拟磁盘上的存量数据。
 func seedV1Artifact(t *testing.T, s *Store, projectID, id, fullText string) {
 	t.Helper()
 	v1 := map[string]any{
@@ -46,7 +40,6 @@ func seedV1Artifact(t *testing.T, s *Store, projectID, id, fullText string) {
 	}
 }
 
-// collectLines 用 WalkBody 收集正文的全部行。
 func collectLines(t *testing.T, s *Store, projectID, id string) []string {
 	t.Helper()
 	var lines []string
@@ -59,7 +52,6 @@ func collectLines(t *testing.T, s *Store, projectID, id string) []string {
 	return lines
 }
 
-// equalStrings 逐项比较两个字符串切片（nil 与空切片视为相等）。
 func equalStrings(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
@@ -72,8 +64,6 @@ func equalStrings(a, b []string) bool {
 	return true
 }
 
-// TestV1LegacyFileStillReadable 磁盘上的 v1 老文件在 v2 落地后仍能 Load/LoadMeta/WalkBody，
-// 且不会被顺手改写（SchemaVersion 如实报 1）。
 func TestV1LegacyFileStillReadable(t *testing.T) {
 	s := mustDefaultStore(t)
 	const fullText = "第一行\n第二行 <b>&</b> \"quoted\"\n第三行"
@@ -118,8 +108,6 @@ func TestV1LegacyFileStillReadable(t *testing.T) {
 	}
 }
 
-// TestUpdateSummaryUpgradesV1ToV2 对 v1 老文件 UpdateSummary：正文原文不丢，
-// 文件自然升级成 v2（允许且可接受）。
 func TestUpdateSummaryUpgradesV1ToV2(t *testing.T) {
 	s := mustDefaultStore(t)
 	const fullText = "第一行\n第二行\n"
@@ -154,8 +142,6 @@ func TestUpdateSummaryUpgradesV1ToV2(t *testing.T) {
 	}
 }
 
-// TestV2RoundTripByteExact v2 写入→读回逐字节等价：多行、中文、引号、<>& 与远超
-// bufio 缓冲的超长单行都不得变形（尾换行也不增删）。
 func TestV2RoundTripByteExact(t *testing.T) {
 	s := mustDefaultStore(t)
 
@@ -163,7 +149,8 @@ func TestV2RoundTripByteExact(t *testing.T) {
 	for i := 0; i < 300; i++ {
 		fmt.Fprintf(&b, "第%d行: line \"quoted-%d\" <tag>&amp; it's fine\n", i, i)
 	}
-	longLine := strings.Repeat("超长单行", 60000) // 24 万 rune，远超 64KB 的 bufio 缓冲
+	longLine := strings.Repeat("超长单行", 60000)
+
 	b.WriteString(longLine)
 	fullText := b.String()
 
@@ -182,7 +169,8 @@ func TestV2RoundTripByteExact(t *testing.T) {
 		t.Errorf("CharCount = %d/%d, want %d", art.CharCount, ref.CharCount, want)
 	}
 
-	const wantLines = 301 // 300 条带换行的行 + 末尾那条超长单行
+	const wantLines = 301
+
 	if art.LineCount != wantLines {
 		t.Errorf("LineCount = %d, want %d", art.LineCount, wantLines)
 	}
@@ -202,8 +190,6 @@ func TestV2RoundTripByteExact(t *testing.T) {
 	}
 }
 
-// TestV2FileBodyIsRawText 落盘文件里正文是原文：换行是真的换行（可以 ripgrep 跨行），
-// 引号与 <>& 不做 JSON 转义；front-matter 里不再内联 full_text。
 func TestV2FileBodyIsRawText(t *testing.T) {
 	s := mustDefaultStore(t)
 	const fullText = "第一行\n第二行 target-needle 中文\n<tag>&\"quoted\"\n"
@@ -225,7 +211,6 @@ func TestV2FileBodyIsRawText(t *testing.T) {
 	if strings.Contains(content, `第一行\n第二行`) {
 		t.Error("正文换行被转义成了字面 \\n —— v2 没生效")
 	}
-	// 每一行都独占一行：这是「ripgrep 能按行匹配到正文」的前提。
 	for _, line := range strings.Split(fullText, "\n") {
 		if line == "" {
 			continue
@@ -250,7 +235,6 @@ func TestV2FileBodyIsRawText(t *testing.T) {
 	}
 }
 
-// TestLoadMetaV2ReturnsMetaOnly LoadMeta 只回元数据（FullText 恒空），其余字段与 Load 一致。
 func TestLoadMetaV2ReturnsMetaOnly(t *testing.T) {
 	s := mustDefaultStore(t)
 	const fullText = "one\ntwo\nthree"
@@ -277,8 +261,6 @@ func TestLoadMetaV2ReturnsMetaOnly(t *testing.T) {
 	}
 }
 
-// TestLineCountAndWalkSemantics 行数口径与 len(strings.Split(fullText, "\n")) 一致
-// （空正文算 1 行、以换行收尾多算一个末尾空行），WalkBody 的行序列逐项对齐。
 func TestLineCountAndWalkSemantics(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -326,7 +308,6 @@ func TestLineCountAndWalkSemantics(t *testing.T) {
 	}
 }
 
-// TestWalkBodyEarlyStop fn 返回 false 即刻停止：后续行不再回调。
 func TestWalkBodyEarlyStop(t *testing.T) {
 	s := mustDefaultStore(t)
 	ref, err := s.Save("p", "a", "t", "", "l1\nl2\nl3\nl4\nl5")
@@ -345,8 +326,6 @@ func TestWalkBodyEarlyStop(t *testing.T) {
 	}
 }
 
-// TestUpdateSummaryKeepsMultilineBodyV2 v2 下 UpdateSummary 后正文（含换行）逐字节不变，
-// 落盘文件里依旧是原文。
 func TestUpdateSummaryKeepsMultilineBodyV2(t *testing.T) {
 	s := mustDefaultStore(t)
 	const fullText = "第一行\n第二行\n\n第四行\n"
@@ -379,8 +358,6 @@ func TestUpdateSummaryKeepsMultilineBodyV2(t *testing.T) {
 	}
 }
 
-// TestInvalidProjectIDsRejected 非法 projectID（穿越形态、路径分隔符、空白、白名单外字符、
-// 超长）在所有入口一律被拒 —— projectID 与 id 一样是路径的一段，必须强校验。
 func TestInvalidProjectIDsRejected(t *testing.T) {
 	s := mustDefaultStore(t)
 	invalid := []string{
@@ -409,17 +386,14 @@ func TestInvalidProjectIDsRejected(t *testing.T) {
 		err = s.UpdateSummary(pid, testV1ID, "s")
 		guard("UpdateSummary("+pid+")", err)
 	}
-	// "../x" 不能把任何东西写到 root 之外。
 	if _, err := os.Stat(filepath.Join(filepath.Dir(s.root), "x")); err == nil {
 		t.Error("projectID 校验没挡住穿越：root 之外出现了目录 x")
 	}
 }
 
-// TestSymlinkRejected 项目目录或 artifact 文件是 symlink（含悬空链接）时读写都拒。
 func TestSymlinkRejected(t *testing.T) {
 	s := mustDefaultStore(t)
 
-	// 1) 项目目录是 symlink → 读写都拒，绝不跟着它走。
 	if err := os.Symlink(t.TempDir(), filepath.Join(s.root, "linked")); err != nil {
 		t.Fatalf("Symlink dir: %v", err)
 	}
@@ -437,7 +411,6 @@ func TestSymlinkRejected(t *testing.T) {
 		t.Errorf("WalkBody from symlink dir: err = %v, want refusing symlink", err)
 	}
 
-	// 2) 目标文件是 symlink → 读写都拒。
 	ref, err := s.Save("p", "a", "t", "", "真实文件里的正文")
 	if err != nil {
 		t.Fatalf("Save failed: %v", err)
@@ -461,7 +434,6 @@ func TestSymlinkRejected(t *testing.T) {
 		t.Errorf("UpdateSummary symlinked file: err = %v, want refusing symlink", err)
 	}
 
-	// 3) 悬空 symlink 也不许被当成 not-found 放过去（否则行为取决于目标是否存在）。
 	danglingID := "20260101-010203-0badf00d"
 	if err := os.Symlink(filepath.Join(s.root, "p", "nowhere.json"),
 		filepath.Join(s.root, "p", danglingID+".json")); err != nil {

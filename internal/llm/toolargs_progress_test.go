@@ -14,10 +14,6 @@ import (
 	"yagent/internal/config"
 )
 
-// 「模型生成长工具参数」这段时间里 StreamHandler 一片正文都收不到（handler 只收
-// delta.Content），界面于是长时间毫无动静 —— 看起来与卡死无法区分。OnToolArgsDelta
-// 是那一窗口期唯一能拿到的信号，这里钉住两侧引擎都会按分片回调、且字节数对得上。
-
 func TestOpenAIEngine_OnToolArgsDelta(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -61,14 +57,12 @@ func TestOpenAIEngine_OnToolArgsDelta(t *testing.T) {
 			t.Errorf("第 %d 次回调的 index = %d, want 0", i, idx)
 		}
 	}
-	// deltaBytes 是**这一片**的新增字节，不是累计值：两片加起来应等于完整 arguments。
 	const wantArgs = `{"summary":"abc"}`
 	if got := total.Load(); got != int64(len(wantArgs)) {
 		t.Errorf("累计字节 = %d, want %d（deltaBytes 应是分片增量）", got, len(wantArgs))
 	}
 }
 
-// nil 回调 = 关闭：老调用方（不关心进度）不该因为多了一个字段就 panic 或改变行为。
 func TestOpenAIEngine_NilOnToolArgsDeltaIsHarmless(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -89,8 +83,6 @@ func TestOpenAIEngine_NilOnToolArgsDeltaIsHarmless(t *testing.T) {
 	}
 }
 
-// Anthropic 侧的块索引不保证从 0 连续（text / thinking 块混在前面），回调要原样透传
-// 实际 index，而不是"第几个 tool_call"。
 func TestAnthropicStream_OnToolArgsDelta(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 	sse := strings.Join([]string{
@@ -153,7 +145,6 @@ func TestAnthropicStream_OnToolArgsDelta(t *testing.T) {
 	}
 }
 
-// 进度 goroutine 必须：只在累计 > 0 时上报、上报的是累计值、stop 会等它退出且幂等。
 func TestStartToolArgsProgress(t *testing.T) {
 	var (
 		mu   sync.Mutex
@@ -167,7 +158,6 @@ func TestStartToolArgsProgress(t *testing.T) {
 		})
 	defer stop()
 
-	// 还没字节：一次都不该上报。
 	time.Sleep(30 * time.Millisecond)
 	mu.Lock()
 	if len(seen) != 0 {
@@ -177,7 +167,8 @@ func TestStartToolArgsProgress(t *testing.T) {
 
 	progress.Add(0, 128)
 	progress.Add(0, 128)
-	progress.Add(0, 0) // 空分片忽略
+	progress.Add(0, 0)
+
 	if got := progress.Bytes(); got != 256 {
 		t.Errorf("Bytes() = %d, want 256", got)
 	}
@@ -204,7 +195,6 @@ func TestStartToolArgsProgress(t *testing.T) {
 		}
 	}
 
-	// stop 幂等，且必须等 goroutine 退出后才返回 —— 否则调用方没法安全复用 opts。
 	stop()
 	stop()
 	mu.Lock()
@@ -218,7 +208,6 @@ func TestStartToolArgsProgress(t *testing.T) {
 	mu.Unlock()
 }
 
-// report == nil / 非正间隔 = 明确的"关掉"语义，不是配置错误：既不起 goroutine，也不 panic。
 func TestStartToolArgsProgressDisabled(t *testing.T) {
 	if _, stop := StartToolArgsProgress(context.Background(), time.Second, nil); stop == nil {
 		t.Error("nil report 返回的 stop 是 nil，调用方 defer 会炸")
@@ -232,7 +221,6 @@ func TestStartToolArgsProgressDisabled(t *testing.T) {
 	}
 }
 
-// payload 形状与 opts 的挂/摘都只有这一处：事件名复用 status_update，phase 是消费侧判据。
 func TestStartToolArgsStatusUpdate(t *testing.T) {
 	var (
 		mu       sync.Mutex
@@ -290,7 +278,6 @@ func TestStartToolArgsStatusUpdate(t *testing.T) {
 	}
 }
 
-// 没有收件人（Director 的 Publisher 可以为 nil）就不该起 goroutine，也不该碰 opts。
 func TestStartToolArgsStatusUpdateWithoutPublisher(t *testing.T) {
 	opts := &CallOptions{}
 	stop := StartToolArgsStatusUpdate(context.Background(), opts, 5*time.Millisecond, "director", nil)

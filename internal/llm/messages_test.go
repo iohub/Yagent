@@ -50,7 +50,6 @@ var (
 	tc2 = ToolCall{ID: "tc2", Type: "function", Function: FunctionCall{Name: "fn2", Arguments: "{}"}}
 )
 
-// TestNormalizeMessages 是四阶段管线的行为表：丢空 → 补 tool_call 配对 → 合并连续 assistant → 校正开头。
 func TestNormalizeMessages(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -144,7 +143,7 @@ func TestNormalizeMessages(t *testing.T) {
 			input: []Message{
 				userMsg("hi"),
 				assistantMsg("call both", tc1, tc2),
-				toolMsg("tc1", "result1"), // tc2 的响应缺失 → 整组算不完整
+				toolMsg("tc1", "result1"),
 			},
 			want: []Message{userMsg("hi"), assistantMsg("call both")},
 		},
@@ -164,7 +163,6 @@ func TestNormalizeMessages(t *testing.T) {
 			},
 		},
 		{
-			// 合并连续 assistant 时 Reasoning 也按 \n\n 拼接（messages.go 的 reasoning 分支）。
 			name: "reasoning_merged_with_content",
 			input: []Message{
 				userMsg("hi"),
@@ -194,7 +192,6 @@ func TestNormalizeMessages(t *testing.T) {
 	}
 }
 
-// 幂等性是四阶段管线的核心不变量：二次归一化不能再改动任何一条消息。
 func TestNormalizeMessages_Idempotency(t *testing.T) {
 	testCases := [][]Message{
 		{},
@@ -242,13 +239,11 @@ func TestMergeConsecutiveAssistants(t *testing.T) {
 			want:  []Message{assistantMsg("X\n\nY")},
 		},
 		{
-			// 前一条带 tool calls、当前纯文本：文本并入前一条，tool calls 保留。
 			name:  "previous_with_tool_calls_absorbs_text",
 			input: []Message{assistantMsg("before tool", tc1), assistantMsg("after text")},
 			want:  []Message{assistantMsg("before tool\n\nafter text", tc1)},
 		},
 		{
-			// 当前带 tool calls：整条丢弃，前一条原样保留。
 			name:  "current_with_tool_calls_dropped",
 			input: []Message{assistantMsg("text only"), assistantMsg("with tool call", tc1)},
 			want:  []Message{assistantMsg("text only")},

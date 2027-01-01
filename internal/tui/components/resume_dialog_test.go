@@ -89,9 +89,6 @@ func TestResumeDialog_Render(t *testing.T) {
 		if view == "" {
 			t.Fatalf("View() empty at width %d", w)
 		}
-		// 内容完整性：标题、原因、步数、计划项、悬空调用、按钮。
-		// 仅在 ≥60 宽度断言——40 宽时内宽不足，长行折行会把 token 拆开，
-		// 属 lipgloss 的正常 wrap 行为而非缺陷。
 		if w >= 60 {
 			for _, want := range []string{"断点续跑", "max_steps", "step 30/30", "更新调用点", "delegate_coding", "续跑", "仅浏览"} {
 				if !strings.Contains(view, want) {
@@ -99,8 +96,6 @@ func TestResumeDialog_Render(t *testing.T) {
 				}
 			}
 		}
-		// 对话框盒体不得超宽：底边框行（╰──╯）可见宽度应恰为 dialogWidth+2。
-		// 注：Place 会把每行撑满整屏宽，故只能校验盒体自身，不能逐行校验。
 		dialogWidth := w - 4
 		if dialogWidth > 72 {
 			dialogWidth = 72
@@ -120,7 +115,6 @@ func TestResumeDialog_Render(t *testing.T) {
 		}
 	}
 
-	// 最小尺寸不渲染
 	small := newTestResumeDialog()
 	small.SetBounds(30, 40)
 	if small.View() != "" {
@@ -137,7 +131,6 @@ func TestResumeDialog_RenderEn(t *testing.T) {
 			t.Errorf("View() missing %q", want)
 		}
 	}
-	// 空计划/悬空段落不应渲染标题行
 	if strings.Contains(view, "Unfinished plan items:") {
 		t.Error("empty plan items should not render plan header")
 	}

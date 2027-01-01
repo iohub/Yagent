@@ -1,9 +1,6 @@
 package tui
 
-// tui_parallel_stream_test.go — C5 的界面真值闸门。
 //
-// 钉的是"两股并发流各归各位"以及它的反面：没有委派坐标时行为与改动前逐字一致。
-// 后者存在的意义是证明修的是**坐标缺失**，而不是顺手改了别的流式语义。
 
 import (
 	"strings"
@@ -18,11 +15,6 @@ func streamEvent(typ, from, delegationID string, content interface{}) *messaging
 	return e
 }
 
-// 同名 Agent 的两条流必须落在各自的条目里。
-//
-// 改动之前：ai_chunk 只按 From 分槽，第二个 ai_stream_start 把 slot 覆盖成自己的 idx，
-// 于是两股文字一起涌进后建的那条条目，前一条永远空着 —— 用户看到的是"回答粘成一坨"，
-// 而日志里没有任何线索。
 func TestParallelStreamsSameAgentDoNotMerge(t *testing.T) {
 	m := newTestModel()
 
@@ -52,8 +44,6 @@ func TestParallelStreamsSameAgentDoNotMerge(t *testing.T) {
 	}
 }
 
-// 没有委派坐标（Director 自己的输出、/resume 恢复的存量 rollout）时退回按 Agent 名分槽。
-// 这条刻意断言"仍然会粘在一起"：它证明改变只来自坐标，不来自别处。
 func TestLegacyStreamsWithoutDelegationKeepOldBehavior(t *testing.T) {
 	m := newTestModel()
 
@@ -87,7 +77,6 @@ func TestStreamSlotKeyShape(t *testing.T) {
 	}
 }
 
-// streamEntryContents 返回所有 ai_stream/ai_response 条目的正文，按创建顺序。
 func streamEntryContents(m *model) []string {
 	var out []string
 	for _, le := range m.logEntries {

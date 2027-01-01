@@ -9,8 +9,6 @@ import (
 	"yagent/internal/toolspec"
 )
 
-// PlasmaPalette 必须真的窄于 ProfileDirector.Palette，且不含任何写/执行/第三方能力。
-// 这条是 ADR-4 的安全底线：生成式 Agent 默认只读。
 func TestPlasmaPaletteIsReadOnly(t *testing.T) {
 	forbidden := []struct {
 		name string
@@ -33,8 +31,6 @@ func TestPlasmaPaletteIsReadOnly(t *testing.T) {
 			t.Errorf("PlasmaPalette 含 %s —— 生成式 Agent 默认不该有这项能力（ADR-4）", f.name)
 		}
 	}
-	// 必须含 flow（否则 agent_exit 追加不进来，Agent 无法收尾）与 tool_load
-	//（否则 Cold 工具永远取不回，那正是 ProfileDirector.Palette 今天的 bug）。
 	for _, must := range []struct {
 		name string
 		bit  toolspec.Effect
@@ -47,13 +43,11 @@ func TestPlasmaPaletteIsReadOnly(t *testing.T) {
 			t.Errorf("PlasmaPalette 缺 %s", must.name)
 		}
 	}
-	// 第三方能力一位都不给：toolspec/AGENTS.md 硬约束 6.1。
 	if plasma.PlasmaPalette.Has(toolspec.EffectExternalRead | toolspec.EffectExternalWrite | toolspec.EffectSkill) {
 		t.Error("PlasmaPalette 给了第三方能力，违反 toolspec 硬约束 6.1")
 	}
 }
 
-// 未批准的升级：工具被拒（PLS-201），同时留下"需要升级"的账目（PLS-210）。
 func TestEscalation_UnapprovedIsRejectedButAccounted(t *testing.T) {
 	b := cleanBundle()
 	b.Tools = append(b.Tools, "create_file")
@@ -86,11 +80,11 @@ func TestEscalation_UnapprovedIsRejectedButAccounted(t *testing.T) {
 	}
 }
 
-// 已批准的升级：工具放行、无 error，但账目仍然要在（坑 43：防线生效过必须有人看得见）。
 func TestEscalation_ApprovedPassesButStillAccounted(t *testing.T) {
 	b := cleanBundle()
 	b.Tools = append(b.Tools, "create_file")
-	b.Policy.Deny = nil // 夹具默认 deny fs_write，这里要测放行
+	b.Policy.Deny = nil
+
 	c := &plasma.Compiler{
 		Palette:            plasma.PlasmaPalette,
 		EscalationApproved: toolspec.EffectFSWrite,
@@ -116,14 +110,13 @@ func TestEscalation_ApprovedPassesButStillAccounted(t *testing.T) {
 	}
 }
 
-// 批准只覆盖它声明的那些位，不是"批准过一次就全放行"。
 func TestEscalation_ApprovalIsPerBit(t *testing.T) {
 	b := cleanBundle()
 	b.Tools = append(b.Tools, "create_file", "run_bash")
 	b.Policy.Deny = nil
 	c := &plasma.Compiler{
 		Palette:            plasma.PlasmaPalette,
-		EscalationApproved: toolspec.EffectFSWrite, // 只批了写文件，没批 shell
+		EscalationApproved: toolspec.EffectFSWrite,
 	}
 	r := c.Compile(context.Background(), b)
 	if !r.HasErrors() {
@@ -140,7 +133,6 @@ func TestEscalation_ApprovalIsPerBit(t *testing.T) {
 	}
 }
 
-// 只用默认 palette 内的能力时不该有任何升级账目（否则每个 Agent 都带一条噪声 warning）。
 func TestEscalation_ReadOnlyBundleHasNoEscalation(t *testing.T) {
 	r := (&plasma.Compiler{Palette: plasma.PlasmaPalette}).Compile(context.Background(), cleanBundle())
 	if r.HasErrors() {
@@ -156,8 +148,6 @@ func TestEscalation_ReadOnlyBundleHasNoEscalation(t *testing.T) {
 	}
 }
 
-// policy.effects_required 声明了超出 base 的能力，即使没有工具真的用到它，也要留账目：
-// 那是生成侧的意图声明，批准门要按它问用户。
 func TestEscalation_DeclaredIntentIsAccounted(t *testing.T) {
 	b := cleanBundle()
 	b.Policy.EffectsRequired = []string{"fs_read", "shell"}

@@ -1,10 +1,6 @@
 package agents
 
-// event_delegation_test.go — C5 的接线闸门：委派坐标必须**自动**出现在子 Agent 的每条事件上。
 //
-// 为什么钉这一条而不是逐个调用点检查：绑定发生在 RunAgentLoop 入口一次，
-// 之后每个 Publish 都经过同一个发布者。所以"漏一个点"这件事在这里被一次性封住 ——
-// 断言的是"我收到的**每一条**事件都带坐标"，而不是"某一条带了"。
 
 import (
 	"context"
@@ -44,8 +40,6 @@ func TestRunAgentLoopStampsDelegationOnEveryEvent(t *testing.T) {
 	defer d.Shutdown()
 
 	pub := messaging.NewMessagePublisher(d)
-	// 委派坐标由 Director 的 runner 挂在 ctx 上（memory.WithDelegationID），
-	// 子 Agent 这边只认 ctx —— 它不该知道也不该记得逐个事件去传。
 	ctx := memory.WithDelegationID(context.Background(), "call_42")
 
 	engine := &mockLLM{responses: []*llm.Response{

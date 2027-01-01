@@ -9,8 +9,6 @@ import (
 	"yagent/internal/llm"
 )
 
-// progressPub 是线程安全的记录器：进度上报来自独立的 goroutine，capturePublisher
-// 没有锁，用它读会在 -race 下报数据竞争。
 type progressPub struct {
 	mu       sync.Mutex
 	events   []string
@@ -37,8 +35,6 @@ func (p *progressPub) snapshot() ([]string, []map[string]interface{}) {
 	return append([]string(nil), p.events...), append([]map[string]interface{}(nil), p.payloads...)
 }
 
-// Director 侧同样要在「模型生成长工具参数」期间发 status_update（与子 Agent 侧同形）：
-// 否则 Director 那一步静默时整条链上没人知道它在动。
 func TestStartToolArgsProgressPublishesStatusUpdate(t *testing.T) {
 	old := toolArgsProgressInterval
 	toolArgsProgressInterval = 5 * time.Millisecond
@@ -84,7 +80,6 @@ func TestStartToolArgsProgressPublishesStatusUpdate(t *testing.T) {
 	}
 }
 
-// Director 的 Publisher 可以是 nil（测试替身不带总线）：那时什么都不起，也不该炸。
 func TestStartToolArgsProgressNilPublisher(t *testing.T) {
 	opts := &llm.CallOptions{}
 	stop := startToolArgsProgress(context.Background(), opts, nil, "director")
@@ -95,5 +90,6 @@ func TestStartToolArgsProgressNilPublisher(t *testing.T) {
 		t.Fatal("stop 不该是 nil")
 	}
 	stop()
-	stop() // 幂等
+	stop()
+
 }

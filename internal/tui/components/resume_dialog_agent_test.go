@@ -1,10 +1,6 @@
 package components
 
-// resume_dialog_agent_test.go — "从子 Agent 继续"这一档的交互与渲染。
 //
-// 这个选项是 P2 的入口（B/C 路径）。它坏了不会报错，只会让用户以为自己在
-// "接着上次继续"，实际上交的还是一句"上次做到哪自己猜"的提示词 ——
-// 所以索引→语义的映射、以及"没有落点时不要摆这个选项"都要钉住。
 
 import (
 	"strings"
@@ -25,7 +21,6 @@ func TestResumeDialogWithoutAgentOptionKeepsTwoChoices(t *testing.T) {
 	if got := len(d.options()); got != 2 {
 		t.Fatalf("options = %d, want 2（没有落点时必须退回原样）", got)
 	}
-	// 既有的交互语义一个字都不能变：index 0 = 续跑，index 1 = 仅浏览。
 	d.SelectedIndex = 0
 	d.Update(keyPress("enter"))
 	if !d.GetConfirmed() || d.Choice() != ResumeChoiceDirector {
@@ -49,14 +44,11 @@ func TestResumeDialogAgentOptionCyclesAllThree(t *testing.T) {
 			t.Errorf("Tab 循环里没有经过 choice %d", want)
 		}
 	}
-	// 循环必须回到起点，而不是走到第四档或卡住。
 	if d.SelectedIndex != 0 {
 		t.Errorf("SelectedIndex = %d after a full cycle, want 0", d.SelectedIndex)
 	}
 }
 
-// "仅浏览"必须是唯一不确认的一档：两档"继续"都回答 yes，
-// 而它们的区别只在选哪一条恢复路径上。
 func TestResumeDialogConfirmedMeaningPerChoice(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -99,8 +91,6 @@ func TestResumeDialogShortcuts(t *testing.T) {
 	}
 }
 
-// 索引越界（例如面板恢复出一个旧的 SelectedIndex）必须落到"仅浏览"，
-// 而不是回绕到"从子 Agent 继续" —— 拿一个不存在的落点去重放比不继续更糟。
 func TestResumeDialogChoiceOutOfRangeIsBrowse(t *testing.T) {
 	d := agentDialog(LanguageEn)
 	for _, idx := range []int{-1, 3, 99} {
@@ -111,7 +101,6 @@ func TestResumeDialogChoiceOutOfRangeIsBrowse(t *testing.T) {
 	}
 }
 
-// 三档在窄面板里都要仍然可读：多一个按钮最容易挤掉的是最长的那个标签。
 func TestResumeDialogRendersAllThreeAtNarrowWidths(t *testing.T) {
 	for _, width := range []int{48, 60, 72, 120} {
 		d := agentDialog(LanguageEn)
@@ -125,7 +114,6 @@ func TestResumeDialogRendersAllThreeAtNarrowWidths(t *testing.T) {
 	}
 }
 
-// 中文档位标签同样要出得来（这套界面有 i18n，英文断言过了不代表中文没被裁掉）。
 func TestResumeDialogRendersChineseOption(t *testing.T) {
 	d := NewResumeDialog("resume_confirm", "cancelled", "step 37/150", nil, nil, LanguageZh)
 	d.SetAgentOption("从 coding step 37/150 继续")

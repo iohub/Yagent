@@ -10,10 +10,6 @@ import (
 	"time"
 )
 
-// Manager 的测试全部对着假服务器（重新执行测试二进制），不依赖 codeseek。
-// 重连退避走 reconnectBackoffBase / ManagerOptions.ReconnectBackoff 两个 seam，
-// 没有一条用例靠 time.Sleep 等真实退避。
-
 func startManager(t *testing.T, cfgs []ServerConfig, opts ManagerOptions) *Manager {
 	t.Helper()
 	if opts.ReconnectBackoff == 0 {
@@ -45,7 +41,6 @@ func fakeServerConfig(name, mode string) ServerConfig {
 	}
 }
 
-// waitFor 轮询直到 cond 为真；超时只返回 false，由调用方断言。
 func waitFor(timeout time.Duration, cond func() bool) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -79,7 +74,6 @@ func TestManager_ReadyExposesTools(t *testing.T) {
 	if !strings.Contains(m.StatusLines(), "alpha: ready — 3 tools") {
 		t.Errorf("StatusLines() = %q", m.StatusLines())
 	}
-	// instructions 收下了，而不是像改动前那样丢掉。
 	if h.Instructions == "" {
 		t.Error("Instructions 为空：initialize 带回的说明被丢了")
 	}
@@ -115,14 +109,11 @@ func TestManager_DisabledServerStaysOutOfFaces(t *testing.T) {
 	if !strings.Contains(m.StatusLines(), "off: disabled by config") {
 		t.Errorf("StatusLines() = %q, want 写明 disabled by config", m.StatusLines())
 	}
-	// disabled 的 server 没有客户端：codeseek 桥拿到的必须是 nil，而不是一条死管道。
 	if m.Client("off") != nil {
 		t.Error("disabled server 竟然有客户端")
 	}
 }
 
-// 进程崩了 → 转 offline → 退避重连 → 重新 tools/list → 工具集恢复。
-// 只测"重连成功"不够：重连之后**没有重新发现**的话，工具面会永远空着。
 func TestManager_ReconnectsAfterCrash(t *testing.T) {
 	changed := make(chan struct{}, 4)
 	m := startManager(t, []ServerConfig{fakeServerConfig("crashy", "tools-list")}, ManagerOptions{
@@ -153,10 +144,7 @@ func TestManager_ReconnectsAfterCrash(t *testing.T) {
 	select {
 	case <-changed:
 	default:
-		// 重连前后工具集相同 ⇒ diff 为空 ⇒ 不通知装配层重建。这是刻意的（省一次 sha256），
-		// 所以这里不断言一定要收到信号。
 	}
-	// 重连之后 attempt 必须归零，否则状态行会一直显示"第 3/3 次重连"。
 	if h := m.Status("crashy"); h.Attempt != 0 || h.Error != "" {
 		t.Errorf("重连成功后仍留着失败痕迹：%+v", h)
 	}
@@ -214,7 +202,6 @@ func TestManager_CallToOfflineServerExplains(t *testing.T) {
 	}) {
 		t.Fatal("进程已死，Call 仍然成功")
 	}
-	// 把 server 钉在离线态：重连会把状态推回 ready，这里只看"离线时怎么说"。
 	m.cancel()
 	_, err := m.Call(context.Background(), "dying", "echo", nil)
 	if err == nil || !strings.Contains(err.Error(), "dying") {
@@ -255,8 +242,6 @@ func TestManager_ConcurrentCallsStayFramed(t *testing.T) {
 	}
 }
 
-// 状态行、面板、启动日志必须来自同一份快照与同一个渲染函数。
-// 各渲染一份的结果是一边漂走，而用户看到的是两个互相矛盾的界面。
 func TestManager_StatusLinesIsSingleSource(t *testing.T) {
 	m := startManager(t, []ServerConfig{fakeServerConfig("one", "tools-list")}, ManagerOptions{})
 
@@ -272,9 +257,6 @@ func TestManager_StatusLinesIsSingleSource(t *testing.T) {
 	}
 }
 
-// Start 只 spawn，不等发现：这是"终端启动卡在 MCP"的回归闸门。
-// 假服务器的 initialize 慢 700ms（像 codeseek 冷启动），阈值 150ms —— 把 discover
-// 挪回 Start 里，这条必然红，而不是碰运气。
 func TestManager_StartDoesNotBlockOnDiscovery(t *testing.T) {
 	m := NewManager([]ServerConfig{fakeServerConfig("slow", "slow-initialize")}, ManagerOptions{
 		StartupTimeout: 5 * time.Second,
@@ -292,8 +274,6 @@ func TestManager_StartDoesNotBlockOnDiscovery(t *testing.T) {
 	if h := m.Status("slow"); h.State != StateStarting {
 		t.Errorf("Start 返回时状态 = %v, want starting（发现还没回来）", h.State)
 	}
-	// 客户端在 Start 返回时就该可取：手写桥在装配期捕获这个指针，
-	// 晚一步就是永久 nil（那比慢更糟）。
 	if m.Client("slow") == nil {
 		t.Error("Start 返回后 Client() 仍为 nil —— codeseek 那类桥接会永久捕获 nil 客户端")
 	}
@@ -308,8 +288,6 @@ func TestManager_StartDoesNotBlockOnDiscovery(t *testing.T) {
 	}
 }
 
-// 进程活着但 tools/list 失败/超时 ⇒ degraded，而且**不重开进程**：
-// 一个能 tools/call 却不实现 tools/list 的 server，重开是无限循环 + 白烧索引。
 func TestManager_LiveServerWithFailedListIsDegradedNotRestarted(t *testing.T) {
 	m := NewManager([]ServerConfig{fakeServerConfig("slow", "slow-list")}, ManagerOptions{
 		StartupTimeout: 50 * time.Millisecond,
@@ -337,8 +315,6 @@ func TestManager_LiveServerWithFailedListIsDegradedNotRestarted(t *testing.T) {
 	}
 }
 
-// initialize 迟迟不回来（codeseek 在建索引）时不许判死：留在 starting，
-// 进程保留，状态行说"还在启动"。
 func TestManager_SlowInitializeStaysStarting(t *testing.T) {
 	m := NewManager([]ServerConfig{fakeServerConfig("quiet", "no-initialize")}, ManagerOptions{
 		StartupTimeout: 50 * time.Millisecond,
@@ -363,9 +339,6 @@ func TestManager_SlowInitializeStaysStarting(t *testing.T) {
 	}
 }
 
-// 握手在**重试窗口内**成功时，发现必须还等在那里：这是 B1+B2 的接缝。
-// Manager 的等待上界若还是单次 ReadyTimeout，它会在第二次尝试开始前就放弃，
-// 于是握手最终成功了也没人去 tools/list —— 状态永久停在 starting。
 func TestManager_SlowHandshakeReachesReadyAcrossRetries(t *testing.T) {
 	prev := initializeRetryBackoffBase
 	initializeRetryBackoffBase = 20 * time.Millisecond
@@ -399,7 +372,6 @@ func TestManager_ListChangedRefreshesTools(t *testing.T) {
 		},
 	})
 
-	// 首次发现只有 1 个工具；通知之后应当变成 2 个并触发一次重建。
 	if !waitFor(3*time.Second, func() bool { return len(m.DiscoveredTools()) == 2 }) {
 		t.Fatalf("tools/list_changed 之后工具集没刷新：%d 条", len(m.DiscoveredTools()))
 	}
@@ -409,8 +381,6 @@ func TestManager_ListChangedRefreshesTools(t *testing.T) {
 		t.Error("工具集真的变了，却没有通知装配层重建动态规格")
 	}
 }
-
-// ---------- 客户端层：分页、说明、页数上限 ----------
 
 func TestMCPClient_ListToolsPaginates(t *testing.T) {
 	c := startFakeClient(t, "tools-list-paged")
@@ -445,7 +415,6 @@ func TestMCPClient_ListToolsRequiresReady(t *testing.T) {
 	}
 }
 
-// 注解是能力判定的唯一来源，三态必须原样带出来（P3 依赖它区分"没声明"与"声明为 false"）。
 func TestMCPClient_ListToolsCarriesAnnotations(t *testing.T) {
 	c := startFakeClient(t, "tools-list")
 	tools, _, err := c.ListTools(context.Background())
@@ -467,8 +436,6 @@ func TestMCPClient_ListToolsCarriesAnnotations(t *testing.T) {
 	}
 }
 
-// 还没发现完的 server 不许被写成 "ready — 0 tools"：状态行是用户唯一能读到的解释，
-// 说谎的那一行会让人以为这个 server 本来就没有工具。
 func TestManager_StartingIsNotReportedAsReady(t *testing.T) {
 	m := NewManager([]ServerConfig{fakeServerConfig("quiet", "no-initialize")}, ManagerOptions{
 		ReadyTimeout: time.Hour,

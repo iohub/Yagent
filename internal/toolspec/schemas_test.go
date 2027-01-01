@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// Spec.Inline 是动态规格（外部 MCP 工具）自带接口声明的通道。
-// 三档优先级必须是 Describe > Inline > schemas.json：
-// 写反了的表现是外部工具的 schema 被一张不存在的静态声明顶掉，
-// 而静态工具的文案又会被一张空 Inline 改掉 —— 两种都只在运行期才看得出来。
 func TestInlineSchemaBeatsStaticLookup(t *testing.T) {
 	dynamic := &Spec{
 		Name: "mcp__probe__echo",
@@ -29,7 +25,6 @@ func TestInlineSchemaBeatsStaticLookup(t *testing.T) {
 		t.Errorf("Parameters() = %v, want Inline 里那份带 properties 的声明", params)
 	}
 
-	// 静态路径必须逐字不变：Inline 为 nil 时 Description/Parameters 完全来自 schemas.json。
 	static := &Spec{Name: "read_file"}
 	wantSchema, ok := GetSchema("read_file")
 	if !ok {
@@ -42,14 +37,12 @@ func TestInlineSchemaBeatsStaticLookup(t *testing.T) {
 		t.Error("静态 Parameters() = nil, want schemas.json 的 parameters")
 	}
 
-	// Describe 钩子压过 Inline（能力降级文案属于运行期事实，比任何声明都新）。
 	withHook := *dynamic
 	withHook.Describe = func(*Deps) string { return "降级后的说明" }
 	if got := withHook.Description(nil); got != "降级后的说明" {
 		t.Errorf("Description() = %q, want Describe 钩子的文案", got)
 	}
 
-	// 都缺失时回落工具名：模型至少能看见一个非空标识，而不是空描述。
 	bare := &Spec{Name: "no_such_tool_anywhere"}
 	if got := bare.Description(nil); got != bare.Name || strings.TrimSpace(got) == "" {
 		t.Errorf("Description() = %q, want 回落工具名 %q", got, bare.Name)
@@ -59,9 +52,6 @@ func TestInlineSchemaBeatsStaticLookup(t *testing.T) {
 	}
 }
 
-// read_artifact 的 start_col 必须出现在 schemas.json 的参数表里：它以前只活在输出提示
-// （[continue with start_line=X start_col=Y]）里，模型在 schema 层看不到这个参数。
-// 同时钉住这次只补 read_artifact：其它工具不该被顺手塞进 start_col。
 func TestReadArtifactSchemaDeclaresStartCol(t *testing.T) {
 	sc, ok := GetSchema("read_artifact")
 	if !ok {

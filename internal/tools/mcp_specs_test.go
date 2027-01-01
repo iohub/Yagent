@@ -11,9 +11,6 @@ import (
 	"yagent/internal/toolspec"
 )
 
-// 外部工具（MCP）的规格构造与 Surface 合并。这里只对着 BuildExternalSpecs
-// 这个纯函数与 Surface —— 真 Manager 的行为由 internal/mcp 自己的测试覆盖。
-
 type fakeCaller struct {
 	calls  []string
 	result *mcp.ToolCallResult
@@ -42,8 +39,6 @@ func discovered(name string, ann *mcp.ToolAnnotations) mcp.DiscoveredTool {
 	}
 }
 
-// fakeExternal 与 internal/mcp 的假服务器同形：alpha 明确只读、beta 明确写、
-// gamma 什么都没声明。
 func fakeExternal(server string) []mcp.ServerTool {
 	return []mcp.ServerTool{
 		{Server: server, Tool: discovered("alpha", &mcp.ToolAnnotations{ReadOnlyHint: boolPtr(true)})},
@@ -76,7 +71,6 @@ func TestExternalToolName_CharsetAndLength(t *testing.T) {
 	if got := tools.ExternalToolName("github", "create_issue"); got != "mcp__github__create_issue" {
 		t.Errorf("名字 = %q, want mcp__github__create_issue", got)
 	}
-	// 第三方名字里的空格/点/斜杠一律清洗成下划线，否则 provider 直接拒绝整个请求。
 	if got := tools.ExternalToolName("my server", "a.b/c"); got != "mcp__my_server__a_b_c" {
 		t.Errorf("清洗后 = %q, want mcp__my_server__a_b_c", got)
 	}
@@ -90,11 +84,9 @@ func TestExternalToolName_CharsetAndLength(t *testing.T) {
 	if got[55] != '-' {
 		t.Errorf("截断形状 = %q, want 前 55 字符 + '-' + 8 hex", got)
 	}
-	// 确定性：同输入同输出（否则每次重启工具名都变，rollout 与 materialized 全对不上）。
 	if again := tools.ExternalToolName(longServer, longTool); again != got {
 		t.Errorf("同名两次得到 %q 与 %q", got, again)
 	}
-	// 两个不同的长名不能撞成同一个（去掉哈希后缀就会）。
 	other := tools.ExternalToolName(longServer, strings.Repeat("t", 19)+"u")
 	if other == got {
 		t.Error("两个不同的长工具名撞成了同一个 —— 哈希后缀没起作用")
@@ -139,7 +131,6 @@ func TestBuildExternalSpecs_ReadOnlyPointerFalseIsWrite(t *testing.T) {
 	}
 }
 
-// 显式声明只读的名单能覆盖"没 annotations"：放宽必须是显式意图。
 func TestBuildExternalSpecs_ReadOnlyListRelaxesUndeclared(t *testing.T) {
 	in := externalInput("probe", mcp.ServerConfig{ReadOnly: []string{"gamma"}})
 	specs, _ := tools.BuildExternalSpecs(in)
@@ -156,7 +147,6 @@ func TestBuildExternalSpecs_CuratedAndWhitelistAccounting(t *testing.T) {
 		Exclude:    []string{"beta"},
 		AllowWrite: true,
 	})
-	// 第四个工具用来触发 not-in-whitelist。
 	in.Tools = append(in.Tools, mcp.ServerTool{Server: "probe", Tool: discovered("delta", nil)})
 
 	specs, account := tools.BuildExternalSpecs(in)
@@ -176,7 +166,6 @@ func TestBuildExternalSpecs_CuratedAndWhitelistAccounting(t *testing.T) {
 	if len(specs) != 1 || specs[0].Name != "mcp__probe__gamma" {
 		t.Errorf("注册结果 = %v, want 只剩 gamma", specNames(specs))
 	}
-	// 四个理由必须能区分开：合并成一句"被过滤了"就没人能回答"我的工具怎么没生效"。
 	line := account.String()
 	for _, want := range []string{"curated: alpha", "excluded: beta", "not-in-whitelist: delta"} {
 		if !strings.Contains(line, want) {
@@ -211,7 +200,6 @@ func TestBuildExternalSpecs_MaxToolsTruncatesDeterministically(t *testing.T) {
 	if len(specs) != 2 {
 		t.Errorf("注册 %d 条, want 上限 2", len(specs))
 	}
-	// 按最终名字排序保留前 N 条 ⇒ alpha、beta；gamma 被截。
 	if got := specNames(specs); strings.Join(got, ",") != "mcp__probe__alpha,mcp__probe__beta" {
 		t.Errorf("保留 = %v, want 名字序前两条", got)
 	}
@@ -260,7 +248,6 @@ func TestExternalToolExecuteRoutesAndRenders(t *testing.T) {
 		t.Errorf("路由 = %v, want probe/alpha（用模型可见名去调用会调不通）", caller.calls)
 	}
 
-	// 非文本块不能静默丢：模型看不到图，但至少要知道那里有东西。
 	caller.result = &mcp.ToolCallResult{Content: []mcp.ToolContent{
 		{Type: "text", Text: "ok"},
 		{Type: "image", Text: ""},
@@ -273,13 +260,11 @@ func TestExternalToolExecuteRoutesAndRenders(t *testing.T) {
 		t.Errorf("结果 = %v, want 显式占位", out)
 	}
 
-	// isError 必须变成 error，否则模型会把错误回执当成成功结果继续往下做。
 	caller.result = &mcp.ToolCallResult{IsError: true, Content: []mcp.ToolContent{{Type: "text", Text: "boom"}}}
 	if _, err := fn(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("err = %v, want 带上服务端错误文本", err)
 	}
 
-	// Caller 缺失时 Build 报错（被 Surface 记进 Skipped），而不是运行期 panic。
 	in.Caller = nil
 	specs, _ = tools.BuildExternalSpecs(in)
 	if _, err := specByName(t, specs, "mcp__probe__alpha").Build(toolspec.ProfileCoding.ProbeDeps()); err == nil {
@@ -294,8 +279,6 @@ func specNames(specs []*toolspec.Spec) []string {
 	}
 	return out
 }
-
-// ---------- Surface 合并 ----------
 
 func externalSurface(t *testing.T, profile toolspec.Profile, specs []*toolspec.Spec) *tools.Surface {
 	t.Helper()
@@ -328,7 +311,6 @@ func TestSurface_ExternalSpecsAreColdAndListed(t *testing.T) {
 	if !hasDef(t, s, name) {
 		t.Error("取回 schema 之后外部工具必须出现在完整声明里")
 	}
-	// 调用走的是 manager 的 server/tool，而不是模型可见名 —— 回显可验证这一点。
 	ad, state := s.Lookup(name)
 	if state != tools.StateReady {
 		t.Fatalf("Lookup state = %v, want ready", state)
@@ -342,7 +324,6 @@ func TestSurface_ExternalSpecsAreColdAndListed(t *testing.T) {
 	}
 }
 
-// 画像矩阵：chat 没有 external_read 位，写类只有 coding 拿得到。
 func TestSurface_ExternalSpecsFollowProfileMatrix(t *testing.T) {
 	specs, _ := tools.BuildExternalSpecs(externalInput("probe", mcp.ServerConfig{AllowWrite: true}))
 
@@ -360,7 +341,6 @@ func TestSurface_ExternalSpecsFollowProfileMatrix(t *testing.T) {
 		}
 	}
 
-	// 写类只给 coding：devops 拿到的是 read 位。
 	devops := externalSurface(t, toolspec.ProfileDevOps, specs)
 	if !containsToolName(devops.Names(), "mcp__probe__alpha") {
 		t.Error("devops 应当拿到外部只读工具")
@@ -370,9 +350,6 @@ func TestSurface_ExternalSpecsFollowProfileMatrix(t *testing.T) {
 	}
 }
 
-// nonPTCSkipped 剔除 PTC 默认关闭（[tools.ptc] enabled = false）时六个 ptc_* 工具
-// 必然留下的落选记录（设计稿 §13：不可用即写 Surface.Skipped）。断言这类"某条落选原因"
-// 的测试要的是别的东西，不被这六条固定噪音绊住。
 func nonPTCSkipped(items []toolspec.SkippedTool) []toolspec.SkippedTool {
 	out := make([]toolspec.SkippedTool, 0, len(items))
 	for _, it := range items {
@@ -411,8 +388,6 @@ func TestSurface_StaticWinsOnNameCollision(t *testing.T) {
 	}
 }
 
-// 目录里那一行必须来自 Spec.Brief：静态注册表里查不到外部工具的名字，
-// 取值顺序写反时它会回落成截断的英文描述。
 func TestSurface_CatalogUsesSpecBrief(t *testing.T) {
 	spec := &toolspec.Spec{
 		Name:      "mcp__probe__described",

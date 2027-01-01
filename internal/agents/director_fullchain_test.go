@@ -97,9 +97,6 @@ func makeTextThenExitResponse(content string) *llm.Response {
 	}
 }
 
-// newFullChainDirector 只把引擎当 llm.Engine 用，所以参数是接口而不是具体 mock：
-// e2e_handoff_test.go 需要一台"会读回上下文再决定下一步"的脚本引擎
-// （note/artifact 的引用是运行期生成的，固定队列预知不了 ID）。
 func newFullChainDirector(t *testing.T, workDir string, mock llm.Engine) *DirectorAgent {
 	t.Helper()
 
@@ -307,9 +304,6 @@ func TestFullChain_FullYoloMode(t *testing.T) {
 		t.Error("agent_exit should be registered")
 	}
 
-	// delegate_meta 不在这份恒定清单里：它的可用性由生成器（plasma）决定（ADR-15），
-	// 默认部署（没有 plasma.pyz）下它本来就不在工具面上。判据与降级可见性见
-	// plasma_meta_test.go 的 TestDelegateMeta_GatedByPlasmaAvailability。
 	delegateTools := []string{"delegate_repo", "delegate_coding", "delegate_chat", "delegate_devops", "delegate_browser"}
 	for _, tool := range delegateTools {
 		if !adapterNames[tool] {
@@ -404,9 +398,6 @@ func writeSafeFile(t *testing.T, dir, name, content string, perm os.FileMode) er
 	return os.WriteFile(path, data, perm)
 }
 
-// 强制委派提醒的文案来自 director/planner_delegate.go:50/52（收尾判定与委派编排在
-// 那个文件里，主循环只剩骨架）。
-// 这里只留一份副本给三个断言点共用，避免文案改了而某处断言静默失效。
 const (
 	forceDelegationFirst  = "You must delegate an agent to complete the task. Do not reply with plain text — call a delegate_* tool now."
 	forceDelegationRepeat = "You still have not delegated any agent. You MUST call a delegate_* tool to complete the task before responding."

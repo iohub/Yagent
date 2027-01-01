@@ -13,19 +13,8 @@ import (
 	"yagent/internal/toolspec"
 )
 
-// 本文件钉住 P11 在 CLI 层的三条结论：
-//   1. `compile --behavioral` 且 5a+5b 全过 ⇒ grade=verified，并落盘；
-//   2. 5b 红 ⇒ **停在 provisional** 且逐个点名失败夹具（不许静默升档）；
-//   3. `evolve_enable=false` ⇒ evolve 子命令拒绝执行。
 //
-// 为什么需要这个文件而不是只靠 agents 侧的用例：5b 的判据在 runner、**升档在 Ratchet**、
-// 落盘在 CLI。三处任何一处接错，agents 侧的用例都仍然是绿的。
 
-// p11BehavioralIR 是一份**完整 IR**（不是最小 spec）：只有完整 IR 才携带 fixtures，
-// 而最小 spec 的 minimalSpec 结构里没有这个字段（elaborate.go:45-51）。
-//
-// runtime.stop_on_finish=true 是硬要求：agent_exit 不是终止信号时，循环会把它当
-// "又执行了一次工具"继续烧步数，5b 的 stop_kind 断言于是永远对不上。
 func p11BehavioralIR(fixtureID, needle string) string {
 	return `{"schema_version":1,"name":"p11_behavioral_agent",` +
 		`"display_name":"P11 Behavioral Agent","version":"0.1.0",` +
@@ -41,8 +30,6 @@ func p11BehavioralIR(fixtureID, needle string) string {
 		`"rubric":["结论要有可核对的依据"]}]}}`
 }
 
-// p11StubEngine 把 5b 的引擎换成 scripted：真 provider 在单测里不可复现。
-// 返回的 restore 必须在用例结束时调用（接缝是包级变量）。
 func p11StubEngine(t *testing.T, body string) func() {
 	t.Helper()
 	engine := scripted.NewForIdentity("p11_behavioral_agent", []scripted.Step{
@@ -59,7 +46,6 @@ func p11StubEngine(t *testing.T, body string) func() {
 	return func() { plasmaEngineFor = prev }
 }
 
-// 5b 全过 ⇒ grade=verified，且 store 里落了一份 verified 的 bundle。
 func TestRunPlasmaCompileBehavioralVerified(t *testing.T) {
 	p7Isolate(t)
 	defer p11StubEngine(t, "分析完成：结论是这份 prompt 能收尾")()
@@ -71,8 +57,8 @@ func TestRunPlasmaCompileBehavioralVerified(t *testing.T) {
 		t.Fatalf("5a+5b 全过时 compile 不该失败: %v\n%s", err, out.String())
 	}
 	var got struct {
-		Grade        string `json:"grade"`
-		Behavioral   []struct {
+		Grade      string `json:"grade"`
+		Behavioral []struct {
 			FixtureID string `json:"fixture_id"`
 			Passed    bool   `json:"passed"`
 			StopKind  string `json:"stop_kind"`
@@ -91,7 +77,6 @@ func TestRunPlasmaCompileBehavioralVerified(t *testing.T) {
 		t.Errorf("stop_kind = %q, want agent_exit", got.Behavioral[0].StopKind)
 	}
 
-	// 落盘：verified 必须写进 store —— 不落盘等于每次都要重跑一遍真 LLM。
 	list := plasma.NewStore(config.PlasmaStoreDir()).List()
 	if len(list) != 1 {
 		t.Fatalf("store 里应有 1 份 bundle，得到 %d 份", len(list))
@@ -101,10 +86,8 @@ func TestRunPlasmaCompileBehavioralVerified(t *testing.T) {
 	}
 }
 
-// 5b 红 ⇒ 停在 provisional 且**逐个点名**失败夹具。
 func TestRunPlasmaCompileBehavioralStaysProvisional(t *testing.T) {
 	p7Isolate(t)
-	// 交付里没有那条必须出现的关键结论 ⇒ EvaluateExpect 判红。
 	defer p11StubEngine(t, "分析完成：给出结论")()
 
 	bundle := p7Write(t, "bundle.json", p11BehavioralIR("behavioral-must-fail", "必须出现的关键结论"))
@@ -143,7 +126,6 @@ func TestRunPlasmaCompileBehavioralStaysProvisional(t *testing.T) {
 	}
 }
 
-// 进化默认关闭：evolve 必须立即拒绝（§6.8：它是唯一会在后台改系统行为的开关）。
 func TestRunPlasmaEvolveRejectsWhenDisabled(t *testing.T) {
 	p7Isolate(t)
 

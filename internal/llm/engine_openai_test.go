@@ -16,11 +16,6 @@ import (
 	"yagent/internal/config"
 )
 
-// 协议层写错的表现不是崩溃，而是"模型收不到工具"或"上下文口径少算一截"：
-// 请求体的形状由 provider 决定，响应体的解析决定 Agent 能不能看到 tool_calls。
-// 这里用 httptest 假服务端钉住两侧的字节形状，改协议必然要改动这里的基线。
-
-// capturedRequest 是一次假 LLM 服务收到的请求。
 type capturedRequest struct {
 	Path   string
 	Header http.Header
@@ -28,8 +23,6 @@ type capturedRequest struct {
 	Raw    string
 }
 
-// newFakeLLM 返回一个记录请求并回放 respJSON 的假 OpenAI 兼容服务。
-// handler 返回值即为响应体；status 非 200 时按错误返回。
 func newFakeLLM(t *testing.T, handler func(capturedRequest) (status int, body string)) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	var count atomic.Int32
@@ -51,7 +44,6 @@ func openAIEngine(baseURL string, cfg config.LLMConfig) *OpenAIEngine {
 	return NewOpenAIEngine(testProvider(baseURL+"/v1", "test-key", "mimo-x"), cfg)
 }
 
-// testProvider 造一个只带必要寻址信息的 provider，其余键由用例自己补。
 func testProvider(baseURL, apiKey, model string) *config.ProviderConfig {
 	return &config.ProviderConfig{APIBaseURL: baseURL, APIKey: apiKey, Model: model}
 }
@@ -65,11 +57,10 @@ func TestOpenAIEngine_ModelAndInterface(t *testing.T) {
 	if e.Model() != "some-model" {
 		t.Errorf("Model() = %q, want some-model", e.Model())
 	}
-	e.CloseIdleConnections() // 不得 panic
+	e.CloseIdleConnections()
+
 }
 
-// 基本往返：路径、鉴权头、model 字段。SDK 的 MaxRetries(0) 也在这里被间接钉住
-// （见 TestOpenAIRetrySemantics）。
 func TestOpenAIEngine_RequestShape(t *testing.T) {
 	var got capturedRequest
 	srv, _ := newFakeLLM(t, func(req capturedRequest) (int, string) {
@@ -120,7 +111,6 @@ func TestOpenAIEngine_RequestShape(t *testing.T) {
 	}
 }
 
-// 工具声明必须原样进请求体：漏掉 tools 的表现是模型只回文本、Agent 空转一整轮。
 func TestOpenAIEngine_ToolsAreSent(t *testing.T) {
 	var got capturedRequest
 	srv, _ := newFakeLLM(t, func(req capturedRequest) (int, string) {
@@ -156,9 +146,6 @@ func TestOpenAIEngine_ToolsAreSent(t *testing.T) {
 	}
 }
 
-// tool 角色与 assistant 的 tool_calls 必须成对回灌，否则 provider 直接 400。
-// DeepSeek 类模型还要求把 reasoning_content 原样带回去（SDK 类型没有这个字段，
-// 只能走 SetExtraFields —— 这条路径最容易在升级 SDK 时静默丢失）。
 func TestOpenAIEngine_ConversationHistoryShape(t *testing.T) {
 	var got capturedRequest
 	srv, _ := newFakeLLM(t, func(req capturedRequest) (int, string) {
@@ -181,7 +168,6 @@ func TestOpenAIEngine_ConversationHistoryShape(t *testing.T) {
 	}
 
 	msgs, _ := got.Body["messages"].([]any)
-	// NormalizeMessages 会丢掉空 content 且无 tool_calls 的 assistant；这里保留 4 条。
 	if len(msgs) != 4 {
 		t.Fatalf("messages = %d 条, want 4：%s", len(msgs), got.Raw)
 	}
@@ -212,15 +198,14 @@ func TestOpenAIEngine_ConversationHistoryShape(t *testing.T) {
 	}
 }
 
-// reasoning_effort 必须同时带出 SDK 字段与厂商扩展的 thinking 开关：
-// 少了后者，DeepSeek 类网关会当成"没开思考"，thinking 白付钱。
 func TestOpenAIEngine_ReasoningEffortAndExtraFields(t *testing.T) {
 	cases := []struct {
 		providerEffort, callEffort string
 		wantEffort                 string
 	}{
 		{"high", "", "high"},
-		{"high", "max", "max"}, // 单次调用覆盖 provider 默认
+		{"high", "max", "max"},
+
 		{"", "low", "low"},
 	}
 	for _, tc := range cases {
@@ -250,7 +235,6 @@ func TestOpenAIEngine_ReasoningEffortAndExtraFields(t *testing.T) {
 		})
 	}
 
-	// 没设 effort 时两个字段都不该出现（很多网关对未知字段报错）。
 	var got capturedRequest
 	srv, _ := newFakeLLM(t, func(req capturedRequest) (int, string) {
 		got = req
@@ -268,10 +252,6 @@ func TestOpenAIEngine_ReasoningEffortAndExtraFields(t *testing.T) {
 	}
 }
 
-// provider 的 max_tokens / temperature 必须上线。此前它们只在日志里出现过
-// （llm.go 打 activeProvider.MaxTokens），请求体里根本没有 —— 表现就是
-// "配置写了 24000，模型却生成 39k token"，thinking 模型的输出长度完全没人管。
-// 优先级：单次 CallOptions > provider 默认 > 不发（让服务端用默认）。
 func TestOpenAIEngine_ProviderDefaultsReachWire(t *testing.T) {
 	var got capturedRequest
 	srv, _ := newFakeLLM(t, func(req capturedRequest) (int, string) {
@@ -283,7 +263,6 @@ func TestOpenAIEngine_ProviderDefaultsReachWire(t *testing.T) {
 	provider.Temperature = 0.5
 	e := NewOpenAIEngine(provider, config.LLMConfig{})
 
-	// 与两个 Agent 循环一致的空调用点：只有 StreamHandler 会被填。
 	if _, err := e.GenerateContent(context.Background(),
 		[]Message{{Role: RoleUser, Content: "x"}}, nil, &CallOptions{}); err != nil {
 		t.Fatalf("GenerateContent: %v", err)
@@ -295,7 +274,6 @@ func TestOpenAIEngine_ProviderDefaultsReachWire(t *testing.T) {
 		t.Errorf("temperature = %v, want provider 默认 0.5", got.Body["temperature"])
 	}
 
-	// 单次调用覆盖 provider（紧急压缩摘要、classify 都靠这条拿自己的小预算）。
 	if _, err := e.GenerateContent(context.Background(),
 		[]Message{{Role: RoleUser, Content: "x"}}, nil,
 		&CallOptions{MaxTokens: 32, Temperature: 0.1}); err != nil {
@@ -308,8 +286,6 @@ func TestOpenAIEngine_ProviderDefaultsReachWire(t *testing.T) {
 		t.Errorf("temperature = %v, want 被 CallOptions 覆盖成 0.1", got.Body["temperature"])
 	}
 
-	// provider 没写（0 值）时两个键都不该出现：发 temperature=0 会把服务端的
-	// 默认采样温度顶成贪心解码，那不是"没配"的意思。
 	var zero capturedRequest
 	srvZero, _ := newFakeLLM(t, func(req capturedRequest) (int, string) {
 		zero = req
@@ -327,8 +303,6 @@ func TestOpenAIEngine_ProviderDefaultsReachWire(t *testing.T) {
 	}
 }
 
-// 响应解析：tool_calls、reasoning_content（裸 JSON 提取）、usage 口径。
-// TotalInputTokens 是 TUI 面板与缓存命中率的唯一口径（AGENTS.md §6.8）。
 func TestOpenAIEngine_ResponseParsing(t *testing.T) {
 	body := `{"choices":[{"index":0,"message":{"role":"assistant",
 		"content":"done","reasoning_content":"想了很久",
@@ -371,7 +345,6 @@ func TestOpenAIEngine_ResponseParsing(t *testing.T) {
 	if u.PromptTokens != 100 || u.CompletionTokens != 20 || u.TotalTokens != 120 {
 		t.Errorf("usage = %+v, want 100/20/120", u)
 	}
-	// OpenAI 的 prompt_tokens 已含 cached_tokens → TotalInputTokens 就等于它。
 	if u.TotalInputTokens != 100 {
 		t.Errorf("TotalInputTokens = %d, want 100（OpenAI 口径：prompt 已含缓存）", u.TotalInputTokens)
 	}
@@ -380,8 +353,6 @@ func TestOpenAIEngine_ResponseParsing(t *testing.T) {
 	}
 }
 
-// 部分 Anthropic 兼容网关在 OpenAI 形状里塞 cache_*_input_tokens，
-// 引擎要从裸 JSON 里捞出来，否则缓存账目凭空少一笔。
 func TestOpenAIEngine_CacheFieldsFromRawUsage(t *testing.T) {
 	body := `{"choices":[{"index":0,"message":{"role":"assistant","content":"x"}}],
 		"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12,
@@ -401,8 +372,6 @@ func TestOpenAIEngine_CacheFieldsFromRawUsage(t *testing.T) {
 	}
 }
 
-// 没有 usage 的响应（一些网关在流式或错误路径上不返回）必须是 nil，
-// 而不是全零 —— 全零会被上层当成真实计数写进 token 面板。
 func TestOpenAIEngine_MissingUsageStaysNil(t *testing.T) {
 	srv, _ := newFakeLLM(t, func(capturedRequest) (int, string) {
 		return 200, `{"choices":[{"index":0,"message":{"role":"assistant","content":"x"}}]}`
@@ -418,11 +387,6 @@ func TestOpenAIEngine_MissingUsageStaysNil(t *testing.T) {
 	}
 }
 
-// ---------- 重试语义 ----------
-
-// 400 不重试，5xx 才重试；而 SDK 自带的重试已被 WithMaxRetries(0) 关掉，
-// 所以"请求次数"就是我们自己的重试计数器。这条断言同时钉住两边：
-// 一旦有人恢复 SDK 重试，MaxRetries=0 的用例会看到 3 次请求而不是 1 次。
 func TestOpenAIRetrySemantics(t *testing.T) {
 	t.Run("400 不重试", func(t *testing.T) {
 		srv, count := newFakeLLM(t, func(capturedRequest) (int, string) {
@@ -439,10 +403,6 @@ func TestOpenAIRetrySemantics(t *testing.T) {
 		}
 	})
 
-	// MaxRetries 的 0 是"没配"而不是"不重试"（回落 5 次）。这里用短超时把
-	// 第一次退避（baseDelay 10s）钳制到剩余预算，于是能在几十毫秒内观察到：
-	// 引擎只发出了 **1 次**请求 —— 这同时钉住了 option.WithMaxRetries(0)：
-	// SDK 自带重试若被打开，同一个 500 会在服务端留下 3 次请求。
 	t.Run("500 会退避重试，且 SDK 自带重试是关着的", func(t *testing.T) {
 		srv, count := newFakeLLM(t, func(capturedRequest) (int, string) {
 			return 500, `{"error":{"message":"boom"}}`
@@ -457,8 +417,6 @@ func TestOpenAIRetrySemantics(t *testing.T) {
 		if n := count.Load(); n != 1 {
 			t.Errorf("服务端收到 %d 次请求, want 1（>1 说明 SDK 内部重试被打开，与引擎自己的计数器叠加）", n)
 		}
-		// 退避被调用超时打断的两条合法出口：退避途中 ctx 到期（retry aborted），
-		// 或到期后发出去的那一次请求自己撞到 deadline（llm call cancelled）。
 		if msg := err.Error(); !strings.Contains(msg, "retry aborted") && !strings.Contains(msg, "llm call cancelled") {
 			t.Errorf("err = %v, want 说明退避/请求被调用超时打断", err)
 		}
@@ -485,8 +443,6 @@ func TestOpenAIRetrySemantics(t *testing.T) {
 	})
 }
 
-// ---------- 流式 ----------
-
 func sseChunks(t *testing.T, lines ...string) string {
 	t.Helper()
 	var b strings.Builder
@@ -499,8 +455,6 @@ func sseChunks(t *testing.T, lines ...string) string {
 	return b.String()
 }
 
-// 流式请求必须带 stream_options.include_usage，否则最后一个 chunk 没有 usage，
-// token 面板与压缩阈值都会以为"这一轮没花 token"。
 func TestOpenAIEngine_Streaming(t *testing.T) {
 	var sawStreamOptions atomic.Bool
 	var sawStream atomic.Value
@@ -585,7 +539,6 @@ func TestOpenAIEngine_Streaming(t *testing.T) {
 	}
 }
 
-// handler 返回错误必须中止并把错误冒泡（TUI 靠这个感知"用户已经取消"）。
 func TestOpenAIEngine_StreamHandlerErrorAborts(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -605,7 +558,6 @@ func TestOpenAIEngine_StreamHandlerErrorAborts(t *testing.T) {
 	}
 }
 
-// 非 200 的 JSON 错误体要冒泡出 provider 的 message，而不是"unknown error"。
 func TestOpenAIEngine_ErrorBodyPropagates(t *testing.T) {
 	srv, _ := newFakeLLM(t, func(capturedRequest) (int, string) {
 		return 401, `{"error":{"message":"Incorrect API key provided","type":"invalid_request_error","code":"invalid_api_key"}}`
@@ -623,8 +575,6 @@ func TestOpenAIEngine_ErrorBodyPropagates(t *testing.T) {
 
 // ---------- finish_reason ----------
 
-// 网关把上游错误咽成一个 200 + "choices":[] 时，必须交回错误而不是空 Choices：
-// 循环下一步就是 resp.Choices[0]，那里没有判空可写第二次。
 func TestOpenAIEngine_EmptyChoicesIsError(t *testing.T) {
 	srv, _ := newFakeLLM(t, func(capturedRequest) (int, string) {
 		return 200, `{"id":"c1","object":"chat.completion","choices":[],"usage":{"prompt_tokens":3}}`
@@ -637,8 +587,6 @@ func TestOpenAIEngine_EmptyChoicesIsError(t *testing.T) {
 	}
 }
 
-// 被 max_tokens 掐断要从 Choice 上读得出来：正文里没有任何痕迹，
-// 循环拿不到它就把它当成一次说完的回复。
 func TestOpenAIEngine_TruncationReachesChoice(t *testing.T) {
 	srv, _ := newFakeLLM(t, func(capturedRequest) (int, string) {
 		return 200, `{"choices":[{"index":0,"message":{"role":"assistant","content":"写到一半"},"finish_reason":"length"}]}`
@@ -661,7 +609,6 @@ func TestOpenAIEngine_TruncationReachesChoice(t *testing.T) {
 	}
 }
 
-// 内容审查不是"模型回了空"：交回正文等于让 Agent 把沉默当交付。
 func TestOpenAIEngine_RefusalIsError(t *testing.T) {
 	srv, _ := newFakeLLM(t, func(capturedRequest) (int, string) {
 		return 200, `{"choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"content_filter"}]}`
@@ -674,7 +621,6 @@ func TestOpenAIEngine_RefusalIsError(t *testing.T) {
 	}
 }
 
-// 认不出的取值原样留着：既不猜成截断，也不报错。
 func TestOpenAIEngine_UnknownFinishReasonKeptVerbatim(t *testing.T) {
 	srv, _ := newFakeLLM(t, func(capturedRequest) (int, string) {
 		return 200, `{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"insufficient_system_budget"}]}`
@@ -690,7 +636,6 @@ func TestOpenAIEngine_UnknownFinishReasonKeptVerbatim(t *testing.T) {
 	}
 }
 
-// 流式的 finish_reason 只在收尾那个 chunk 上带，之前整条链路没人读它。
 func TestOpenAIEngine_StreamingTruncationReachesChoice(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -713,7 +658,6 @@ func TestOpenAIEngine_StreamingTruncationReachesChoice(t *testing.T) {
 	}
 }
 
-// 一个字节都没吐的流不是"模型答完了空串"。
 func TestOpenAIEngine_StreamingNothingProducedIsError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -732,8 +676,6 @@ func TestOpenAIEngine_StreamingNothingProducedIsError(t *testing.T) {
 	}
 }
 
-// 流式的内容审查同样不能当成一次正常收尾：正文已经吐给 handler 了，
-// 但交回循环的那一份必须是错误。
 func TestOpenAIEngine_StreamingRefusalIsError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

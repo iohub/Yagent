@@ -40,21 +40,16 @@ func (m *mockEngine) CloseIdleConnections() {
 
 func newTestGlobalCtx(workDir string) *globalctx.GlobalCtx {
 	return &globalctx.GlobalCtx{
-		ProjectPath: workDir,
-		OS:          "linux",
-		Arch:        "amd64",
-		SpeakLang:   "Chinese",
-		// Publisher 必须为非 nil 实例:*MessagePublisher(nil 字段)装入 EventBus
-		// 接口会产生 typed-nil,逃过 cfg.Publisher != nil 检查导致 Publish panic;
-		// dispatcher 为 nil 时 Publish 直接返回(与 fullchain 测试同模式)。
-		Publisher:    messaging.NewMessagePublisher(nil),
-		FileOps:      tools.NewFileOperationsTool(workDir),
-		SearchOps:    tools.NewSearchOperationsTool(workDir),
-		SysOps:       tools.NewSystemOperationsTool(workDir),
-		ReplaceTool:  tools.NewReplaceBlockTool(workDir),
-		ThinkingTool: tools.NewThinkingTool(),
-		// micro_agent/deepthinking/design 工具在 agent 构造期做方法值求值(接口不可为 nil),
-		// 与旧测试 GlobalCtx 提供真实工具实例的语义一致;LLM 为 nil(测试不触发调用)。
+		ProjectPath:      workDir,
+		OS:               "linux",
+		Arch:             "amd64",
+		SpeakLang:        "Chinese",
+		Publisher:        messaging.NewMessagePublisher(nil),
+		FileOps:          tools.NewFileOperationsTool(workDir),
+		SearchOps:        tools.NewSearchOperationsTool(workDir),
+		SysOps:           tools.NewSystemOperationsTool(workDir),
+		ReplaceTool:      tools.NewReplaceBlockTool(workDir),
+		ThinkingTool:     tools.NewThinkingTool(),
 		DeepThinkingTool: tools.NewDeepThinkingTool(nil),
 		DesignTool:       tools.NewDesignTool(nil),
 		MicroAgentTool:   tools.NewMicroAgentTool(nil),
@@ -63,31 +58,22 @@ func newTestGlobalCtx(workDir string) *globalctx.GlobalCtx {
 	}
 }
 
-// newDirectorAgentForTest 用与生产语义一致的窄依赖构造 DirectorAgent：
-// formatter/publisher/env/各工具集取自 gctx（具体类型天然实现各窄接口），
-// 测试未用到的 microAgent/deepThinker/repoCtx/knowledge/mcpClient 传 nil
-// （与旧测试 GlobalCtx 不设置这些字段的行为一致）。
-// 参数顺序沿用旧签名（gctx, engine, 六个子代理, maxSteps, disabledAgents,
-// metaRetryCount, cfg, llmClient），使各测试调用点零改动。
-//
-// 第六位在 P9a 从 `meta *MetaAgent` 换成生成器窄接口：Go 侧已经没有 Meta-Agent，
-// 需要 delegate_meta 的用例注入假生成器，其余用例传 nil（= 降级，delegate_meta
-// 不进工具面）。传入非 nil 生成器时**必须**同时给 plasmaStore/plasmaRunner，
-// 否则会往用户 home 的产物仓里写 bundle（见 plasma_meta_test.go 的 newPlasmaDirector）。
 func newDirectorAgentForTest(gctx *globalctx.GlobalCtx, engine llm.Engine, repo *RepoAgent, coding *CodingAgent, chat *ChatAgent, gen PlasmaGenerator, devops *DevOpsAgent, browser *BrowserAgent, maxSteps int, disabledAgents map[string]bool, metaRetryCount int, cfg config.Config, llmClient *llm.Client) *DirectorAgent {
 	return NewDirectorAgent(DirectorAgentParams{
-		Formatter:       gctx,                       // PromptFormatter: *GlobalCtx 天然实现
-		Publisher:       gctx.Publisher,             // EventBus
-		Env:             globalctx.NewEnvView(gctx), // Env
-		Files:           gctx.FileOps,               // FileToolSet
-		Search:          gctx.SearchOps,             // SearchToolSet
-		Sys:             gctx.SysOps,                // SysToolSet
-		Edit:            gctx.ReplaceTool,           // EditToolSet
-		Flow:            gctx.FlowOps,               // FlowToolSet
-		Thinker:         gctx.ThinkingTool,          // Thinker
-		MicroAgent:      gctx.MicroAgentTool,        // MicroAgentRunner
-		DeepThinker:     gctx.DeepThinkingTool,      // DeepThinker
-		Guard:           gctx.Guard,                 // *tools.WorkspaceGuard: 测试中为 nil,与旧语义一致
+		Formatter: gctx,
+
+		Publisher:   gctx.Publisher,             // EventBus
+		Env:         globalctx.NewEnvView(gctx), // Env
+		Files:       gctx.FileOps,               // FileToolSet
+		Search:      gctx.SearchOps,             // SearchToolSet
+		Sys:         gctx.SysOps,                // SysToolSet
+		Edit:        gctx.ReplaceTool,           // EditToolSet
+		Flow:        gctx.FlowOps,               // FlowToolSet
+		Thinker:     gctx.ThinkingTool,          // Thinker
+		MicroAgent:  gctx.MicroAgentTool,        // MicroAgentRunner
+		DeepThinker: gctx.DeepThinkingTool,      // DeepThinker
+		Guard:       gctx.Guard,
+
 		LLM:             engine,
 		RepoAgent:       repo,
 		CodingAgent:     coding,
@@ -100,7 +86,6 @@ func newDirectorAgentForTest(gctx *globalctx.GlobalCtx, engine llm.Engine, repo 
 		MetaRetryCount:  metaRetryCount,
 		Config:          cfg,
 		LLMClient:       llmClient,
-		// RepoCtx/Knowledge/MCPClient 测试未用，留 nil（与旧语义一致）
 	})
 }
 
@@ -113,23 +98,16 @@ func newTestDirectorAgent(t *testing.T, workDir string) *DirectorAgent {
 	return newDirectorAgentForTest(gctx, engine, nil, nil, nil, nil, nil, nil, 10, nil, 3, config.Config{}, nil)
 }
 
-// ─── Custom Agent 工具池（取代原 getToolFunc）────────────────────────────────
-// 过去 Custom Agent 能拿什么由 director.go 里第二个 switch 硬编码；现在由注册表按
-// 名字解析 + Director 的 Palette 上限约束。这里钉住"历史可用集合仍然可用"。
-
 func TestCustomAgentPool_KnownTools(t *testing.T) {
 	workDir := t.TempDir()
 	agent := newTestDirectorAgent(t, workDir)
 
-	// 历史 getToolFunc 支持的 12 个工具，必须仍在可发放范围内。
 	knownTools := []string{
 		"read_file", "search_replace_in_file", "create_file", "run_bash",
 		"search_by_regex", "list_dir", "print_dir_tree",
 		"thinking", "micro_agent", "deepthinking",
 		"agent_exit", "ask_user_for_help",
 	}
-	// meta.prompt.md 一直广告这三个，但旧 switch 没有 case，等于给了个假承诺
-	// （docs/tool-registry-design.md §9.4）。
 	newlyHonored := []string{"semantic_search", "query_code_skeleton", "query_code_snippet"}
 
 	selected, unknown, rejected := toolspec.MatchNames(
@@ -368,8 +346,6 @@ func TestCustomAgentDelegateTool_FinishTerminates(t *testing.T) {
 }
 
 // ─── System Prompt Custom Agents Tests ───────────────────────────────────────
-// 断言走生产构造器 customAgentPromptSection()（run() 里的 system prompt 拼装点拼进去的
-// 就是它），此前测试自己重写了一遍拼接逻辑，生产改文案测试也不会红。
 
 func TestSystemPrompt_NoCustomAgents(t *testing.T) {
 	workDir := t.TempDir()
@@ -411,7 +387,6 @@ func TestSystemPrompt_WithCustomAgents(t *testing.T) {
 		}
 	}
 
-	// 清单必须真的出现在最终 system prompt 里（拼接位置由 Run 决定）
 	full := agent.promptFmt.FormatPrompt(directorPrompt) + section
 	if !strings.Contains(full, "delegate_security_auditor") {
 		t.Error("system prompt should carry the custom agents section")
@@ -423,9 +398,6 @@ func TestSystemPrompt_WithCustomAgents(t *testing.T) {
 // refreshSubAgentEngines must keep the *llm.RoutingEngine wrapper. Assigning a bare
 // provider engine makes RunAgentLoop's ResolveTierEngine type assertion fail, so the
 // tier written by routeCtx is silently discarded and auto-routing stops working.
-//
-// P9a 之后内建 Agent 是 6 个：meta 那一档已经交给生成器（plasma），Director 上不再有
-// MetaAgent 字段，所以「刷新子 Agent 引擎」的清单里也没有它。
 func TestRefreshSubAgentEngines_KeepsRoutingEngine(t *testing.T) {
 	a := &DirectorAgent{
 		llmClient:    &llm.Client{},
@@ -523,9 +495,6 @@ func TestDirectorAgent_InitialAdapters(t *testing.T) {
 	// + delegate_repo + delegate_coding + delegate_chat
 	// = 8 adapters minimum
 	//
-	// delegate_meta 不在这里：它的可用性由 plasma 生成器决定（ADR-15），测试环境没有
-	// plasma.pyz ⇒ 它被降级掉。那条降级本身由
-	// TestDelegateMeta_GatedByPlasmaAvailability 钉住。
 	if len(agent.surface.Adapters()) < 8 {
 		t.Errorf("expected at least 8 initial adapters, got %d", len(agent.surface.Adapters()))
 	}

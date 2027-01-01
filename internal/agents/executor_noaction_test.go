@@ -9,11 +9,6 @@ import (
 	"yagent/internal/tools"
 )
 
-// 纯文本收尾的提醒有两条文案：通用的"你还没动手"（Coding 那类执行型 Agent），
-// 和收尾契约（Repo 那类以报告为交付物的分析型 Agent）。把文本用 **history 里真的出现**
-// 来断言，而不是断一个 getter —— 提醒没发出去就等于这条分支在生产里不存在。
-
-// textOnlyThenText 造一个"两次都只回文本"的引擎：循环必然走到提醒那条分支。
 func textOnlyThenText(replies ...string) *mockLLM {
 	resp := make([]*llm.Response, 0, len(replies))
 	for _, r := range replies {
@@ -50,8 +45,6 @@ func reminderIn(res ExecutorResult) string {
 	return ""
 }
 
-// 没设 NoActionReminder 时必须逐字用回通用那条 —— 覆盖是 opt-in，
-// 否则"给 Repo 改文案"会顺手改掉所有子 Agent 的行为。
 func TestPlainTextReminderDefaultsToGenericActionNudge(t *testing.T) {
 	res := runTextOnly(t, ExecutorConfig{NoActionRetryLimit: 1}, "第一版答案", "第二版答案")
 	got := reminderIn(res)
@@ -68,7 +61,6 @@ func TestPlainTextReminderDefaultsToGenericActionNudge(t *testing.T) {
 	}
 }
 
-// 设了就用它。
 func TestPlainTextReminderCanBeOverridden(t *testing.T) {
 	res := runTextOnly(t, ExecutorConfig{
 		NoActionRetryLimit: 1,
@@ -83,7 +75,6 @@ func TestPlainTextReminderCanBeOverridden(t *testing.T) {
 	}
 }
 
-// 上限是真的：RetryLimit=1 就只提醒一次，模型坚持用文本交付时不无限追。
 func TestPlainTextReminderIsBounded(t *testing.T) {
 	res := runTextOnly(t, ExecutorConfig{NoActionRetryLimit: 1}, "a", "b", "c")
 	n := 0
@@ -100,7 +91,6 @@ func TestPlainTextReminderIsBounded(t *testing.T) {
 	}
 }
 
-// Repo 的收尾契约必须说清"报告已经收到"，而不是叫它再去探索一轮。
 func TestRepoFinishReminderDoesNotSendItExploringAgain(t *testing.T) {
 	for _, bad := range []string{"explore/edit/run/verify", "Do not repeat your plan"} {
 		if strings.Contains(repoFinishReminder, bad) {

@@ -12,8 +12,6 @@ import (
 	"yagent/internal/telemetry"
 )
 
-// initTestTelemetryWithContent 与 genai_test.go 的 initTestTelemetry 同形，但显式指定
-// 内容开关（那边把 YAGENT_TELEMETRY_CONTENT 置空 = off）。
 func initTestTelemetryWithContent(t *testing.T, content string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -26,8 +24,6 @@ func initTestTelemetryWithContent(t *testing.T, content string) string {
 	return dir
 }
 
-// useTestContentStore 把 ref 模式写的 artifact store 换到 t.TempDir()（默认实现会写进
-// ~/.yagent），测试结束还原；返回根目录便于断言落盘。
 func useTestContentStore(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -38,7 +34,6 @@ func useTestContentStore(t *testing.T) string {
 	return root
 }
 
-// contentAttrKeys 是 4 个内联属性 + 4 个 *_ref 属性的全集。
 func contentAttrKeys() []string {
 	return []string{
 		AttrInputMessages, AttrOutputMessages, AttrSystemInstructions, AttrToolDefinitions,
@@ -55,7 +50,6 @@ func testChatContent() ChatContent {
 	}
 }
 
-// artifactFiles 列出 root 下的 artifact 文件（目录不存在 → 空）。
 func artifactFiles(t *testing.T, root string) []string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(root, "*", "*.json"))
@@ -65,7 +59,6 @@ func artifactFiles(t *testing.T, root string) []string {
 	return files
 }
 
-// TestAttachChatContentOff：off 是默认档（不上报消息体），什么都不写。
 func TestAttachChatContentOff(t *testing.T) {
 	initTestTelemetryWithContent(t, "off")
 	root := useTestContentStore(t)
@@ -83,7 +76,6 @@ func TestAttachChatContentOff(t *testing.T) {
 	}
 }
 
-// TestAttachChatContentFull：full 模式内联 4 个属性，不碰 artifact store。
 func TestAttachChatContentFull(t *testing.T) {
 	initTestTelemetryWithContent(t, "full")
 	root := useTestContentStore(t)
@@ -113,7 +105,6 @@ func TestAttachChatContentFull(t *testing.T) {
 	}
 }
 
-// TestAttachChatContentFullSkipsEmptyParts：空字段（= 该部分不存在）不写属性。
 func TestAttachChatContentFullSkipsEmptyParts(t *testing.T) {
 	initTestTelemetryWithContent(t, "full")
 
@@ -130,7 +121,6 @@ func TestAttachChatContentFullSkipsEmptyParts(t *testing.T) {
 	span.End()
 }
 
-// TestAttachChatContentRef：ref 模式只写 artifact://<ID>，正文落 artifact store 且可读回。
 func TestAttachChatContentRef(t *testing.T) {
 	initTestTelemetryWithContent(t, "ref")
 	root := useTestContentStore(t)
@@ -175,7 +165,6 @@ func TestAttachChatContentRef(t *testing.T) {
 		}
 	}
 
-	// 明文属性一个都不许出现。
 	for _, k := range []string{AttrInputMessages, AttrOutputMessages, AttrSystemInstructions, AttrToolDefinitions} {
 		if v, ok := span.Attrs[k]; ok {
 			t.Errorf("ref 模式不该内联明文 %s（= %v）", k, v)
@@ -188,8 +177,6 @@ func TestAttachChatContentRef(t *testing.T) {
 	}
 }
 
-// TestAttachChatContentRefSkipsWhenArtifactDisabled：artifact kill-switch 打开 →
-// 不落盘也不写悬空的 *_ref。
 func TestAttachChatContentRefSkipsWhenArtifactDisabled(t *testing.T) {
 	initTestTelemetryWithContent(t, "ref")
 	root := useTestContentStore(t)
@@ -208,7 +195,6 @@ func TestAttachChatContentRefSkipsWhenArtifactDisabled(t *testing.T) {
 	}
 }
 
-// TestAttachChatContentRefSkipsWhenStoreNil：store 为 nil 时静默跳过（不 panic）。
 func TestAttachChatContentRefSkipsWhenStoreNil(t *testing.T) {
 	initTestTelemetryWithContent(t, "ref")
 	old := contentStore
@@ -225,13 +211,11 @@ func TestAttachChatContentRefSkipsWhenStoreNil(t *testing.T) {
 	span.End()
 }
 
-// TestAttachChatContentNilAndEndedSpan：nil span / 已 End 的 span / 非记录态 span 都不写属性、
-// 不落盘、不 panic（遥测是旁路观测）。
 func TestAttachChatContentNilAndEndedSpan(t *testing.T) {
 	initTestTelemetryWithContent(t, "ref")
 	root := useTestContentStore(t)
 
-	AttachChatContent(nil, testChatContent()) // 不得 panic
+	AttachChatContent(nil, testChatContent())
 
 	_, span := StartChat(context.Background(), "gpt-x", "openai")
 	span.End()
@@ -246,15 +230,10 @@ func TestAttachChatContentNilAndEndedSpan(t *testing.T) {
 	}
 }
 
-// indexedKey 拼出断言用的扁平数组键（与实现同源，避免测试里手写 gen_ai.* 字面量）。
 func indexedKey(prefix string, i int, suffix string) string {
 	return prefix + strconv.Itoa(i) + suffix
 }
 
-// TestAttachChatContentIndexedKeys：full 模式写 prompt.N.role/.content 与
-// completion.N.role/.content —— agx（agx-tui）读的就是这组扁平键。
-// 钉三件事：下标成对对齐、prompt 空正文照样占位（不吃掉后面的下标）、
-// completion 空正文整条跳过（不凭空多出一个空步）。
 func TestAttachChatContentIndexedKeys(t *testing.T) {
 	initTestTelemetryWithContent(t, "full")
 
@@ -287,7 +266,6 @@ func TestAttachChatContentIndexedKeys(t *testing.T) {
 			t.Errorf("%s = %v, want %q", k, got, want)
 		}
 	}
-	// 空正文的 completion（下标 1）整条不写。
 	for _, k := range []string{
 		indexedKey(AttrCompletionPrefix, 1, AttrRoleSuffix),
 		indexedKey(AttrCompletionPrefix, 1, AttrContentSuffix),
@@ -299,8 +277,6 @@ func TestAttachChatContentIndexedKeys(t *testing.T) {
 	span.End()
 }
 
-// TestAttachChatContentIndexedKeysHiddenInOffAndRef：扁平数组键与整段 JSON 属性同一档
-// 隐私口径 —— off / ref 一个都不写（ref 只留 artifact 引用）。
 func TestAttachChatContentIndexedKeysHiddenInOffAndRef(t *testing.T) {
 	cc := ChatContent{
 		PromptRoles:        []string{"user"},
@@ -330,8 +306,6 @@ func TestAttachChatContentIndexedKeysHiddenInOffAndRef(t *testing.T) {
 	}
 }
 
-// TestAttachToolCallFull：full 模式写工具调用三件套（agx 靠它们在同一个 span 里成对
-// 渲染 tool_use + tool_result）。
 func TestAttachToolCallFull(t *testing.T) {
 	initTestTelemetryWithContent(t, "full")
 
@@ -353,8 +327,6 @@ func TestAttachToolCallFull(t *testing.T) {
 	span.End()
 }
 
-// TestAttachToolCallSkipsEmptyFields：空值不写（空 result 会让查看器多渲染一个空的
-// tool_result 步），id 只有空白也按空处理。
 func TestAttachToolCallSkipsEmptyFields(t *testing.T) {
 	initTestTelemetryWithContent(t, "full")
 
@@ -368,7 +340,6 @@ func TestAttachToolCallSkipsEmptyFields(t *testing.T) {
 	span.End()
 }
 
-// TestAttachToolCallTruncates：超长正文按 rune 截断到 2000 并加后缀（不切坏 UTF-8）。
 func TestAttachToolCallTruncates(t *testing.T) {
 	initTestTelemetryWithContent(t, "full")
 
@@ -386,11 +357,9 @@ func TestAttachToolCallTruncates(t *testing.T) {
 	if !utf8.ValidString(got) {
 		t.Error("截断切坏了 UTF-8")
 	}
-	// 截断同样适用于 arguments。
 	if args, _ := span.Attrs[AttrToolCallArguments].(string); !strings.HasSuffix(args, toolCallTruncatedSuffix) {
 		t.Errorf("超长 arguments 没加截断后缀")
 	}
-	// 没超限的正文原样落（不加后缀）。
 	_, short := StartExecuteTool(context.Background(), "read_file")
 	AttachToolCall(short, ToolCallContent{ID: "call_short", Result: "ok"})
 	if got := short.Attrs[AttrToolCallResult]; got != "ok" {
@@ -400,7 +369,6 @@ func TestAttachToolCallTruncates(t *testing.T) {
 	short.End()
 }
 
-// TestAttachToolCallSkippedUnlessFull：off / ref 不写工具参数与结果（它们是业务正文）。
 func TestAttachToolCallSkippedUnlessFull(t *testing.T) {
 	for _, mode := range []string{"off", "ref"} {
 		t.Run(mode, func(t *testing.T) {

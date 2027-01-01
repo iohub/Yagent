@@ -1,11 +1,5 @@
 package agents
 
-// 委派并发（C6-c，docs/structured-concurrency-design.md §8.2）：
-// Director 一条回复里发多个 delegate_* 时，同时跑几个子 Agent 由
-// [agent] max_parallel_delegations 决定，YAGENT_CONCURRENCY=0 一键退回串行。
-// 池子建在**这一轮的 toolRunner** 上，所以嵌套委派各用各的池 ——
-// "父占一格、子在同一格里排队"这种死锁形状从结构上就不存在。
-
 import (
 	"context"
 	"strings"
@@ -20,12 +14,8 @@ import (
 	"yagent/internal/tools"
 )
 
-// 委派名用 delegate_alpha/beta/gamma：真实的 delegate_* 在注册表里各有各的
-// 能力标签，而这里要测的是**池子**，不是准入 —— 前缀才是这一层认的东西。
 var delegateNames = []string{"delegate_alpha", "delegate_beta", "delegate_gamma"}
 
-// directorDelegateRun 用真实 planner + directorToolRunner 跑一轮：一条回复里发
-// n 个 delegate_*，工具体各睡 delay。返回并发峰值、实际执行次数与整轮墙钟。
 func directorDelegateRun(t *testing.T, n, delegationCap int, delay time.Duration, honorCtx bool) (peak int64, executions int64, elapsed time.Duration) {
 	t.Helper()
 
@@ -48,8 +38,6 @@ func directorDelegateRun(t *testing.T, n, delegationCap int, delay time.Duration
 					return nil, ctx.Err()
 				}
 			} else {
-				// 不响应取消的子 Agent：真实形状是"卡在一次性进程调用里"。
-				// 只有它占着格子，才看得出排在后面的那一发到底有没有替 ctx 让路。
 				time.Sleep(delay)
 			}
 			return "ok:" + name, nil
@@ -106,7 +94,6 @@ func directorDelegateRun(t *testing.T, n, delegationCap int, delay time.Duration
 	if res.StopReason != "plain_text" {
 		t.Fatalf("StopReason = %q, want plain_text", res.StopReason)
 	}
-	// 配对不变量：每个 tool_call 都要有一条 tool 结果，少一条就是 provider 400。
 	if got := len(toolResults(mem)); got != n {
 		t.Fatalf("tool 结果数 = %d, want %d —— 缺一条就是配对破了", got, n)
 	}
@@ -123,8 +110,6 @@ func toolResults(mem *memory.ConversationMemory) []string {
 	return out
 }
 
-// 三臂：上限 1 → 峰值 1 且墙钟 ≥N×delay；上限 2 → 峰值恰为 2；上限 4 而只有
-// 3 发 → 峰值 3。后两臂是对照臂 —— 没有它们，"峰值 1"可能只是假工具自己起不来。
 func TestDelegatePoolCapsConcurrentDelegations(t *testing.T) {
 	const delay = 80 * time.Millisecond
 
@@ -156,7 +141,6 @@ func TestDelegatePoolCapsConcurrentDelegations(t *testing.T) {
 	}
 }
 
-// 急停开关：配置写的是 4，YAGENT_CONCURRENCY=0 也只能一发一发来。
 func TestConcurrencyKillSwitchForcesSerialDelegations(t *testing.T) {
 	t.Setenv("YAGENT_CONCURRENCY", "0")
 
@@ -173,8 +157,6 @@ func TestConcurrencyKillSwitchForcesSerialDelegations(t *testing.T) {
 	}
 }
 
-// 同一个判据也管住只读工具批（G1）：两个循环都只经 NormalizeMaxParallelReadOnlyTools
-// 取值，所以判据写在这一处就是两处。
 func TestConcurrencyKillSwitchForcesSerialToolBatches(t *testing.T) {
 	if got := NormalizeMaxParallelReadOnlyTools(4); got != 4 {
 		t.Errorf("没设开关时 NormalizeMaxParallelReadOnlyTools(4) = %d, want 4", got)
@@ -192,8 +174,6 @@ func TestConcurrencyKillSwitchForcesSerialToolBatches(t *testing.T) {
 	}
 }
 
-// 键要从配置一路走到池子。这一条钉的是 NewDirectorAgent 里那句赋值 ——
-// 漏掉它的表现不是崩溃，是"写了 max_parallel_delegations = 1，委派照样并发"。
 func TestDirectorAgentTakesDelegationCapFromConfig(t *testing.T) {
 	gctx := newTestGlobalCtx(t.TempDir())
 
@@ -218,7 +198,6 @@ func TestDirectorAgentTakesDelegationCapFromConfig(t *testing.T) {
 	}
 }
 
-// 开关拉到串行时，配置写多少都归 1（判据在 Normalize 里，构造期就走）。
 func TestKillSwitchReachesDirectorAgentPool(t *testing.T) {
 	t.Setenv("YAGENT_CONCURRENCY", "0")
 
@@ -231,9 +210,6 @@ func TestKillSwitchReachesDirectorAgentPool(t *testing.T) {
 	}
 }
 
-// 排在池子后面的那一发必须替 ctx 让路：它不该真的开始执行子 Agent。
-// 判据用"执行次数"而不是墙钟 —— toolbatch 会 join 整批，占着格子的不响应取消时
-// 两臂的墙钟一样长，只有"第二发到底有没有被执行"能分辨。
 func TestQueuedDelegationYieldsToCancelAndKeepsPairing(t *testing.T) {
 	const delay = 300 * time.Millisecond
 
@@ -244,7 +220,6 @@ func TestQueuedDelegationYieldsToCancelAndKeepsPairing(t *testing.T) {
 			ran.Add(1)
 			cur.Add(1)
 			defer cur.Add(-1)
-			// 不响应取消：真实形状是子 Agent 卡在一次性进程调用里。
 			time.Sleep(delay)
 			return "ok:" + name, nil
 		}).WithReadOnly(true)

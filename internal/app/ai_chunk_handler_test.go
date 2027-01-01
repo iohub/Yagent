@@ -9,8 +9,6 @@ import (
 	"yagent/internal/messaging"
 )
 
-// aiChunkTestConsumer 走旧式 MessageConsumer 适配路径收事件 —— 与 TUI 同一条路，
-// 所以它看到的 From 就是 TUI 在 ai_chunk 分支里用的那个字段（dispatcher 把 Source 映射成 From）。
 type aiChunkTestConsumer struct {
 	mu     sync.Mutex
 	events []*messaging.MessageEvent
@@ -31,7 +29,6 @@ func (c *aiChunkTestConsumer) snapshot() []*messaging.MessageEvent {
 	return cp
 }
 
-// waitAIChunkEvent 轮询等待 ai_chunk 事件到齐（50ms 间隔，总超时 3s），不裸 sleep。
 func waitAIChunkEvent(t *testing.T, c *aiChunkTestConsumer, want int) []*messaging.MessageEvent {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -45,10 +42,6 @@ func waitAIChunkEvent(t *testing.T, c *aiChunkTestConsumer, want int) []*messagi
 	return nil
 }
 
-// aiChunkStreamHandler 是 deepthinking / design / micro_agent 三处工具流式唯一的产出点：
-// 抽取之后三条链路的既有形状（事件类型、载荷键、agent 名、From 名）必须逐字不变。
-// From 尤其不能漂：TUI 按它建流式条目，并在该工具的 tool_call_result 上按同名收尾
-// （internal/tui/tui_update_tasks.go 的 finalizeStreamingEntryForTool）。
 func TestAIChunkStreamHandler_PublishesPerToolName(t *testing.T) {
 	for _, name := range []string{"deepthinking", "design", "micro_agent"} {
 		t.Run(name, func(t *testing.T) {
@@ -63,7 +56,6 @@ func TestAIChunkStreamHandler_PublishesPerToolName(t *testing.T) {
 				t.Fatal("publisher 非 nil 时 handler 必须可用，否则工具会退回非流式")
 			}
 
-			// 空 chunk 不发布（否则界面上会凭空多出一条空流式条目）
 			if err := h(context.Background(), nil); err != nil {
 				t.Fatalf("empty chunk: %v", err)
 			}
@@ -100,8 +92,6 @@ func TestAIChunkStreamHandler_PublishesPerToolName(t *testing.T) {
 	}
 }
 
-// publisher 为 nil（未装配总线）时必须返回 nil：抽取前是 "if publisher != nil 才赋值"，
-// 现在赋值无条件进行，所以 nil 只能由这里返回 nil 来表达，否则工具会开流式却没处发。
 func TestAIChunkStreamHandler_NilPublisherYieldsNilHandler(t *testing.T) {
 	if h := aiChunkStreamHandler(nil, "micro_agent"); h != nil {
 		t.Errorf("nil publisher 应返回 nil handler，实得非 nil")

@@ -1,8 +1,5 @@
 package tui
 
-// thinklink 全屏按 b 键 fork 的闸门：拒绝路径的可见提示、新 tab 形状、fork 的 fork，
-// 以及沿途撞到别的 msg 时不留下一枚永不清的 forkPending。
-
 import (
 	"encoding/json"
 	"errors"
@@ -39,8 +36,6 @@ func forkFixtureMessage(role, text string) map[string]interface{} {
 	}
 }
 
-// writeForkRolloutFixture 造一份 3 条 thinklink_entry 与消息交错的 rollout —— 顺序与真实
-// 落盘序相反（human 在前），真实写序那份见 writeForkRolloutFixtureRealOrder。
 func writeForkRolloutFixture(t *testing.T) string {
 	t.Helper()
 	tl := func(kind, text string, step int) map[string]interface{} {
@@ -72,7 +67,6 @@ func writeForkRolloutFixture(t *testing.T) string {
 	return path
 }
 
-// forkSourceModel 造一个刚从 /resume 恢复出来的会话（taskManager 自己装 —— applyRestoredMemory 会往里 AddTask）。
 func forkSourceModel(t *testing.T, path string) *model {
 	t.Helper()
 	m := tabTestModel(t, 120, 40)
@@ -85,7 +79,6 @@ func forkSourceModel(t *testing.T, path string) *model {
 	return m
 }
 
-// 非 /resume 会话（拿不到 rollout 路径）按 b：不许发 cmd，但必须给一条看得见的提示。
 func TestThinklinkFork_RequiresRolloutSource(t *testing.T) {
 	m := newThinklinkTestModel()
 	m.thinklinkEntries = []ThinklinkEntry{
@@ -102,12 +95,10 @@ func TestThinklinkFork_RequiresRolloutSource(t *testing.T) {
 	if !strings.Contains(m.thinklinkNotice, "rollout") {
 		t.Errorf("thinklinkNotice = %q, want a visible reason naming the rollout", m.thinklinkNotice)
 	}
-	// 提示必须真的画在屏幕上（全屏不画 footer，写 m.infoMsg 等于什么也没说）。
 	view := renderThinklinkFullscreenView(m)
 	if !strings.Contains(stripANSI(view.Content), "Fork unavailable") {
 		t.Errorf("fullscreen footer does not show the notice:\n%s", stripANSI(view.Content))
 	}
-	// 底栏换了内容，行宽仍不许溢出终端（另起一行会把详情面板底边挤出屏幕）。
 	for i, line := range strings.Split(view.Content, "\n") {
 		if lw := lipgloss.Width(line); lw > m.termWidth {
 			t.Errorf("line %d overflows (%d > %d): %q", i, lw, m.termWidth, line)
@@ -115,7 +106,6 @@ func TestThinklinkFork_RequiresRolloutSource(t *testing.T) {
 	}
 }
 
-// 有 rollout 路径、但这条是从消息块重建的（RolloutOrdinal = -1）：同样只能提示。
 func TestThinklinkFork_RejectsNodeWithoutOrdinal(t *testing.T) {
 	m := newThinklinkTestModel()
 	m.rolloutSourcePath = "/tmp/whatever.jsonl"
@@ -132,11 +122,10 @@ func TestThinklinkFork_RejectsNodeWithoutOrdinal(t *testing.T) {
 	}
 }
 
-// tab 上限与 ctrl+t 同源：装满以后按 b 只给提示，绝不把 tab 数顶过上限。
 func TestThinklinkFork_RespectsTabLimit(t *testing.T) {
 	path := writeForkRolloutFixture(t)
 	m := forkSourceModel(t, path)
-	m.maxTabs = len(m.sessionTabs) // 已经装到上限
+	m.maxTabs = len(m.sessionTabs)
 
 	enterThinklinkMode(m)
 	_, cmd := thinklinkFullscreenUpdate(keyMsgFor("b"), m)
@@ -151,7 +140,6 @@ func TestThinklinkFork_RespectsTabLimit(t *testing.T) {
 	}
 }
 
-// 正常路径：b → 前缀读 → 新 tab（截断记忆 + 截断 thinklink + 新便签板 + 新 taskID），原 tab 分毫不动。
 func TestThinklinkFork_CreatesTruncatedSessionTab(t *testing.T) {
 	path := writeForkRolloutFixture(t)
 	m := forkSourceModel(t, path)
@@ -198,7 +186,6 @@ func TestThinklinkFork_CreatesTruncatedSessionTab(t *testing.T) {
 		t.Fatalf("prefix read failed: %v", fm.err)
 	}
 
-	// 经主 Update 落地（thinklinkMode 仍为真 → 走全屏分支），这是生产路径。
 	newModel, afterCmd := m.Update(fm)
 	got := newModel.(*model)
 	if afterCmd != nil {
@@ -304,7 +291,6 @@ func TestThinklinkFork_CreatesTruncatedSessionTab(t *testing.T) {
 		t.Errorf("source tab entry[2].RolloutOrdinal = %d, want 2", origTab.thinklinkEntries[2].RolloutOrdinal)
 	}
 
-	// 切回原 tab 再切回来：thinklink 与 fork 切点都得跟着 tab 走。
 	got.switchSessionTab(0)
 	if len(got.thinklinkEntries) != 3 || got.rolloutSourcePath != path {
 		t.Errorf("switching back lost the source tab's thinklink state: entries=%d path=%q",
@@ -317,7 +303,6 @@ func TestThinklinkFork_CreatesTruncatedSessionTab(t *testing.T) {
 	}
 }
 
-// fork 出来的 tab 还能再 fork：切点坐标是原始的，读回来的还是同一份 rollout 的更短前缀。
 func TestThinklinkFork_ForkOfForkWorks(t *testing.T) {
 	path := writeForkRolloutFixture(t)
 	m := forkSourceModel(t, path)
@@ -334,7 +319,8 @@ func TestThinklinkFork_ForkOfForkWorks(t *testing.T) {
 	}
 
 	enterThinklinkMode(m)
-	m.thinklinkCursor = 0 // ordinal 0（fork tab 里第一条）
+	m.thinklinkCursor = 0
+
 	_, cmd2 := thinklinkFullscreenUpdate(keyMsgFor("b"), m)
 	if cmd2 == nil {
 		t.Fatal("fork of a fork did not schedule a read")
@@ -358,12 +344,10 @@ func TestThinklinkFork_ForkOfForkWorks(t *testing.T) {
 	}
 }
 
-// 失败与过期：两种情形都不许留下 forkPending，提示写 infoMsg（此时已经不在全屏里了）。
 func TestThinklinkFork_FailureAndStaleTab(t *testing.T) {
 	path := writeForkRolloutFixture(t)
 	m := forkSourceModel(t, path)
 
-	// 1) 读失败（越界）：把旗标挂在半路，看它有没有被清掉。
 	m.forkPending = true
 	m.handleForkRolloutMsg(forkRolloutMsg{err: memory.ErrThinklinkOrdinalOutOfRange, path: path, ordinal: 99})
 	if m.forkPending {
@@ -376,7 +360,6 @@ func TestThinklinkFork_FailureAndStaleTab(t *testing.T) {
 		t.Errorf("sessionTabs = %d, want 1（失败不许开新 tab）", len(m.sessionTabs))
 	}
 
-	// 2) 读回来时活动 tab 已经换人（期间切走/新开了 tab）：放弃，绝不拿别人的日志当快照。
 	origTab := m.sessionTabs[m.activeSessionIdx]
 	tab := m.newSessionTab(99, "other")
 	m.sessionTabs = append(m.sessionTabs, tab)
@@ -387,7 +370,8 @@ func TestThinklinkFork_FailureAndStaleTab(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRolloutMemory: %v", err)
 	}
-	m.thinklinkEntries = nil // 这个 tab 没有 thinklink 日志
+	m.thinklinkEntries = nil
+
 	m.forkPending = true
 	m.handleForkRolloutMsg(forkRolloutMsg{
 		mem: mem, info: info, path: path, ordinal: 1, tabID: origTab.id,
@@ -402,7 +386,6 @@ func TestThinklinkFork_FailureAndStaleTab(t *testing.T) {
 		t.Errorf("sessionTabs = %d, want 2（取消不许再开一个 tab）", len(m.sessionTabs))
 	}
 
-	// 3) 空消息且切点是 thought_plan（切点若为 user_input 会补回该节点内容，故必须挑 ordinal 1）。
 	m3 := forkSourceModel(t, path)
 	empty := memory.NewConversationMemory(0)
 	m3.handleForkRolloutMsg(forkRolloutMsg{mem: empty, path: path, ordinal: 1, tabID: m3.activeTabID()})
@@ -413,15 +396,12 @@ func TestThinklinkFork_FailureAndStaleTab(t *testing.T) {
 		t.Errorf("sessionTabs = %d, want 1", len(m3.sessionTabs))
 	}
 
-	// 4) 前缀读本身的越界哨兵（fork 场景里唯一会撞上的 memory 错误）。
 	_, _, serr := memory.ReadRolloutMemoryToThinklink(path, 3, memory.DefaultRolloutReadOptions())
 	if !errors.Is(serr, memory.ErrThinklinkOrdinalOutOfRange) {
 		t.Errorf("memory sentinel = %v, want ErrThinklinkOrdinalOutOfRange", serr)
 	}
 }
 
-// writeForkRolloutFixtureRealOrder 造一份与真实落盘序一致的 rollout：Director 先写
-// thinklink_entry(user_input)、再写 human 的 response_item，于是 node #0 的前缀是空的。
 func writeForkRolloutFixtureRealOrder(t *testing.T) string {
 	t.Helper()
 	tl := func(kind, text string, step int) map[string]interface{} {
@@ -450,7 +430,6 @@ func writeForkRolloutFixtureRealOrder(t *testing.T) string {
 	return path
 }
 
-// 缺陷回归：真实写序下 node #0 前缀为空，但切点节点自己就是用户原话 —— 必须把它补回新会话。
 func TestThinklinkFork_NodeZeroKeepsUserInput(t *testing.T) {
 	path := writeForkRolloutFixtureRealOrder(t)
 	m := forkSourceModel(t, path)
@@ -503,12 +482,10 @@ func TestThinklinkFork_NodeZeroKeepsUserInput(t *testing.T) {
 	if got.thinklinkEntries[0].RolloutOrdinal != 0 {
 		t.Errorf("entry[0].RolloutOrdinal = %d, want 0", got.thinklinkEntries[0].RolloutOrdinal)
 	}
-	// 摘要里的条数是补完之后那份记忆的条数，不是前缀读的 info.Messages（那是 0）。
 	if !strings.Contains(got.infoMsg, "Forked at thinklink node #1 (1 messages)") {
 		t.Errorf("infoMsg = %q, want the fork summary counting the recovered input", got.infoMsg)
 	}
 
-	// 同一份真实写序的文件切到 thought_plan（ordinal 1）：前缀 2 条消息、切点不是 user_input，不补。
 	m2 := forkSourceModel(t, path)
 	enterThinklinkMode(m2)
 	m2.thinklinkCursor = 1
@@ -531,13 +508,13 @@ func TestThinklinkFork_NodeZeroKeepsUserInput(t *testing.T) {
 	}
 }
 
-// 去重：human 排在 thinklink_entry 之前的形状里，切点节点的内容与记忆最后一条 human 相同 —— 不能加第二条。
 func TestThinklinkFork_UserInputNodeDoesNotDuplicateHuman(t *testing.T) {
 	path := writeForkRolloutFixture(t)
 	m := forkSourceModel(t, path)
 
 	enterThinklinkMode(m)
-	m.thinklinkCursor = 0 // user_input 节点，而 human "first ask" 已经在切点之前
+	m.thinklinkCursor = 0
+
 	_, cmd := thinklinkFullscreenUpdate(keyMsgFor("b"), m)
 	if cmd == nil {
 		t.Fatal("b on node #0 did not schedule the prefix read")
@@ -562,7 +539,6 @@ func TestThinklinkFork_UserInputNodeDoesNotDuplicateHuman(t *testing.T) {
 	}
 }
 
-// 主 Update 的兜底路由：前缀读在退出全屏（甚至别的覆盖层）之后才回来，也要能落地。
 func TestThinklinkFork_MainUpdateFallbackHandlesMsg(t *testing.T) {
 	path := writeForkRolloutFixture(t)
 	m := forkSourceModel(t, path)
@@ -574,7 +550,6 @@ func TestThinklinkFork_MainUpdateFallbackHandlesMsg(t *testing.T) {
 	m.forkPending = true
 	msg := forkRolloutMsg{mem: mem, info: info, path: path, ordinal: 0, tabID: m.activeTabID()}
 
-	// thinklinkMode=false（用户已经 esc 掉了）→ 主路由就地落地，不再依赖全屏分支。
 	newModel, cmd := m.Update(msg)
 	got := newModel.(*model)
 	if cmd != nil {
@@ -593,7 +568,6 @@ func TestThinklinkFork_MainUpdateFallbackHandlesMsg(t *testing.T) {
 		t.Errorf("fork memory = %d, want 1 message (ordinal 0)", n)
 	}
 
-	// 别的覆盖层期间回来同样要落地（这些模式的 default 分支会丢弃陌生 msg）。
 	m2 := forkSourceModel(t, path)
 	m2.historyMode = true
 	mem2, info2, err2 := memory.ReadRolloutMemoryToThinklink(path, 0, memory.DefaultRolloutReadOptions())
@@ -606,7 +580,6 @@ func TestThinklinkFork_MainUpdateFallbackHandlesMsg(t *testing.T) {
 			len(got2.sessionTabs), got2.forkPending)
 	}
 
-	// 全屏里那条提示行：有提示时底栏换成提示（键帽让位），没有提示时回到键帽。
 	m3 := newThinklinkTestModel()
 	m3.thinklinkEntries = []ThinklinkEntry{{ID: "1", Kind: "user_input", Content: "x", RolloutOrdinal: 0}}
 	if line := stripANSI(thinklinkFooterLine(m3, 120)); !strings.Contains(line, "fork") {
@@ -616,17 +589,12 @@ func TestThinklinkFork_MainUpdateFallbackHandlesMsg(t *testing.T) {
 	if line := stripANSI(thinklinkFooterLine(m3, 120)); !strings.Contains(line, "Fork unavailable") {
 		t.Errorf("footer with notice = %q, want the notice", line)
 	}
-	// 任意按键都把上一条提示清掉（提示是"上一次按键的回答"，不该粘住）。
 	_, _ = thinklinkFullscreenUpdate(tea.KeyPressMsg{Code: tea.KeyDown}, m3)
 	if m3.thinklinkNotice != "" {
 		t.Errorf("thinklinkNotice = %q after an unrelated key, want empty", m3.thinklinkNotice)
 	}
 }
 
-// :hist 会话的 fork（按内存快照消息边界切）：没有 rollout 文件，RolloutOrdinal 恒 -1。
-
-// histSourceModel 造一个刚从 :hist 载入的会话（applyRestoredMemory + adoptRestoredBoard，
-// 无 rollout 文件）：4 条消息重建出 3 条 thinklink 条目，各自带 MemCut。
 func histSourceModel(t *testing.T) *model {
 	t.Helper()
 	m := tabTestModel(t, 120, 40)
@@ -641,7 +609,6 @@ func histSourceModel(t *testing.T) *model {
 	return m
 }
 
-// 重建条目必须带内存切点：user_input 含它自己（下标+1）、thought_plan 不含所属 assistant 消息（下标）。
 func TestThinklinkFork_HistEntriesCarryMemoryCut(t *testing.T) {
 	m := histSourceModel(t)
 	if m.rolloutSourcePath != "" {
@@ -669,7 +636,6 @@ func TestThinklinkFork_HistEntriesCarryMemoryCut(t *testing.T) {
 	}
 }
 
-// :hist 会话在第 0 条（user_input "first ask"）fork：同步落 tab，不返回任何 cmd。
 func TestThinklinkFork_HistSessionForksByMemoryCut(t *testing.T) {
 	m := histSourceModel(t)
 	origTab := m.sessionTabs[m.activeSessionIdx]
@@ -771,11 +737,10 @@ func TestThinklinkFork_HistSessionForksByMemoryCut(t *testing.T) {
 	}
 }
 
-// 切在 thought_plan 上：MemCut = 1（不含它所属的 assistant 消息）→ 记忆 1 条、条目 2 条。
 func TestThinklinkFork_HistThoughtPlanCutExcludesOwnAssistant(t *testing.T) {
 	m := histSourceModel(t)
 	enterThinklinkMode(m)
-	m.thinklinkCursor = 1 // thought_plan（来自 msg[1]）
+	m.thinklinkCursor = 1
 
 	_, cmd := thinklinkFullscreenUpdate(keyMsgFor("b"), m)
 	if cmd != nil {
@@ -798,11 +763,10 @@ func TestThinklinkFork_HistThoughtPlanCutExcludesOwnAssistant(t *testing.T) {
 	}
 }
 
-// 切在最后一条 user_input 上：MemCut = 3（含之前的两轮）→ 记忆 3 条。
 func TestThinklinkFork_HistLastUserInputCutKeepsThreeMessages(t *testing.T) {
 	m := histSourceModel(t)
 	enterThinklinkMode(m)
-	m.thinklinkCursor = 2 // user_input "second ask"（来自 msg[2]）
+	m.thinklinkCursor = 2
 
 	_, cmd := thinklinkFullscreenUpdate(keyMsgFor("b"), m)
 	if cmd != nil {
@@ -820,11 +784,11 @@ func TestThinklinkFork_HistLastUserInputCutKeepsThreeMessages(t *testing.T) {
 	}
 }
 
-// fork 出来的 tab 还能再 fork：快照条目自带 MemCut，按同一份（已截断的）memory 再切一次。
 func TestThinklinkFork_HistForkOfForkWorks(t *testing.T) {
 	m := histSourceModel(t)
 	enterThinklinkMode(m)
-	m.thinklinkCursor = 2 // 切到 user_input MemCut=3 → 新会话 3 条消息、3 条条目
+	m.thinklinkCursor = 2
+
 	_, cmd := thinklinkFullscreenUpdate(keyMsgFor("b"), m)
 	if cmd != nil {
 		t.Fatal("first :hist fork must not schedule a read")
@@ -834,7 +798,8 @@ func TestThinklinkFork_HistForkOfForkWorks(t *testing.T) {
 	}
 
 	enterThinklinkMode(m)
-	m.thinklinkCursor = 1 // 同一份快照里的 thought_plan（MemCut=1）
+	m.thinklinkCursor = 1
+
 	_, cmd2 := thinklinkFullscreenUpdate(keyMsgFor("b"), m)
 	if cmd2 != nil {
 		t.Fatal("fork of a :hist fork must not schedule a read")
@@ -853,9 +818,7 @@ func TestThinklinkFork_HistForkOfForkWorks(t *testing.T) {
 	}
 }
 
-// 不可 fork 的两条拒绝路径：节点没有内存切点（实时事件条目），以及没有会话记忆。
 func TestThinklinkFork_HistRejectsWithoutMemoryCut(t *testing.T) {
-	// 1) 节点没有内存切点（模拟实时事件条目：MemCut 0 / RolloutOrdinal -1）。
 	m := histSourceModel(t)
 	m.thinklinkEntries[0].MemCut = 0
 	m.thinklinkEntries[0].RolloutOrdinal = -1
@@ -877,7 +840,6 @@ func TestThinklinkFork_HistRejectsWithoutMemoryCut(t *testing.T) {
 		t.Error("thinklinkMode = false after a rejected fork（拒绝时不该退出全屏）")
 	}
 
-	// 2) 没有会话记忆（currentTask == nil）：仍然只给提示，不建 tab。
 	m2 := histSourceModel(t)
 	m2.currentTask = nil
 	enterThinklinkMode(m2)

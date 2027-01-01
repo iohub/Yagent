@@ -71,7 +71,6 @@ func TestSessionRun_AttachesTraceOnFailure(t *testing.T) {
 	}
 	defer session.Release()
 
-	// 上游失败时会在工作区里落一份 trace
 	traceDir := filepath.Join(session.Dir(), ".browser-control", "traces", "1750000000000")
 	if err := os.MkdirAll(traceDir, 0o700); err != nil {
 		t.Fatalf("mkdir trace: %v", err)
@@ -119,7 +118,8 @@ func TestSessionRun_ParentCancelReturnsError(t *testing.T) {
 }
 
 func TestSessionRun_AutoHandlesDialog(t *testing.T) {
-	m, fake := newTestManager(t, nil) // DialogPolicy 默认 accept
+	m, fake := newTestManager(t, nil)
+
 	session, err := m.Acquire(context.Background(), "dialog")
 	if err != nil {
 		t.Fatalf("acquire: %v", err)

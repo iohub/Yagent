@@ -9,33 +9,33 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// stripANSICodes 移除 SGR 转义序列（lipgloss 样式输出），便于测量可见宽度与比对文本。
-// 这是 components 包测试唯一的 ANSI 剥离器——不要再加第二份（resume 测试里那份手写字节循环已并入此处）。
 var ansiRE = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 func stripANSICodes(s string) string { return ansiRE.ReplaceAllString(s, "") }
 
-// selectProbe 把三个选择类对话框（AgentSelect / ModelSelect / LLMTimeout）共用的
-// 按键契约抽象成一组闭包。此前这份契约在三个文件里各手抄了一份，改一处忘两处
-// 就是这个结构要治的病。
 type selectProbe struct {
 	key      func(rune)
 	cursor   func() int
 	selected func() string
 
-	items   int                // 条目数（末行游标的期望值）
-	labelAt func(i int) string // 第 i 项确认后 Selected 的期望值
-	digit   rune               // 对主列表必然有效的数字键
-	// small 构造只放少量条目的小列表（越界数字键用例用）；nil = 直接用主列表 + badDigit。
+	items int
+
+	labelAt func(i int) string
+
+	digit rune
+
 	small    func() *selectProbe
-	badDigit rune // 越界数字键
+	badDigit rune
 
-	hint      func(innerWidth int) string // 这个对话框的按键提示条（与 View 同一个来源）
-	persisted func() bool                 // Space"保存到配置"是否可观察（nil = 该对话框没有这个动作）
+	hint func(innerWidth int) string
 
-	hasEndKeys   bool // g/G 跳转（timeout 没有）
-	hasTabKey    bool // tab 向下循环（只有 timeout 有）
-	digitSelects bool // 数字键是否同时确认（agent/model 是，timeout 只移游标）
+	persisted func() bool
+
+	hasEndKeys bool
+
+	hasTabKey bool
+
+	digitSelects bool
 }
 
 func runSelectDialogKeyContract(t *testing.T, name string, build func() *selectProbe) {
@@ -63,11 +63,13 @@ func runSelectDialogKeyContract(t *testing.T, name string, build func() *selectP
 
 	t.Run("首尾相接", func(t *testing.T) {
 		n := build()
-		n.key('k') // 从首行向上应绕到末行
+		n.key('k')
+
 		if got := n.cursor(); got != n.items-1 {
 			t.Errorf("%s: wrap up cursor = %d, want %d", name, got, n.items-1)
 		}
-		n.key('j') // 从末行向下应绕回首行
+		n.key('j')
+
 		if got := n.cursor(); got != 0 {
 			t.Errorf("%s: wrap down cursor = %d, want 0", name, got)
 		}
@@ -86,7 +88,6 @@ func runSelectDialogKeyContract(t *testing.T, name string, build func() *selectP
 			}
 		})
 	} else {
-		// timeout 没有 g/G —— 原测试断言过这一点，不能因共享化而静默漏出。
 		t.Run("不支持的g_G不动游标", func(t *testing.T) {
 			n := build()
 			n.key('G')
@@ -155,31 +156,26 @@ func runSelectDialogKeyContract(t *testing.T, name string, build func() *selectP
 	})
 }
 
-// listDialog 是共享渲染契约需要的最小对话框面。
 type listDialog interface {
 	SetBounds(w, h int)
 	View() string
 	Update(tea.Msg) (Component, tea.Cmd)
 }
 
-// runListDialogRenderContract 对带滚动窗口的列表对话框跑共享渲染契约：
-// FitsTerminal / 滚动到末行可见 / 单条目无滚动提示 / 空列表与小终端。
-// label 把条目下标映射为 View() 中必然出现的目标名。
 func runListDialogRenderContract(t *testing.T, name string,
 	newList func(count int) listDialog, label func(count, i int) string) {
 	t.Helper()
 
 	t.Run("FitsTerminal", func(t *testing.T) {
 		for _, count := range []int{1, 3, 9, 15, 20, 24, 40} {
-			// {120, 40} 是"高终端"档：AgentSelectDialog 的列表预算不设行数上限，
-			// 这里钉住它铺满高度时也不会溢出（矮终端档钉住滚动时的预算）。
 			for _, size := range [][2]int{{120, 40}, {120, 30}, {100, 24}, {80, 20}, {60, 16}, {44, 12}} {
 				w, h := size[0], size[1]
 				d := newList(count)
 				d.SetBounds(w, h)
 				out := d.View()
 				if out == "" {
-					continue // 尺寸低于渲染下限
+					continue
+
 				}
 				if got := lipgloss.Height(out); got > h {
 					t.Errorf("%s entries=%d size=%dx%d: rendered height %d exceeds terminal height %d", name, count, w, h, got, h)
@@ -237,7 +233,6 @@ func runListDialogRenderContract(t *testing.T, name string,
 		if got := d.View(); got != "" {
 			t.Errorf("%s: empty list = %q, want \"\"", name, got)
 		}
-		// 空列表下按键不应 panic
 		d.Update(tea.KeyPressMsg{Code: 'j'})
 		d.Update(tea.KeyPressMsg{Code: 'G'})
 
@@ -249,8 +244,6 @@ func runListDialogRenderContract(t *testing.T, name string,
 	})
 }
 
-// ── 三个对话框的 table 入口 ─────────────────────────────────────────────
-
 func TestSelectDialogs_KeyContract(t *testing.T) {
 	agentTargets := []string{"global", "director", "coding", "repo", "chat", "meta", "devops", "browser", "deepthinking"}
 	modelProviders := []string{
@@ -259,8 +252,6 @@ func TestSelectDialogs_KeyContract(t *testing.T) {
 	}
 	timeoutValues := []string{"1m", "5m", "10m", "30m"}
 
-	// bigAgent / bigModel 主列表（9 项，游标在 0）；small 版本只放 3 项供越界数字键用例。
-	// 先声明再赋值：agentProbe 的函数体里递归调用自己，`:=` 形式在 Go 里不可见自身。
 	var agentProbe func(entries []ConfigEntry, labels []string, digit rune) *selectProbe
 	agentProbe = func(entries []ConfigEntry, labels []string, digit rune) *selectProbe {
 		d := NewAgentSelectDialog(entries)
@@ -306,14 +297,16 @@ func TestSelectDialogs_KeyContract(t *testing.T) {
 	}
 	timeoutProbe := func() *selectProbe {
 		d := NewLLMTimeoutDialog(timeoutInfo())
-		d.cursor = 0 // 契约用例统一从首行出发；"游标落在当前值"由专测覆盖
+		d.cursor = 0
+
 		return &selectProbe{
-			key:       func(r rune) { d.Update(tea.KeyPressMsg{Code: r}) },
-			cursor:    func() int { return d.cursor },
-			selected:  func() string { return d.Selected },
-			items:     len(timeoutValues),
-			labelAt:   func(i int) string { return timeoutValues[i] },
-			digit:     '3', // 对 4 项主列表有效；越界用例改用 badDigit='9'（无 small 列表）
+			key:      func(r rune) { d.Update(tea.KeyPressMsg{Code: r}) },
+			cursor:   func() int { return d.cursor },
+			selected: func() string { return d.Selected },
+			items:    len(timeoutValues),
+			labelAt:  func(i int) string { return timeoutValues[i] },
+			digit:    '3',
+
 			badDigit:  '9',
 			hasTabKey: true,
 			hint:      timeoutDialogHint,
@@ -341,10 +334,6 @@ func TestSelectDialogs_KeyContract(t *testing.T) {
 		runSelectDialogKeyContract(t, "timeout", timeoutProbe)
 		runSelectDialogHintContract(t, "timeout", timeoutProbe)
 	})
-	// CompressionDialog 是**输入型**对话框（数字键是"填值"而不是"直选条目"、没有列表游标也没有
-	// Space 保存档），所以不进 runSelectDialogKeyContract；但提示条契约是共用的，照样接进来：
-	// 首段 esc、任何预算下不超宽、不出现半截段。persisted=nil 是因为本对话框的提示里不写
-	// "space save"（Enter 就是保存），契约会据此跳过"提示写了 space 就必须真 Persist"那一档。
 	t.Run("CompressionDialogHint", func(t *testing.T) {
 		runSelectDialogHintContract(t, "compression", func() *selectProbe {
 			return &selectProbe{hint: compressionDialogHint}
@@ -369,13 +358,6 @@ func TestListDialogs_RenderContract(t *testing.T) {
 	})
 }
 
-// runSelectDialogHintContract 是提示条的共享契约（内核在 common.HintBar）。
-//
-// 钉四件事，每一件都曾由"三个对话框各写一条降级梯子"负责，也就是三处都可能各自漂走：
-// ① 任何预算下结果都不超宽（旧梯子的最窄一档会返回比 innerWidth 更长的字符串 —— 那不是
-//
-//	缩短，是溢出）；② 每一段要么整段在、要么整段没有；③ 第一段永远是退出键，
-//	且在任何 ≥ 一段按键的预算下都活着；④ 提示里写了 space save，space 就必须真的可观察。
 func runSelectDialogHintContract(t *testing.T, name string, build func() *selectProbe) {
 	t.Helper()
 	probe := build()
@@ -399,7 +381,6 @@ func runSelectDialogHintContract(t *testing.T, name string, build func() *select
 			if seg == "" {
 				t.Errorf("%s budget=%d: 出现空段（半截分隔符）：%q", name, budget, plain)
 			}
-			// 每段必须是"按键 + 说明"或纯按键，中间不能只剩半个词
 			if r := strings.TrimSpace(seg); strings.HasSuffix(r, " ") || strings.HasPrefix(r, " ") {
 				t.Errorf("%s budget=%d: 段内有悬空空白：%q", name, budget, seg)
 			}

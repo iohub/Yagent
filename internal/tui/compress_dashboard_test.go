@@ -8,8 +8,6 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// compressDashboardModel 是侧栏 dashboard 的 fixture：有累计用量、有时间线、
-// 三档压缩都留下过记录。
 func compressDashboardModel() *model {
 	m := s1Model()
 	m.termWidth = 140
@@ -40,8 +38,6 @@ func dashboardLines(m *model, width, height int) []string {
 	return strings.Split(stripANSI(m.renderDashboard(width, height)), "\n")
 }
 
-// TestDashboardCompressBlock_BelowActivity 钉住位置：⧉ 段在 ⚙ Activity 之下、
-// 面板底边框之前 —— 这是"压缩是事后复盘"的排版表达，不是可选项。
 func TestDashboardCompressBlock_BelowActivity(t *testing.T) {
 	testLang(t)
 	m := compressDashboardModel()
@@ -71,8 +67,6 @@ func TestDashboardCompressBlock_BelowActivity(t *testing.T) {
 	if comp >= len(lines)-1 {
 		t.Errorf("⧉ 段必须是最后一段（row %d / 共 %d 行）", comp, len(lines))
 	}
-	// token 段在 Activity 之前：两个标题都要求真实存在，再比行号。
-	// （旧写法遍历 lines[:activity] 后判断 i >= activity，条件恒假，这个契约从没被检查过。）
 	token := indexOfLine(lines, "◆ Tokens")
 	if token < 0 {
 		t.Fatalf("◆ Tokens 段不见了\n----\n%s----", strings.Join(lines, "\n"))
@@ -82,8 +76,6 @@ func TestDashboardCompressBlock_BelowActivity(t *testing.T) {
 	}
 }
 
-// TestDashboardCompressBlock_ExactBorderGeometry 带压缩数据时边框几何不许破
-// （§10.2 对 TestDashboardBorder_* 的要求）。
 func TestDashboardCompressBlock_ExactBorderGeometry(t *testing.T) {
 	testLang(t)
 	for height := 7; height <= 34; height++ {
@@ -103,13 +95,6 @@ func TestDashboardCompressBlock_ExactBorderGeometry(t *testing.T) {
 	}
 }
 
-// TestDashboard_ActivityNeverStarvedByCompress 钉住行预算优先级
-// token > Activity > COMPRESS：只要有 timeline 条目，⚙ Activity 标题就必须在。
-// 空闲态也扫一遍 —— 区块现在常驻，它更没资格把 Activity 挤掉。
-//
-// 扫描下界是 8 而不是更小：面板内容容量是 height-2，token 段自己保底 3 行，
-// Activity 最少要 3 行（分隔线+标题+提示），所以 height<=7 时物理上放不下，
-// 这时面板让位给 token 段（宁可少一段，也不像以前那样多排 2 行再被截掉）。
 func TestDashboard_ActivityNeverStarvedByCompress(t *testing.T) {
 	testLang(t)
 	for height := 8; height <= 24; height++ {
@@ -130,8 +115,6 @@ func TestDashboard_ActivityNeverStarvedByCompress(t *testing.T) {
 			if !strings.Contains(joined, "◆ Tokens") {
 				t.Errorf("%s 时 token 段不见了\n----\n%s----", label, joined)
 			}
-			// 空壳禁令：⧉ 标题要么带着自己的分隔线（最低档形态），
-			// 要么后面真的跟着内容行 —— 孤零零一行标题不算渲染成功。
 			lines := dashboardLines(m, dashboardPanelWidth, height)
 			if row := indexOfLine(lines, "⧉ COMPRESS"); row >= 0 {
 				hasSepBefore := row >= 1 && isPureSeparator(panelContent(lines[row-1]))
@@ -144,8 +127,6 @@ func TestDashboard_ActivityNeverStarvedByCompress(t *testing.T) {
 	}
 }
 
-// TestDashboard_IdleBlockCostsExactlyTwoRows 空闲态的代价必须可核算：
-// 只多"分隔线 + 标题"两行，其余段落的位置与内容都不受影响，且绝不留下空壳。
 func TestDashboard_IdleBlockCostsExactlyTwoRows(t *testing.T) {
 	testLang(t)
 
@@ -161,7 +142,6 @@ func TestDashboard_IdleBlockCostsExactlyTwoRows(t *testing.T) {
 		t.Errorf("空闲态不该有档位/榜/采样行\n----\n%s----", joined)
 	}
 
-	// 空闲段恰好 2 行：分隔线 + 标题，其后只剩边框补白
 	titleRow := indexOfLine(lines, "⧉ COMPRESS")
 	if titleRow < 1 {
 		t.Fatalf("找不到 ⧉ 段标题\n----\n%s----", joined)
@@ -178,7 +158,6 @@ func TestDashboard_IdleBlockCostsExactlyTwoRows(t *testing.T) {
 		}
 	}
 
-	// token 段与 Activity 段一个字都不该因为常驻而变样
 	withData := dashboardLines(compressDashboardModel(), dashboardPanelWidth, 30)
 	idleHead := strings.Join(lines[:indexOfLine(lines, "⚙ Activity")], "\n")
 	dataHead := strings.Join(withData[:indexOfLine(withData, "⚙ Activity")], "\n")
@@ -187,7 +166,6 @@ func TestDashboard_IdleBlockCostsExactlyTwoRows(t *testing.T) {
 	}
 }
 
-// panelContent 去掉一行面板的左右边框与空白；补白行返回空串。
 func panelContent(line string) string {
 	return strings.Trim(line, "│ ")
 }
@@ -205,8 +183,6 @@ func indexOfLine(lines []string, needle string) int {
 	return -1
 }
 
-// TestDashboardCacheKey_IncludesCompressStats 是"事件到了面板确实刷新"的证据：
-// 压缩事件既不动 timeline 也不动任何累计计数器，只有压缩签名能打破缓存。
 func TestDashboardCacheKey_IncludesCompressStats(t *testing.T) {
 	testLang(t)
 	m := s1Model()
@@ -218,7 +194,6 @@ func TestDashboardCacheKey_IncludesCompressStats(t *testing.T) {
 	}
 
 	first := m.renderDashboard(dashboardPanelWidth, 24)
-	// 第二次渲染必须命中缓存（同一份数据）
 	m.renderDashboard(dashboardPanelWidth, 24)
 	if m.dashboardCacheKey == "" {
 		t.Fatal("renderDashboard 没写缓存键")
@@ -240,8 +215,6 @@ func TestDashboardCacheKey_IncludesCompressStats(t *testing.T) {
 	}
 }
 
-// TestDashboard_CompressSignatureStable 防回归：签名稳定排序，map 迭代顺序不会
-// 让缓存键每次都变（否则面板每帧都重绘）。
 func TestDashboard_CompressSignatureStable(t *testing.T) {
 	m := compressDashboardModel()
 	a := m.compressSnapshot().signature()

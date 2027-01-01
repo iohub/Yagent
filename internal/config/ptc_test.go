@@ -5,7 +5,6 @@ import (
 	"time"
 )
 
-// loadPTCCfg 加载一份带指定 [tools.ptc] 段的最小配置，测试结束恢复全局缺省。
 func loadPTCCfg(t *testing.T, section string) *Config {
 	t.Helper()
 	t.Cleanup(func() { SetGlobalPTC(DefaultPTCConfig(), PTCPresence{RequireAuth: true}) })
@@ -16,12 +15,9 @@ func loadPTCCfg(t *testing.T, section string) *Config {
 	return cfg
 }
 
-// 没有 [tools.ptc] 段时：归一化出来的生效配置必须是 §14 的缺省（尤其是
-// require_auth=true 与 enabled=false 这一对）。
 func TestPTCDefaultsWhenSectionAbsent(t *testing.T) {
 	cfg := loadPTCCfg(t, "")
 
-	// schema v2：Config 上的 PTC 字段已在归一化时填满默认值（不再靠 presence 事后回填）。
 	if cfg.Tools.PTC != DefaultPTCConfig() {
 		t.Errorf("cfg.Tools.PTC = %+v, want DefaultPTCConfig() %+v", cfg.Tools.PTC, DefaultPTCConfig())
 	}
@@ -45,15 +41,11 @@ func TestPTCDefaultsWhenSectionAbsent(t *testing.T) {
 	if got != want {
 		t.Errorf("GlobalPTC() = %+v,\n want %+v", got, want)
 	}
-	// 字面量再核一遍：把默认值改成 0 时复合字面量会跟着漂，而"关掉授权"与"总开关"
-	// 正是这两条断言要守的东西（与 TestArtifactDefaultsWhenSectionAbsent 同一套写法）。
 	if DefaultPTCConfig().RequireAuth != true || DefaultPTCConfig().Enabled != false {
 		t.Errorf("DefaultPTCConfig() = %+v, want require_auth=true enabled=false", DefaultPTCConfig())
 	}
 }
 
-// [tools.ptc] 只剩 enable（旧名 enabled）与 python：enable 的缺省是 false，
-// 而 require_auth 等 11 个键已从 TOML 删除，只能取代码默认值。
 func TestPTCEnablePresence(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -79,8 +71,6 @@ func TestPTCEnablePresence(t *testing.T) {
 	}
 }
 
-// 被删掉的数值键（timeout / max_script_bytes / …）写进 TOML 也不再有任何作用：
-// 生效值一律是 DefaultPTCConfig 的那一份；python 空串回落 "python3"。
 func TestPTCZeroValuesNormalized(t *testing.T) {
 	loadPTCCfg(t, `
 [tools.ptc]
@@ -119,8 +109,6 @@ python = ""
 	}
 }
 
-// 写全的段必须逐键落到字段上（这里守的是"拼对了但读错人"）：schema v2 之后
-// [tools.ptc] 只有 enable 与 python 两个键能被写入，其余字段恒为代码默认值。
 func TestPTCFullSectionDecodes(t *testing.T) {
 	loadPTCCfg(t, `
 [tools.ptc]
@@ -134,7 +122,6 @@ python = "/usr/bin/python3"
 	if got != want {
 		t.Errorf("GlobalPTC() = %+v,\n want %+v", got, want)
 	}
-	// 被删掉的键写到 TOML 里也读不到 —— 它们现在只能取默认值。
 	for _, stale := range []string{"require_auth", "timeout", "max_script_bytes", "memory_limit_mb"} {
 		if _, ok := removedKeyHints["tools.ptc"]; !ok {
 			t.Fatalf("tools.ptc 不在移除登记表里（%s 的残留将被静默吞掉）", stale)
@@ -142,7 +129,6 @@ python = "/usr/bin/python3"
 	}
 }
 
-// SetGlobalPTC 之外没有任何写入口：GlobalPTC 必须返回拷贝，调用方改字段不能影响全局。
 func TestGlobalPTCReturnsCopy(t *testing.T) {
 	t.Cleanup(func() { SetGlobalPTC(DefaultPTCConfig(), PTCPresence{RequireAuth: true}) })
 	SetGlobalPTC(PTCConfig{Enabled: true}, PTCPresence{RequireAuth: true})

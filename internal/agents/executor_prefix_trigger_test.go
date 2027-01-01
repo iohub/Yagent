@@ -12,15 +12,8 @@ import (
 	"yagent/internal/tools"
 )
 
-// 触发判定的计量口径必须真的接进两个循环。
 //
-// 为什么不能只测 compression.Prefix：它自己对了不代表线对了 —— 四个判定点原来是抄在
-// 循环里的（`EstimateMessagesTokens(messages) > threshold` 四份），漏改其中一处的表现是
-// "子 Agent 按真实计量触发、Director 还按本地估算"，两边各自单测都是绿的。
-// 所以这里用真实 RunAgentLoop / Planner.Run 各跑一遍。
 //
-// 夹具的设计约束：本地口径**不超**阈值、计量口径**超**阈值。
-// 于是"第一档触发了"这件事只能来自计量口径，测试才有区分度。
 
 func prefixTriggerFixture(toolLocal int) (bigResult string, reported int64, threshold int) {
 	reported = 4000
@@ -44,10 +37,6 @@ func compressionEvent(t *testing.T, pub *spyPublisher) map[string]interface{} {
 	return nil
 }
 
-// TestRunAgentLoop_TriggerUsesProviderMeasurement 子 Agent 循环：第一步响应带着
-// provider 报的输入规模，第二步的压缩判定必须用那个数，而不是本地估算。
-// 顺带钉住 stats 仍是本地口径（TUI 的 ⧉ 面板按 saved/original 算百分比，
-// 把 4000 的基数混进 original_tokens 会让"省了多少"和"一共多少"不同源）。
 func TestRunAgentLoop_TriggerUsesProviderMeasurement(t *testing.T) {
 	bigResult, reported, threshold := prefixTriggerFixture(3000)
 	toolLocal := tokenutil.EstimateTokens(bigResult)
@@ -110,15 +99,7 @@ func TestRunAgentLoop_TriggerUsesProviderMeasurement(t *testing.T) {
 	}
 }
 
-// TestRunAgentLoop_MeasurementInvalidatedAfterRewrite 第二档把列表整段重写成
-// [system, one user] 两条（emergency.go:216-223），而紧跟其后的第三档判定读的是同一个
-// 计量变量。不作废的话，那个基数会被贴到一份刚重建出来的短列表上 ——
-// usable 的"Len 越界"兜底挡不住它（列表确实还有 Len 条），
-// 表现是每次第二档之后都白跑一次第三档重建，上下文被连压两遍。
 func TestRunAgentLoop_MeasurementInvalidatedAfterRewrite(t *testing.T) {
-	// 第二档（emergency）的门是 hard：未知模型窗口时是 180000，所以 provider 报的输入规模
-	// 必须超过它第二档才可达（否则夹具不成立）。Threshold 2000 只压第一档（软阈值）；
-	// 本用例真正要看的是第三档判定 —— 基数被清零之后不该再触发 ultimate。
 	bigResult, _, _ := prefixTriggerFixture(1500)
 	const reported = int64(compression.DefaultContextCompressionHardThreshold) + 1000
 	pub := &spyPublisher{}
@@ -166,9 +147,6 @@ func TestRunAgentLoop_MeasurementInvalidatedAfterRewrite(t *testing.T) {
 	}
 }
 
-// TestRunAgentLoop_NoMeasurementFallsBackToLocalEstimate 网关没报 usage 时必须回落到
-// 本地估算（= 计量口径出现之前的行为）。这条与上一条是一对：只有"有计量才更激进"，
-// 没计量时不得凭空触发 —— 回落条件写反的表现是没计量的网关每步都在截断。
 func TestRunAgentLoop_NoMeasurementFallsBackToLocalEstimate(t *testing.T) {
 	bigResult, reported, threshold := prefixTriggerFixture(3000)
 	pub := &spyPublisher{}
@@ -176,7 +154,8 @@ func TestRunAgentLoop_NoMeasurementFallsBackToLocalEstimate(t *testing.T) {
 		{Choices: []llm.Choice{{ToolCalls: []llm.ToolCall{{
 			ID: "call_p2", Type: "function",
 			Function: llm.FunctionCall{Name: "probe_tool", Arguments: `{}`},
-		}}}}}, // Usage 为 nil
+		}}}}},
+
 		{Choices: []llm.Choice{{Content: "done"}}},
 	}}
 

@@ -1,13 +1,7 @@
 package llm_test
 
-// tracing_test.go — TracingEngine 的 hermetic 测试（不访问网络 / 不需要 API key）。
 //
-// 断言的是**落到本地 jsonl 的真实记录**（设计文档 §9：遥测只写文件），而不是内部方法调用的
-// 次数：Init(Dir=t.TempDir()) → 调 GenerateContent → Shutdown（flush）→ 读 *.jsonl。
 //
-// 遥测是进程级单例：本文件所有用例串行执行（不写 t.Parallel），每个用例自建自清。
-// 本文件是 package llm_test（外部测试包）：internal/llm/scripted 反过来 import llm，
-// 包内测试文件 import 它会成环。
 
 import (
 	"context"
@@ -24,7 +18,6 @@ import (
 	"yagent/internal/telemetry/genai"
 )
 
-// setupTelemetry 把全局遥测指到 t.TempDir()（local 模式），并注册 Cleanup 兜底关停。
 func setupTelemetry(t *testing.T) string {
 	t.Helper()
 	t.Setenv("YAGENT_TELEMETRY", "local")
@@ -37,7 +30,6 @@ func setupTelemetry(t *testing.T) string {
 	return dir
 }
 
-// flushTelemetry 落盘（Shutdown 等后台 goroutine 把缓冲写完才返回），读完文件前的必经一步。
 func flushTelemetry(t *testing.T) {
 	t.Helper()
 	if err := telemetry.Shutdown(context.Background()); err != nil {
@@ -45,7 +37,6 @@ func flushTelemetry(t *testing.T) {
 	}
 }
 
-// readJSONLines 读取 dir 下全部 *.jsonl 并逐行解析。
 func readJSONLines(t *testing.T, dir string) []map[string]any {
 	t.Helper()
 	lines, err := telemetry.ReadTraceLines(dir)
@@ -58,7 +49,6 @@ func readJSONLines(t *testing.T, dir string) []map[string]any {
 	return lines
 }
 
-// spanLines 过滤出 span 行（type == "span"），返回 span 载荷。
 func spanLines(t *testing.T, lines []map[string]any) []map[string]any {
 	t.Helper()
 	var out []map[string]any
@@ -75,7 +65,6 @@ func spanLines(t *testing.T, lines []map[string]any) []map[string]any {
 	return out
 }
 
-// metricByName 找第一条指定名字的 metric 行（返回 metric 载荷）。
 func metricByName(t *testing.T, lines []map[string]any, name string) map[string]any {
 	t.Helper()
 	for _, l := range lines {
@@ -94,7 +83,6 @@ func metricByName(t *testing.T, lines []map[string]any, name string) map[string]
 	return nil
 }
 
-// hasMetric 判断某指标名是否出现。
 func hasMetric(lines []map[string]any, name string) bool {
 	for _, l := range lines {
 		if l["type"] != "metric" {
@@ -125,11 +113,8 @@ func labelsOf(t *testing.T, metric map[string]any) map[string]any {
 	return labels
 }
 
-// TestTracingEngine_ChatSpanAndMetrics：一次成功调用的 span 属性与指标全量断言。
 func TestTracingEngine_ChatSpanAndMetrics(t *testing.T) {
 	dir := setupTelemetry(t)
-	// 正文属性要显式开：默认档位是 off（不上报消息体），本用例断言 prompt.N /
-	// completion.N 这组正文键，所以把运行期 override 拨到 full（用完复位，避免污染其他用例）。
 	telemetry.SetContentMode(telemetry.ContentFull)
 	t.Cleanup(telemetry.ResetContentMode)
 
@@ -142,8 +127,7 @@ func TestTracingEngine_ChatSpanAndMetrics(t *testing.T) {
 					CompletionTokens:         7,
 					CacheReadInputTokens:     3,
 					CacheCreationInputTokens: 2,
-					// TotalInputTokens > 0 时必须优先用它（含缓存命中的输入口径）。
-					TotalInputTokens: 12,
+					TotalInputTokens:         12,
 				},
 			}
 		},
@@ -153,7 +137,7 @@ func TestTracingEngine_ChatSpanAndMetrics(t *testing.T) {
 	if got := eng.Model(); got != "scripted-mock" {
 		t.Errorf("Model() = %q, want 透传 inner 的 model", got)
 	}
-	eng.CloseIdleConnections() // 不得 panic
+	eng.CloseIdleConnections()
 
 	opts := &llm.CallOptions{AgentName: "coding"}
 	resp, err := eng.GenerateContent(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "hi"}}, nil, opts)
@@ -185,16 +169,15 @@ func TestTracingEngine_ChatSpanAndMetrics(t *testing.T) {
 
 	attrs := attrsOf(t, sp)
 	wantAttrs := map[string]any{
-		genai.AttrOperationName:     genai.OperationChat,
-		genai.AttrRequestModel:      "scripted-mock",
-		genai.AttrProviderName:      "scripted",
-		genai.AttrUsageInputTokens:  int64(12), // TotalInputTokens 优先于 PromptTokens(11)
-		genai.AttrUsageOutputTokens: int64(7),
-		// cache 命中只有 > 0 才写（这里是 3 / 2，两个都得落）。
-		genai.AttrUsageCacheReadTokens:     int64(3),
-		genai.AttrUsageCacheCreationTokens: int64(2),
-		genai.AttrResponseFinishReasons:    []any{"stop"},
-		// 扁平数组键（agx 读这一组）：本用例显式把内容档位拨到 full。
+		genai.AttrOperationName:    genai.OperationChat,
+		genai.AttrRequestModel:     "scripted-mock",
+		genai.AttrProviderName:     "scripted",
+		genai.AttrUsageInputTokens: int64(12),
+
+		genai.AttrUsageOutputTokens:                                int64(7),
+		genai.AttrUsageCacheReadTokens:                             int64(3),
+		genai.AttrUsageCacheCreationTokens:                         int64(2),
+		genai.AttrResponseFinishReasons:                            []any{"stop"},
 		genai.AttrPromptPrefix + "0" + genai.AttrRoleSuffix:        string(llm.RoleUser),
 		genai.AttrPromptPrefix + "0" + genai.AttrContentSuffix:     "hi",
 		genai.AttrCompletionPrefix + "0" + genai.AttrRoleSuffix:    string(llm.RoleAssistant),
@@ -253,12 +236,10 @@ func TestTracingEngine_ChatSpanAndMetrics(t *testing.T) {
 		t.Errorf("inference_calls 的 %s = %v, want coding（opts.AgentName 归一化后）", genai.AttrAgentName, got)
 	}
 
-	// 非流式不记 TTFT。
 	if hasMetric(lines, genai.MetricTimeToFirstChunk) {
 		t.Error("非流式调用不该出现 time_to_first_chunk")
 	}
 
-	// 关停后（span 为 nil）调用仍必须正常返回：遥测不得影响业务返回值。
 	offResp, offErr := eng.GenerateContent(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "hi"}}, nil, opts)
 	if offErr != nil {
 		t.Fatalf("关停遥测后 GenerateContent: %v", offErr)
@@ -268,7 +249,6 @@ func TestTracingEngine_ChatSpanAndMetrics(t *testing.T) {
 	}
 }
 
-// errEngine 永远失败，用来钉错误路径的 span status / error.type。
 type errEngine struct{ err error }
 
 func (e *errEngine) GenerateContent(_ context.Context, _ []llm.Message, _ []llm.ToolDef, _ *llm.CallOptions) (*llm.Response, error) {
@@ -277,7 +257,6 @@ func (e *errEngine) GenerateContent(_ context.Context, _ []llm.Message, _ []llm.
 func (e *errEngine) Model() string         { return "err-mock" }
 func (e *errEngine) CloseIdleConnections() {}
 
-// TestTracingEngine_ErrorPath：错误分类写进 span 的 error.type，状态置 error，错误本身原样返回。
 func TestTracingEngine_ErrorPath(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -338,12 +317,10 @@ func TestTracingEngine_ErrorPath(t *testing.T) {
 			if got := sp["error_type"]; got != tc.wantType {
 				t.Errorf("span error_type = %v, want %q", got, tc.wantType)
 			}
-			// error.type 在 span 上是独立字段（spanJSON.error_type），不进 attrs 表。
 			if _, ok := attrsOf(t, sp)[genai.AttrErrorType]; ok {
 				t.Errorf("error.type 不该出现在 span attrs 里: %v", attrsOf(t, sp)[genai.AttrErrorType])
 			}
 
-			// opts 为 nil 时 agent 名兜底到 "unknown"。
 			inf := metricByName(t, lines, genai.MetricInvokeAgentInferenceCalls)
 			if got := labelsOf(t, inf)[genai.AttrAgentName]; got != "unknown" {
 				t.Errorf("inference_calls 的 %s = %v, want unknown", genai.AttrAgentName, got)
@@ -352,7 +329,6 @@ func TestTracingEngine_ErrorPath(t *testing.T) {
 	}
 }
 
-// streamEngine 在 GenerateContent 里按 opts.StreamHandler 回放分片，用来测 TTFT 路径。
 type streamEngine struct {
 	chunks  [][]byte
 	gotOpts *llm.CallOptions
@@ -361,7 +337,6 @@ type streamEngine struct {
 func (e *streamEngine) GenerateContent(ctx context.Context, _ []llm.Message, _ []llm.ToolDef, opts *llm.CallOptions) (*llm.Response, error) {
 	e.gotOpts = opts
 	if opts != nil && opts.StreamHandler != nil {
-		// 保证首片与起始时刻之间确实有时间差（RecordChatMetrics 只在 ttft > 0 时记）。
 		time.Sleep(2 * time.Millisecond)
 		for _, c := range e.chunks {
 			if err := opts.StreamHandler(ctx, c); err != nil {
@@ -374,7 +349,6 @@ func (e *streamEngine) GenerateContent(ctx context.Context, _ []llm.Message, _ [
 func (e *streamEngine) Model() string         { return "stream-mock" }
 func (e *streamEngine) CloseIdleConnections() {}
 
-// TestTracingEngine_TTFT：带 StreamHandler 时记 time_to_first_chunk，且不改调用者的 opts。
 func TestTracingEngine_TTFT(t *testing.T) {
 	dir := setupTelemetry(t)
 
@@ -396,11 +370,9 @@ func TestTracingEngine_TTFT(t *testing.T) {
 		t.Fatalf("返回值被改写: %+v", resp)
 	}
 
-	// 分片全部转发给原 handler。
 	if got := strings.Join(gotChunks, ""); got != "hello" {
 		t.Errorf("原 StreamHandler 收到的分片 = %q, want hello", got)
 	}
-	// opts 被复制：inner 拿到的是副本，调用者的 opts 与 handler 都原样不动。
 	if inner.gotOpts == opts {
 		t.Error("inner 收到了调用者的同一份 *CallOptions（应复制一份再改 StreamHandler）")
 	}

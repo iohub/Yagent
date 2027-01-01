@@ -7,14 +7,12 @@ import (
 	"testing"
 )
 
-// mustDefaultStore 返回以 t.TempDir() 为根的默认存储（t.Setenv 覆盖 root）。
 func mustDefaultStore(t *testing.T) *Store {
 	t.Helper()
 	t.Setenv("YAGENT_ARTIFACT_ROOT", t.TempDir())
 	return DefaultStore()
 }
 
-// TestSaveLoadRoundTrip Save/Load 往返字段等价；CharCount 正确（含中文）。
 func TestSaveLoadRoundTrip(t *testing.T) {
 	s := mustDefaultStore(t)
 
@@ -66,7 +64,6 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	}
 }
 
-// TestSaveLoadProjectIDEmpty 空项目 ID 归一化为 "default"。
 func TestSaveLoadProjectIDEmpty(t *testing.T) {
 	s := mustDefaultStore(t)
 	ref, err := s.Save("", "agent", "task", "", "text")
@@ -82,7 +79,6 @@ func TestSaveLoadProjectIDEmpty(t *testing.T) {
 	}
 }
 
-// TestDefaultStoreEnvOverride YAGENT_ARTIFACT_ROOT 覆盖默认根目录。
 func TestDefaultStoreEnvOverride(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("YAGENT_ARTIFACT_ROOT", root)
@@ -99,11 +95,9 @@ func TestDefaultStoreEnvOverride(t *testing.T) {
 	}
 }
 
-// TestLoadInvalidIDs 非法 ID 一律拒绝（防路径穿越），表驱动。
 func TestLoadInvalidIDs(t *testing.T) {
 	s := mustDefaultStore(t)
 
-	// 先落一个合法 artifact，确保非法 ID 不会误读到任何文件。
 	ref, err := s.Save("p", "a", "t", "", "x")
 	if err != nil {
 		t.Fatalf("Save failed: %v", err)
@@ -111,21 +105,35 @@ func TestLoadInvalidIDs(t *testing.T) {
 	_ = ref
 
 	invalid := []string{
-		"",                           // 空串
-		"../etc/passwd",              // 相对路径穿越
-		"..\\..\\windows",            // 反斜杠穿越
-		"/etc/passwd",                // 绝对路径
-		"p/../../secret",             // 目录拼接穿越
-		"20260219-120000-3fa9c2d1\n", // 携带换行
-		" 20260219-120000-3fa9c2d1",  // 前导空格
-		"ABCD1234-120000-3fa9c2d1",   // 日期部分含字母
-		"20260219-120000-3FA9C2D1",   // hex 大写
-		"20260219-1200-3fa9c2d1",     // 时间错误长度
-		"20260219-120000-3fa9c2d",    // hex 缺一位
-		"20260219-120000-3fa9c2d11",  // hex 多一位
-		"20260219-120000",            // 缺 hex 段
-		"0-0-0",                      // 全错
-		"../../../" + ref.ID,         // 合法 ID + 穿越前缀
+		"",
+
+		"../etc/passwd",
+
+		"..\\..\\windows",
+
+		"/etc/passwd",
+
+		"p/../../secret",
+
+		"20260219-120000-3fa9c2d1\n",
+
+		" 20260219-120000-3fa9c2d1",
+
+		"ABCD1234-120000-3fa9c2d1",
+
+		"20260219-120000-3FA9C2D1",
+
+		"20260219-1200-3fa9c2d1",
+
+		"20260219-120000-3fa9c2d",
+
+		"20260219-120000-3fa9c2d11",
+
+		"20260219-120000",
+
+		"0-0-0",
+
+		"../../../" + ref.ID,
 	}
 	for _, id := range invalid {
 		art, err := s.Load("p", id)
@@ -139,7 +147,6 @@ func TestLoadInvalidIDs(t *testing.T) {
 	}
 }
 
-// TestAtomicWriteNoTmpResidue tmp+rename 后目录无 .tmp 残留。
 func TestAtomicWriteNoTmpResidue(t *testing.T) {
 	s := mustDefaultStore(t)
 	for i := 0; i < 3; i++ {
@@ -164,7 +171,6 @@ func TestAtomicWriteNoTmpResidue(t *testing.T) {
 	}
 }
 
-// TestFilePermissions 文件权限 0600、目录 0700。
 func TestFilePermissions(t *testing.T) {
 	s := mustDefaultStore(t)
 	ref, err := s.Save("p", "a", "t", "", "x")
@@ -189,7 +195,6 @@ func TestFilePermissions(t *testing.T) {
 	}
 }
 
-// TestUpdateSummary 更新 summary 后其他字段保持不变。
 func TestUpdateSummary(t *testing.T) {
 	s := mustDefaultStore(t)
 	const fullText = "complete original result text"
@@ -221,7 +226,6 @@ func TestUpdateSummary(t *testing.T) {
 	}
 }
 
-// TestUpdateSummaryInvalidID 非法 ID 的 UpdateSummary 被拒绝。
 func TestUpdateSummaryInvalidID(t *testing.T) {
 	s := mustDefaultStore(t)
 	if err := s.UpdateSummary("p", "../evil", "s"); err == nil {
@@ -229,7 +233,6 @@ func TestUpdateSummaryInvalidID(t *testing.T) {
 	}
 }
 
-// TestLoadFullText 便捷方法取回完整文本。
 func TestLoadFullText(t *testing.T) {
 	s := mustDefaultStore(t)
 	const want = "full text body 中文"
@@ -246,8 +249,6 @@ func TestLoadFullText(t *testing.T) {
 	}
 }
 
-// TestLoadSchemaVersionMismatch 未知 schema_version（3）时 Load 报错，
-// 不硬吞（v2 两段式的版本号在 front-matter 里）。
 func TestLoadSchemaVersionMismatch(t *testing.T) {
 	s := mustDefaultStore(t)
 	ref, err := s.Save("p", "a", "t", "", "x")
@@ -255,7 +256,6 @@ func TestLoadSchemaVersionMismatch(t *testing.T) {
 		t.Fatalf("Save failed: %v", err)
 	}
 
-	// 手工把落盘 front-matter 的 schema_version 改成 3（未来格式）。
 	path := filepath.Join(s.root, "p", ref.ID+".json")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -285,7 +285,6 @@ func TestLoadSchemaVersionMismatch(t *testing.T) {
 	}
 }
 
-// TestLoadMissingFile 不存在的 ID（合法形态）返回读文件错误。
 func TestLoadMissingFile(t *testing.T) {
 	s := mustDefaultStore(t)
 	_, err := s.Load("p", "20260219-120000-00000000")

@@ -16,18 +16,10 @@ import (
 	"yagent/internal/tools"
 )
 
-// 授权回路是"危险操作要问人"的唯一实现，横跨四层：
 //
 //	Adapter.Call → WorkspaceGuard.Check/RequestAuth → UserConfirmManager
-//	→ 事件总线 user_help_needed →（UI）→ user_help_response → 按 request_id 配对
-//	→ 允许则执行工具；拒绝则把原因当作工具回执回灌给模型
 //
-// 现有 fullchain 用例一律 FullYoloMode=true 且 Guard=nil，于是这条链**一次都没被走过**：
-// 链上任一环坏了（配对键改了、consumer 没注册、拒绝没回灌）都不会有测试变红，
-// 而表现是"要么静默放行越界写盘，要么用户答了却没反应"。
 //
-// 这里的 harness 按 app.go:112-292 的**同一条装配顺序**接线，
-// 用真实 dispatcher + 真实 guard + 真实文件/Shell 工具，只把 LLM 与"用户的答复"换成脚本。
 
 type authHarness struct {
 	dispatcher *messaging.MessageDispatcher
@@ -39,11 +31,6 @@ type authHarness struct {
 	mock       *fullChainMockLLM
 }
 
-// capturedRequests 记录总线上真正发出去的授权请求，供用例断言"问了什么"。
-//
-// hook 返回答复文本（"" = 不答，交给用例自己控制，用于测取消）；
-// idFor 决定**用哪个 request_id 作答** —— 两者必须分开，否则"错配 id"会被写成
-// "答复了一个不被允许的词"，那测的是拒绝分支而不是配对分支。
 type capturedRequests struct {
 	mu        sync.Mutex
 	seen      []map[string]interface{}
@@ -89,7 +76,6 @@ func (c *capturedRequests) idFor(content map[string]interface{}) string {
 	return fn(content)
 }
 
-// responder 是测试里的"用户"：把授权请求换成答复事件发回总线。
 type responder struct {
 	pub  *messaging.MessagePublisher
 	reqs *capturedRequests
@@ -109,7 +95,8 @@ func (r *responder) Consume(_ context.Context, ev *messaging.Event) error {
 	r.reqs.record(content)
 	reply := r.reqs.replyFor(content)
 	if reply == "" {
-		return nil // 故意不答：用例稍后自己决定（取消）
+		return nil
+
 	}
 	id, _ := content["request_id"].(string)
 	if override := r.reqs.idFor(content); override != "" {
@@ -121,10 +108,6 @@ func (r *responder) Consume(_ context.Context, ev *messaging.Event) error {
 	}, "test-user")
 }
 
-// newAuthHarness 复刻 app.go 的接线顺序：
-// publisher → mgr.SetPublisher → FlowOps.UserConfirmMgr → guard → RegisterConsumer(mgr)。
-// 顺序不是风格问题：SetPublisher 没跑的话 RequestConfirmation 会直接报
-// "publisher not set"，用例看到的只是"从没问过用户"。
 func newAuthHarness(t *testing.T, workDir string) *authHarness {
 	t.Helper()
 
@@ -134,7 +117,6 @@ func newAuthHarness(t *testing.T, workDir string) *authHarness {
 
 	gctx := newTestGlobalCtx(workDir)
 	gctx.Publisher = publisher
-	// FullYoloMode 保持 false：YOLO 把这条链短路了，测了等于没测。
 
 	confirm.SetPublisher(publisher)
 	gctx.FlowOps.UserConfirmMgr = confirm
@@ -159,14 +141,12 @@ func newAuthHarness(t *testing.T, workDir string) *authHarness {
 	}
 }
 
-// autoAnswer 让 harness 对每个授权请求立刻回给定答复。
 func (h *authHarness) autoAnswer(reply string) {
 	h.requests.mu.Lock()
 	defer h.requests.mu.Unlock()
 	h.requests.hook = func(map[string]interface{}) string { return reply }
 }
 
-// codingWithResponses 用真实工具面 + 真实守卫 + 脚本化 LLM 构造 CodingAgent。
 func (h *authHarness) codingWithResponses(responses ...*llm.Response) *CodingAgent {
 	mock := &fullChainMockLLM{responses: responses}
 	mock.SetDefaultOnExhaust(makeTextThenExitResponse("脚本耗尽，安全收尾"))
@@ -188,14 +168,12 @@ func (h *authHarness) codingWithResponses(responses ...*llm.Response) *CodingAge
 		Designer:    g.DesignTool,
 		MicroAgent:  g.MicroAgentTool,
 		Guard:       h.guard,
-		// repoCtx 在 Run 里被无条件 Get()，nil 会直接 panic —— 与 fullchain 一致给一个空 store。
-		RepoCtx:  globalctx.NewRepoContextStore(),
-		LLM:      mock,
-		MaxSteps: 6,
+		RepoCtx:     globalctx.NewRepoContextStore(),
+		LLM:         mock,
+		MaxSteps:    6,
 	})
 }
 
-// callMessages 返回第 n 次（从 1 起）LLM 调用实际收到的消息。
 func (h *authHarness) callMessages(t *testing.T, n int) []llm.Message {
 	t.Helper()
 	if h.mock == nil {
@@ -209,8 +187,6 @@ func (h *authHarness) callMessages(t *testing.T, n int) []llm.Message {
 	return h.mock.callLog[n-1].Messages
 }
 
-// toolEcho 取最近一次发给模型的消息里，指定工具的那条回执正文。
-// 断言它，就是在断言"模型下一轮看得见这次执行的结果/失败原因"。
 func (h *authHarness) toolEcho(t *testing.T, toolName string) string {
 	t.Helper()
 	msgs := h.callMessages(t, h.mock.CallCount())
@@ -264,9 +240,6 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-// ---------- 用例 ----------
-
-// 批准路径：越界写盘必须真的发生，且模型下一轮拿得到工具回执。
 func TestE2E_AuthorizationApproveExecutesTool(t *testing.T) {
 	workDir := t.TempDir()
 	outside := filepath.Join(filepath.Dir(workDir), "outside-approved.txt")
@@ -287,7 +260,6 @@ func TestE2E_AuthorizationApproveExecutesTool(t *testing.T) {
 		t.Fatalf("Coding.Run: %v", err)
 	}
 
-	// 1) 总线上确实问过，而且问的内容足够让人决策。
 	if got := h.requests.count(); got != 1 {
 		t.Fatalf("授权请求 = %d 条, want 1（越界写盘必须问）", got)
 	}
@@ -302,7 +274,6 @@ func TestE2E_AuthorizationApproveExecutesTool(t *testing.T) {
 		t.Errorf("reason = %q, want 说明越界", reason)
 	}
 
-	// 2) 批准后副作用真的发生 —— 这是链路终点，不能只满足"没报错"。
 	data, err := os.ReadFile(outside)
 	if err != nil {
 		t.Fatalf("批准后文件应当存在: %v", err)
@@ -311,7 +282,6 @@ func TestE2E_AuthorizationApproveExecutesTool(t *testing.T) {
 		t.Errorf("写入内容 = %q, want created after approval", data)
 	}
 
-	// 3) 回执进了下一次 LLM 调用的消息。
 	echo := h.toolEcho(t, "create_file")
 	if strings.Contains(echo, "Error:") {
 		t.Errorf("批准后工具却报错: %s", echo)
@@ -321,8 +291,6 @@ func TestE2E_AuthorizationApproveExecutesTool(t *testing.T) {
 	}
 }
 
-// 拒绝路径：不执行，而且拒绝原因必须让模型看见 ——
-// 否则模型只看到一个失败，会拿同一条越界路径反复重试。
 func TestE2E_AuthorizationDenyIsFedBackToModel(t *testing.T) {
 	workDir := t.TempDir()
 	outside := filepath.Join(filepath.Dir(workDir), "outside-denied.txt")
@@ -355,9 +323,6 @@ func TestE2E_AuthorizationDenyIsFedBackToModel(t *testing.T) {
 	}
 }
 
-// allow_session 之后，同一工具的越界操作不再逐个询问。
-// 这条语义靠 guard.sessionAllowed；一旦 Check 的判断顺序被改动（比如把它挪到
-// 路径检查之后），弹窗就会变成骚扰。
 func TestE2E_AuthorizationAllowSessionStopsAsking(t *testing.T) {
 	workDir := t.TempDir()
 	a := filepath.Join(filepath.Dir(workDir), "sess-1.txt")
@@ -386,12 +351,9 @@ func TestE2E_AuthorizationAllowSessionStopsAsking(t *testing.T) {
 	}
 }
 
-// 工作区内的路径不该打扰用户：判据是"越界"而不是"写操作"。
-// 退化成"所有写都问"的话，正常编码任务会被弹窗淹没。
 func TestE2E_AuthorizationInWorkspaceNeedsNoPrompt(t *testing.T) {
 	workDir := t.TempDir()
 	h := newAuthHarness(t, workDir)
-	// 一旦被问就拒绝，用例因此能区分"没问"与"问了且允许"。
 	h.autoAnswer("deny")
 
 	inside := filepath.Join(workDir, "inside.txt")
@@ -411,7 +373,6 @@ func TestE2E_AuthorizationInWorkspaceNeedsNoPrompt(t *testing.T) {
 	}
 }
 
-// 响应带错 request_id 时必须继续等：解错栈等于"用户答了 A，B 却放行"。
 func TestE2E_AuthorizationIgnoresMismatchedRequestID(t *testing.T) {
 	workDir := t.TempDir()
 	outside := filepath.Join(filepath.Dir(workDir), "mismatched.txt")
@@ -421,7 +382,6 @@ func TestE2E_AuthorizationIgnoresMismatchedRequestID(t *testing.T) {
 	var mu sync.Mutex
 	realID := ""
 	h.requests.mu.Lock()
-	// 答复文本是合法的 allow，但故意用**别人的** request_id 作答。
 	h.requests.hook = func(map[string]interface{}) string { return "allow" }
 	h.requests.respondAs = func(content map[string]interface{}) string {
 		id, _ := content["request_id"].(string)
@@ -445,7 +405,6 @@ func TestE2E_AuthorizationIgnoresMismatchedRequestID(t *testing.T) {
 
 	waitUntil(t, "授权请求发出", func() bool { return h.requests.count() >= 1 })
 
-	// 假 id 的答复不该放行 —— 给它一点时间，工具必须还悬在那里。
 	time.Sleep(150 * time.Millisecond)
 	if fileExists(outside) {
 		t.Fatal("错配 request_id 的答复放行了工具执行")
@@ -476,7 +435,6 @@ func TestE2E_AuthorizationIgnoresMismatchedRequestID(t *testing.T) {
 	}
 }
 
-// 用户一直不答时，取消必须能解开在飞的工具调用，而不是挂到步数耗尽。
 func TestE2E_AuthorizationCancelReleasesBlockedTool(t *testing.T) {
 	workDir := t.TempDir()
 	outside := filepath.Join(filepath.Dir(workDir), "never-approved.txt")
@@ -484,7 +442,8 @@ func TestE2E_AuthorizationCancelReleasesBlockedTool(t *testing.T) {
 
 	h := newAuthHarness(t, workDir)
 	h.requests.mu.Lock()
-	h.requests.hook = func(map[string]interface{}) string { return "" } // 永远不答
+	h.requests.hook = func(map[string]interface{}) string { return "" }
+
 	h.requests.mu.Unlock()
 
 	coding := h.codingWithResponses(
@@ -512,7 +471,6 @@ func TestE2E_AuthorizationCancelReleasesBlockedTool(t *testing.T) {
 	}
 }
 
-// Shell 走的是另一条判据（is_dangerous），但必须接在同一条回路上。
 func TestE2E_AuthorizationRunBashDangerous(t *testing.T) {
 	workDir := t.TempDir()
 	h := newAuthHarness(t, workDir)

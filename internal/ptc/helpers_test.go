@@ -11,8 +11,6 @@ import (
 	"yagent/internal/toolspec"
 )
 
-// testRoot 把 rootDir 指到 t.TempDir()：测试绝不能写真实 /tmp/ptc。
-// 包内 var 被改 → 这些测试不能 t.Parallel()（本包测试全部串行）。
 func testRoot(t *testing.T) string {
 	t.Helper()
 	old := rootDir
@@ -22,11 +20,8 @@ func testRoot(t *testing.T) string {
 	return root
 }
 
-// testProject 是一个假的 projectPath：它只参与 projectid.Compute，不是真实目录。
 const testProject = "/Users/ydl/iohub/yagent"
 
-// testCatalogEntries 是测试用的工具目录夹具：形状与 docs/ptc-design.md 的 read_file
-// 示例一致（params + output 都对得上 runner 的 L3/L4 检查）。
 func testCatalogEntries() []toolspec.PTCatalogEntry {
 	return []toolspec.PTCatalogEntry{
 		{
@@ -79,8 +74,6 @@ func testCatalogEntries() []toolspec.PTCatalogEntry {
 
 func testManifest() Manifest { return BuildManifest(testCatalogEntries()) }
 
-// requirePython 在 PATH 上没有 python3 时跳过并说明原因（ADR-15：缺解释器是正常降级）。
-// 跳过放在 helper 里而不是 Test 函数体第一层（check_test_hygiene 的规则 2）。
 func requirePython(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath("python3"); err != nil {
@@ -88,7 +81,6 @@ func requirePython(t *testing.T) {
 	}
 }
 
-// requireRunner 把 runner 指到仓库的 dist/bin/ptc_runner.py 并确认它存在。
 func requireRunner(t *testing.T) {
 	t.Helper()
 	requirePython(t)
@@ -104,7 +96,6 @@ func requireRunner(t *testing.T) {
 	t.Cleanup(func() { runnerPathOverride = old })
 }
 
-// fakePort 是 PTCPort 的测试实现：记录调用，回答由 reply 决定。
 type fakePort struct {
 	mu    sync.Mutex
 	calls []string
@@ -132,8 +123,6 @@ func (f *fakePort) callCount() int {
 	return len(f.calls)
 }
 
-// writeRaw 绕开 WriteScript 直接把脚本写进受加固的目录（不写 state.json，
-// 用来测「没有缓存时一定重新校验」）。
 func writeRaw(t *testing.T, name, source string) *Paths {
 	t.Helper()
 	p, err := Resolve(testProject, name)

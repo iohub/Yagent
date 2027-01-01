@@ -53,7 +53,6 @@ func TestResolveBinaryPath_ConfiguredTakesPriority(t *testing.T) {
 		t.Errorf("configured path should win, got %s want %s", got, custom)
 	}
 
-	// 非可执行文件必须被拒绝
 	plain := filepath.Join(t.TempDir(), "plain")
 	if err := os.WriteFile(plain, []byte("x"), 0o644); err != nil {
 		t.Fatalf("write plain file: %v", err)
@@ -139,7 +138,6 @@ func TestAcquire_LaunchesOnceThenReuses(t *testing.T) {
 	if !containsArg(launchArgs, "--port") {
 		t.Errorf("launch must pin a port: %v", launchArgs)
 	}
-	// 第二个委派有自己的工作区，但复用同一个浏览器
 	if first.Dir() == second.Dir() {
 		t.Errorf("each delegation needs its own workspace: %s", first.Dir())
 	}
@@ -226,10 +224,9 @@ func TestClose_StopsOwnedBrowserInWorkspace(t *testing.T) {
 	}
 }
 
-// TestClose_AttachModeLeavesUserBrowserAlone：attach 连的是用户自己的浏览器，
-// 关掉它等于替用户做了一个他没同意的决定。
 func TestClose_AttachModeLeavesUserBrowserAlone(t *testing.T) {
-	m, fake := newTestManager(t, nil) // 默认 attach + cdp_url
+	m, fake := newTestManager(t, nil)
+
 	if _, err := m.Acquire(context.Background(), "attached"); err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
@@ -244,8 +241,6 @@ func TestClose_AttachModeLeavesUserBrowserAlone(t *testing.T) {
 	}
 }
 
-// TestAcquire_ProfileDirIsSharedIntoWorkspace 覆盖登录态复用：上游把 --user-data-dir
-// 硬编码成 `.browser-control/profile`，只能用 symlink 把它接到用户指定的 profile_dir。
 func TestAcquire_ProfileDirIsSharedIntoWorkspace(t *testing.T) {
 	shared := filepath.Join(t.TempDir(), "chrome-profile")
 	m, fake := newTestManager(t, func(c *Config) {
@@ -290,7 +285,6 @@ func TestAcquire_RejectsRelativeProfileDir(t *testing.T) {
 	}
 }
 
-// launchHandler 让 fake 的 launch 回一个端点，其余子命令一律成功。
 func launchHandler() func(SpawnOpts) (SpawnOutput, error) {
 	return func(opts SpawnOpts) (SpawnOutput, error) {
 		if len(opts.Args) > 0 && opts.Args[0] == "launch" {
@@ -300,8 +294,6 @@ func launchHandler() func(SpawnOpts) (SpawnOutput, error) {
 	}
 }
 
-// TestAcquire_DefaultProfileDirIsShared：不设 profile_dir 也必须共享 profile ——
-// 每个工作区一份全新 profile 等于用户已登录的站点下次委派还要重新登录。
 func TestAcquire_DefaultProfileDirIsShared(t *testing.T) {
 	m, fake := newTestManager(t, func(c *Config) {
 		c.Mode = ModeHeadless
@@ -327,15 +319,12 @@ func TestAcquire_DefaultProfileDirIsShared(t *testing.T) {
 	if fi, err := os.Stat(want); err != nil || !fi.IsDir() {
 		t.Errorf("default shared profile dir should exist as a directory: err = %v", err)
 	}
-	// 共享目录必须落在 workspaceRoot 之外，否则会被 workspace_ttl 连同登录态一起清掉。
 	root := m.Config().WorkspaceRoot
 	if want == root || strings.HasPrefix(want, root+string(filepath.Separator)) {
 		t.Errorf("shared profile dir %s must live outside workspace root %s", want, root)
 	}
 }
 
-// TestAcquire_MigratesLegacyWorkspaceProfile：旧版每个工作区一份真实 profile 目录，
-// 里面可能就有用户上一次的 cookie —— 必须迁进共享目录，而不是丢弃。
 func TestAcquire_MigratesLegacyWorkspaceProfile(t *testing.T) {
 	m, fake := newTestManager(t, func(c *Config) {
 		c.Mode = ModeHeadless
@@ -370,8 +359,6 @@ func TestAcquire_MigratesLegacyWorkspaceProfile(t *testing.T) {
 	}
 }
 
-// TestAcquire_KeepsWorkspaceProfileWhenSharedOccupied：共享目录非空时 rename 会失败，
-// 这时必须降级为工作区独立 profile —— 既不删用户数据，也不阻断浏览器启动。
 func TestAcquire_KeepsWorkspaceProfileWhenSharedOccupied(t *testing.T) {
 	m, fake := newTestManager(t, func(c *Config) {
 		c.Mode = ModeHeadless
@@ -414,8 +401,6 @@ func TestAcquire_KeepsWorkspaceProfileWhenSharedOccupied(t *testing.T) {
 	}
 }
 
-// TestAcquire_WaitsUntilEndpointIsReady：上游 launch 只 spawn 不等，
-// Chrome 调试端口要稍后才 bind——必须轮询到端点应答才交回会话。
 func TestAcquire_WaitsUntilEndpointIsReady(t *testing.T) {
 	m, fake := newTestManager(t, nil)
 	var statusCalls int
@@ -437,7 +422,6 @@ func TestAcquire_WaitsUntilEndpointIsReady(t *testing.T) {
 		t.Errorf("should keep polling until the endpoint answers, got %d status calls", statusCalls)
 	}
 
-	// 已就绪的端点不该每次 Acquire 都重新探测
 	before := fake.callCount()
 	if _, err := m.Acquire(context.Background(), "second"); err != nil {
 		t.Fatalf("second acquire: %v", err)
@@ -457,7 +441,8 @@ func TestAcquire_ReadinessTimeout(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.WorkspaceRoot = t.TempDir()
 	cfg.Mode = ModeAttach
-	cfg.CDPURL = "http://127.0.0.1:9222" // attach：不走 launch，直接测就绪等待
+	cfg.CDPURL = "http://127.0.0.1:9222"
+
 	fake := &fakeSpawner{handler: func(opts SpawnOpts) (SpawnOutput, error) {
 		return failOutput("DevToolsActivePort not found"), nil
 	}}
@@ -518,9 +503,6 @@ func TestCleanupExpiredWorkspaces(t *testing.T) {
 	}
 }
 
-// TestCleanupExpiredWorkspaces_KeepsSharedProfileBehindSymlink：工作区里的
-// `.browser-control/profile` 只是指向共享目录的 symlink，清理过期工作区必须删链接本身，
-// 而不是顺着它把用户的登录态清空 —— 那正是本次修复要保住的东西。
 func TestCleanupExpiredWorkspaces_KeepsSharedProfileBehindSymlink(t *testing.T) {
 	m, fake := newTestManager(t, func(c *Config) {
 		c.Mode = ModeHeadless

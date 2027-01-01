@@ -32,9 +32,7 @@ func newTestModel() *model {
 		viewport:        vp,
 		glamourRenderer: gr,
 		useDarkStyle:    true,
-		// 真模型在 tui_model.go 里恒有 anim；漏掉它会让"渲染运行中的工具行"这条路
-		// 直接 nil panic，而不是暴露被断言的行为。
-		anim: NewAnim(10),
+		anim:            NewAnim(10),
 
 		logEntries:               make([]logEntry, 0),
 		contentParts:             make([]string, 0),
@@ -62,7 +60,6 @@ func feedEvent(m *model, evt *messaging.MessageEvent) *model {
 
 // buildEvent is a convenience for constructing a MessageEvent
 func buildEvent(typ, from string, content interface{}) *messaging.MessageEvent {
-	// ai_chunk 事件的 Content 实际为 map[string]interface{}{"content": "..."}
 	if typ == "ai_chunk" {
 		if s, ok := content.(string); ok {
 			content = map[string]interface{}{"content": s}
@@ -130,8 +127,6 @@ func TestScenarioA_AIResponseThroughDialog(t *testing.T) {
 
 // ── Scenario B: a dialog only blocks events that would stack another dialog ──
 
-// 对话框期间事件照常写进日志：它们是"退出对话框后要看的内容"，丢弃不会稍后补发，
-// 表现就是主界面少掉几条、只能靠历史恢复。唯一必须挡住的是会再弹一层弹窗的事件。
 func TestScenarioB_TranscriptEventsNotBlockedByDialog(t *testing.T) {
 	m := newTestModel()
 
@@ -149,7 +144,6 @@ func TestScenarioB_TranscriptEventsNotBlockedByDialog(t *testing.T) {
 		t.Fatalf("tool_call_start was dropped while a dialog was open")
 	}
 
-	// user_help_needed 会推送对话框：已有对话框时仍然挡住，且不入日志。
 	dialogs := m.dialogStack.Len()
 	logCount := len(m.logEntries)
 	m = feedEvent(m, buildEvent("user_help_needed", "agent", map[string]interface{}{
@@ -197,8 +191,6 @@ func TestScenarioC_NormalStreamToEndToEnd(t *testing.T) {
 	}
 }
 
-// ── ai_stream_end should also穿透 dialog ──
-
 func TestScenarioA_AIStreamEndThroughDialog(t *testing.T) {
 	m := newTestModel()
 
@@ -233,9 +225,7 @@ func TestScenarioD_BufferFlushThreshold(t *testing.T) {
 	m = feedEvent(m, buildEvent("ai_stream_start", "agent", ""))
 	idx := 0 // the stream entry index
 
-	// 节流缓冲：chunk 先进入 buffer，达到 5 个 chunk 才 flush 到条目
 	m = feedEvent(m, buildEvent("ai_chunk", "agent", "ab"))
-	// 未到阈值，条目内容不变
 	if m.logEntries[idx].streamContent != "" {
 		t.Fatalf("expected streamContent '' after first chunk (buffered), got %q", m.logEntries[idx].streamContent)
 	}
@@ -250,7 +240,6 @@ func TestScenarioD_BufferFlushThreshold(t *testing.T) {
 		t.Fatalf("expected streamContent '' after third chunk (buffered), got %q", m.logEntries[idx].streamContent)
 	}
 
-	// End the stream — 强制 flush 剩余缓冲，内容完整显示
 	m = feedEvent(m, buildEvent("ai_stream_end", "agent", nil))
 	if len(m.aiStreamCompletedEntries) != 1 {
 		t.Fatalf("expected 1 completed stream entry, got %d", len(m.aiStreamCompletedEntries))
@@ -269,7 +258,6 @@ func TestScenarioE_FlushLeftoverAtStreamEnd(t *testing.T) {
 	m = feedEvent(m, buildEvent("ai_stream_start", "agent", ""))
 	idx := 0
 
-	// 节流缓冲：2 个 chunk 未到阈值，条目内容暂不更新
 	m = feedEvent(m, buildEvent("ai_chunk", "agent", "ab"))
 	if m.logEntries[idx].streamContent != "" {
 		t.Fatalf("expected streamContent '' after first chunk (buffered), got %q", m.logEntries[idx].streamContent)
@@ -280,7 +268,6 @@ func TestScenarioE_FlushLeftoverAtStreamEnd(t *testing.T) {
 		t.Fatalf("expected streamContent '' after second chunk (buffered), got %q", m.logEntries[idx].streamContent)
 	}
 
-	// End stream — 强制 flush 剩余缓冲内容，最终内容完整显示
 	m = feedEvent(m, buildEvent("ai_stream_end", "agent", nil))
 	if m.logEntries[idx].streamContent != "abc" {
 		t.Fatalf("expected streamContent 'abc' after stream end flush, got %q", m.logEntries[idx].streamContent)
@@ -290,30 +277,23 @@ func TestScenarioE_FlushLeftoverAtStreamEnd(t *testing.T) {
 	}
 }
 
-// TestAIResponse_ShortStreamFlushedOnEnd 验证：完整事件流（ai_stream_start → ai_chunk×2
-// → ai_stream_end → ai_response("")）下，不足渲染阈值（<5 chunk / <64 字节 / <300ms）的
-// 短消息在 ai_stream_end 时被 flush，ai_response 空 Content 不覆盖流式内容。
 func TestAIResponse_ShortStreamFlushedOnEnd(t *testing.T) {
 	m := newTestModel()
 	m.tokenUsagePerAgent = make(map[string]*AgentTokenUsage)
 
-	// 完整协议事件流
 	m = feedEvent(m, buildEvent("ai_stream_start", "Director", ""))
 	m = feedEvent(m, buildEvent("ai_chunk", "Director", "流式内容"))
 	m = feedEvent(m, buildEvent("ai_chunk", "Director", "继续"))
 
-	// 缓冲未 flush：条目内容仍为空
 	if m.logEntries[0].streamContent != "" {
 		t.Fatalf("expected empty streamContent before flush, got %q", m.logEntries[0].streamContent)
 	}
 
-	// ai_stream_end：强制 flush 缓冲残留
 	m = feedEvent(m, buildEvent("ai_stream_end", "Director", ""))
 	if m.logEntries[0].streamContent != "流式内容继续" {
 		t.Fatalf("expected flushed content '流式内容继续', got %q", m.logEntries[0].streamContent)
 	}
 
-	// ai_response Content 为空（纯工具调用轮次）：不覆盖已 flush 的流式内容
 	m = feedEvent(m, buildEvent("ai_response", "Director", ""))
 	if m.logEntries[0].content != "流式内容继续" {
 		t.Fatalf("expected content preserved '流式内容继续', got %q", m.logEntries[0].content)
@@ -323,8 +303,6 @@ func TestAIResponse_ShortStreamFlushedOnEnd(t *testing.T) {
 	}
 }
 
-// TestAIResponse_NonEmptyContentStillReplaces 验证：完整事件流下 ai_response 非空 Content
-// 仍以完整内容替换（语义不变）
 func TestAIResponse_NonEmptyContentStillReplaces(t *testing.T) {
 	m := newTestModel()
 	m.tokenUsagePerAgent = make(map[string]*AgentTokenUsage)

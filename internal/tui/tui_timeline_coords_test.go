@@ -5,18 +5,9 @@ import (
 	"time"
 )
 
-// 耗时面板（⧗ LATENCY）的"这一轮 agent 里发生了什么"只能按 DelegationID 归组 ——
-// 子 Agent 的调用不进 Director 的记忆。所以每一条时间线都必须带着自己的坐标出生。
 //
-// 这条闸门刻意走**生产路径**（m.Update(taskEventMsg)），不自己拼 TimelineEntry：
-// 七个构造点里漏填一个，这里就是红的；只在测试里造带坐标的夹具等于没测
-// （根 AGENTS.md §11 坑 33）。
 
-// TestTimelineEntryCarriesDelegationCoordinates 每一种会新建条目的事件都要产出
-// 带 Agent + DelegationID 的条目。
 func TestTimelineEntryCarriesDelegationCoordinates(t *testing.T) {
-	// 事件类型 → 能让该分支真的产出条目的 content。
-	// 少一个用例不是"少测一种"，而是那一处构造点从此没人看守。
 	cases := []struct {
 		name    string
 		typ     string
@@ -58,9 +49,6 @@ func TestTimelineEntryCarriesDelegationCoordinates(t *testing.T) {
 	}
 }
 
-// TestDirectorOwnEventsCarryEmptyDelegation Director 自己的调用没有委派坐标，
-// 那两列必须是空的而不是"某个子 Agent 的 ID" —— 否则轮次归组会把 Director
-// 自己的动作算进某一轮里，那一轮的计数与最慢值都跟着错。
 func TestDirectorOwnEventsCarryEmptyDelegation(t *testing.T) {
 	m := newTestModel()
 	e := buildEvent("tool_call_start", "director", map[string]interface{}{
@@ -78,9 +66,6 @@ func TestDirectorOwnEventsCarryEmptyDelegation(t *testing.T) {
 	}
 }
 
-// TestParallelSameToolDoesNotMergeAcrossDelegations 两个 Coding 同时 read_file
-// 不能串成同一个节点：那两件事对"哪一轮慢"是完全不同的答案。
-// 旧实现只看"最后一条 + 同名"，并行委派下必然合并。
 func TestParallelSameToolDoesNotMergeAcrossDelegations(t *testing.T) {
 	m := newTestModel()
 	for i, delegation := range []string{"call_coding_a", "call_coding_b"} {
@@ -108,8 +93,6 @@ func TestParallelSameToolDoesNotMergeAcrossDelegations(t *testing.T) {
 	}
 }
 
-// TestSameDelegationStillMergesSameTool 反向的一半：坐标相同时要照旧合并，
-// 否则"只让位不合并"会把这条闸门变成恒真断言。
 func TestSameDelegationStillMergesSameTool(t *testing.T) {
 	m := newTestModel()
 	for i, id := range []string{"call_tool_1", "call_tool_2"} {
@@ -131,8 +114,6 @@ func TestSameDelegationStillMergesSameTool(t *testing.T) {
 	}
 }
 
-// TestLLMCallEndClosesOwnAgentRow A 的 llm_call_end 不许关掉 B 那一行。
-// 旧实现找的是"最后一条 running 的 LLMCall"、不看身份，并行委派下时长互串。
 func TestLLMCallEndClosesOwnAgentRow(t *testing.T) {
 	m := newTestModel()
 
@@ -164,8 +145,6 @@ func TestLLMCallEndClosesOwnAgentRow(t *testing.T) {
 	}
 }
 
-// TestAddTimelineEntryInvalidatesPanelCache 收口那六遍手写的失效：走 addTimelineEntry
-// 之后浮层缓存必须作废，否则"事件到了、浮层还停在旧内容"。
 func TestAddTimelineEntryInvalidatesPanelCache(t *testing.T) {
 	m := newTestModel()
 	m.timelineCacheKey = "stale"

@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// queries.go 是"按工具名查派生元数据"的入口，替代原先散在 8 处的名字表。
-// 它最重要的性质是**未注册名字的 fail-safe 回落**：并发调度、授权、截断都读它，
-// 一个拼错的名字必须退化成"不可并发、不需授权、常规截断"，
-// 退化成别的值就是安全属性变化（例如默认变可并发 → 写工具被并行执行）。
-
 func TestQueries_FailSafeForUnregisteredNames(t *testing.T) {
 	installRegistry(t, baseSpec("read_file"))
 
@@ -46,8 +41,6 @@ func TestQueries_FailSafeForUnregisteredNames(t *testing.T) {
 	}
 }
 
-// 每个查询都必须与 Spec 上的字段一一对应；中间任何"再查一张表"的回归
-// 都会在这里暴露（历史上就是那 8 张名字表各自漂移）。
 func TestQueries_ReflectRegisteredSpecs(t *testing.T) {
 	writable := baseSpec("create_file")
 	writable.Effect = EffectFSWrite
@@ -112,9 +105,6 @@ func TestQueries_ReflectRegisteredSpecs(t *testing.T) {
 	}
 }
 
-// 派生恒等式：IsReadOnly() == !Mutates && !Serial。
-// 这个"规则单一"是全表并发判定的唯一来源，任何一侧偷偷加条件都会让
-// toolbatch 的分批结果与 Spec 脱钩。
 func TestDerivedMetadataIsInternallyConsistent(t *testing.T) {
 	combos := []struct {
 		name    string

@@ -18,10 +18,7 @@ import (
 )
 
 // ═════════════════════════════════════════════════════════════════════════════
-// 只读工具并发执行(顺序保持的分段并发)集成测试
 // ═════════════════════════════════════════════════════════════════════════════
-
-// ─── 事件 Spy ────────────────────────────────────────────────────────────────
 
 type spyEvent struct {
 	evType  string
@@ -53,7 +50,6 @@ func (s *spyPublisher) snapshot() []spyEvent {
 	return append([]spyEvent(nil), s.events...)
 }
 
-// spyIndexOf 返回指定事件类型+tool_call_id 首次出现的下标(-1=不存在)
 func spyIndexOf(events []spyEvent, evType, callID string) int {
 	for i, e := range events {
 		if e.evType != evType {
@@ -68,9 +64,6 @@ func spyIndexOf(events []spyEvent, evType, callID string) int {
 	return -1
 }
 
-// ─── 工具构造 ────────────────────────────────────────────────────────────────
-
-// newReadOnlyTestAdapter 具名只读测试工具:记录并发峰值
 func newReadOnlyTestAdapter(t *testing.T, name string, delay time.Duration, ret string, cur, maxCur *atomic.Int64) *tools.Adapter {
 	t.Helper()
 	return tools.NewAdapter(name, "read-only test tool", func(ctx context.Context, params map[string]interface{}) (interface{}, error) {
@@ -89,15 +82,12 @@ func newReadOnlyTestAdapter(t *testing.T, name string, delay time.Duration, ret 
 	}).WithReadOnly(true)
 }
 
-// newBlockingReadOnly 阻塞直到 ctx 取消的只读工具
 func newBlockingReadOnly(name string) *tools.Adapter {
 	return tools.NewAdapter(name, "blocking read-only", func(ctx context.Context, params map[string]interface{}) (interface{}, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}).WithReadOnly(true)
 }
-
-// ─── Mock 响应构造 ───────────────────────────────────────────────────────────
 
 func newToolResponse(calls ...llm.ToolCall) *llm.Response {
 	return &llm.Response{Choices: []llm.Choice{{ToolCalls: calls}}}
@@ -115,7 +105,6 @@ func makeCall(id, name string) llm.ToolCall {
 	}
 }
 
-// toolMessagesFromHistory 提取 history 中所有 RoleTool 消息
 func toolMessagesFromHistory(history []llm.Message) []llm.Message {
 	var out []llm.Message
 	for _, m := range history {
@@ -126,14 +115,8 @@ func toolMessagesFromHistory(history []llm.Message) []llm.Message {
 	return out
 }
 
-// ─── Rollout 顺序断言 ────────────────────────────────────────────────────────
-
-// rolloutToolCallOrder 读取 rollout JSONL,按写入顺序返回
-// function_call_output 的 call_id 序列
 func rolloutToolCallOrder(t *testing.T, w *memory.RolloutWriter) []string {
 	t.Helper()
-	// 落盘是批量的：读回之前必须排干，否则这里读到的是"还没写出去"的空文件，
-	// 而断言会伪装成"顺序错了"。生产的同一条规则封在 (*RolloutWriter).FinalizeCheckpoint 里。
 	if err := w.Flush(context.Background()); err != nil {
 		t.Fatalf("flush rollout: %v", err)
 	}
@@ -171,7 +154,6 @@ func rolloutToolCallOrder(t *testing.T, w *memory.RolloutWriter) []string {
 	return ids
 }
 
-// expectInt64 断言取值(减少样板)
 func expectInt64(t *testing.T, got, want int64, desc string) {
 	t.Helper()
 	if got != want {
@@ -179,7 +161,6 @@ func expectInt64(t *testing.T, got, want int64, desc string) {
 	}
 }
 
-// expectOrder 断言字符串切片逐项相等
 func expectOrder(t *testing.T, got, want []string, desc string) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -192,15 +173,7 @@ func expectOrder(t *testing.T, got, want []string, desc string) {
 	}
 }
 
-// ═══ T2 并发实证:3 个 sleep 假读工具,原子计数器最大并发 ≥2 ═══
-
 func TestRunAgentLoop_ReadOnlyBatch_ParallelEvidence(t *testing.T) {
-	// R1 的回归测试：工具面**只能经 Surface 表达**（生产就是只填 Surface）。
-	// 这条测试曾经往 cfg.Adapters 里塞夹具，于是并行谓词扫的是一条生产永远为空的列表 ——
-	// 断言全绿、while 生产一次都没并行过。把夹具换成 Surface 之后，它才真的在钉生产那条路。
-	// 对照臂见 TestRunAgentLoop_ReadOnlyBatch_SerialKillSwitch：没有它，
-	// "并发 ≥2"可能只是计量器自己的毛病。
-	// 共享并发计量器:三个工具都经闭包引用同一组 atomic
 	var cur, maxCur atomic.Int64
 	ads := []*tools.Adapter{
 		newReadOnlyTestAdapter(t, "ro_a", 60*time.Millisecond, "a", &cur, &maxCur),
@@ -245,10 +218,7 @@ func TestRunAgentLoop_ReadOnlyBatch_ParallelEvidence(t *testing.T) {
 	}
 }
 
-// ═══ T3 顺序保持:完成顺序错乱时 messages 序 / writeRollout 序 / OnToolResult 序 = 原序 ═══
-
 func TestRunAgentLoop_ReadOnlyBatch_OrderPreserved(t *testing.T) {
-	// 注意:delay 使完成顺序与提交顺序错乱(c1 最慢、c3 最快)
 	ads := []*tools.Adapter{
 		newReadOnlyTestAdapter(t, "ro_search", 90*time.Millisecond, "s-result", nil, nil),
 		newReadOnlyTestAdapter(t, "ro_list", 45*time.Millisecond, "l-result", nil, nil),
@@ -291,34 +261,27 @@ func TestRunAgentLoop_ReadOnlyBatch_OrderPreserved(t *testing.T) {
 		t.Fatalf("RunAgentLoop: %v", runErr)
 	}
 
-	// 1) messages 序(history 同步 append,即 executor 内部 messages 尾部)
 	toolMsgs := toolMessagesFromResult(result)
 	expectOrder(t,
 		[]string{toolMsgs[0].ToolCallID, toolMsgs[1].ToolCallID, toolMsgs[2].ToolCallID},
 		[]string{"c1", "c2", "c3"},
 		"tool message order in history")
 
-	// 2) OnToolResult 回调序
 	mu.Lock()
 	gotOnTool := append([]string(nil), onToolCalls...)
 	mu.Unlock()
 	expectOrder(t, gotOnTool, []string{"ro_search", "ro_list", "ro_tree"}, "OnToolResult callback order")
 
-	// 3) writeRollout 序(真实 RolloutWriter 落盘,解析 function_call_output 序)
 	expectOrder(t, rolloutToolCallOrder(t, w), []string{"c1", "c2", "c3"}, "rollout function_call_output order")
 }
 
-// toolMessagesFromResult 提取 ExecutorResult.History 的 tool 消息
 func toolMessagesFromResult(r ExecutorResult) []llm.Message {
 	return toolMessagesFromHistory(r.History)
 }
 
-// ═══ T4 混合批 [R1,R2,W,R3] 事件分段证据 ═══
-
 func TestRunAgentLoop_MixedBatch_EventSegmentation(t *testing.T) {
 	roR1 := newReadOnlyTestAdapter(t, "ro_r1", 40*time.Millisecond, "r1", nil, nil)
 	roR2 := newReadOnlyTestAdapter(t, "ro_r2", 40*time.Millisecond, "r2", nil, nil)
-	// 写类工具:未标记只读 → 原位串行元素
 	writeTool := tools.NewAdapter("create_file", "write tool", func(ctx context.Context, params map[string]interface{}) (interface{}, error) {
 		time.Sleep(20 * time.Millisecond)
 		return "w-done", nil
@@ -367,16 +330,13 @@ func TestRunAgentLoop_MixedBatch_EventSegmentation(t *testing.T) {
 		}
 	}
 
-	// W(串行写)开始晚于 R1/R2 结束(并发组 flush 后才执行串行元素)
 	if !(iEndR1 < iStartW && iEndR2 < iStartW) {
 		t.Fatalf("write tool must start after R1 and R2 results: R1end=%d R2end=%d Wstart=%d", iEndR1, iEndR2, iStartW)
 	}
-	// R3 开始晚于 W 结束,结束晚于自身开始
 	if !(iEndW < iStartR3 && iStartR3 < iEndR3) {
 		t.Fatalf("R3 must run strictly after write completes: Wend=%d R3start=%d R3end=%d", iEndW, iStartR3, iEndR3)
 	}
 
-	// messages 序:R1,R2,W,R3 原序
 	toolMsgs := toolMessagesFromResult(result)
 	var ids []string
 	for _, m := range toolMsgs {
@@ -385,9 +345,6 @@ func TestRunAgentLoop_MixedBatch_EventSegmentation(t *testing.T) {
 	expectOrder(t, ids, []string{"c1", "c2", "cw", "c4"}, "tool message order")
 }
 
-// ═══ 泄漏检查辅助 ═══
-
-// assertNoGoroutineLeak 宽松判定:等待后台任务退出后 goroutine 数不增长
 func assertNoGoroutineLeak(t *testing.T, before int) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -400,8 +357,6 @@ func assertNoGoroutineLeak(t *testing.T, before int) {
 	t.Fatalf("goroutine leak suspected: before=%d after=%d", before, runtime.NumGoroutine())
 }
 
-// ═══ T5 [R1, agent_exit, R2]:R1 落账、exit 落账后立即 return、R2 不落账 ═══
-
 func TestRunAgentLoop_AgentExitStopsAfterFlush(t *testing.T) {
 	r1 := newReadOnlyTestAdapter(t, "ro_r1", 10*time.Millisecond, "r1-done", nil, nil)
 	exitTool := tools.NewAdapter("agent_exit", "exit", func(ctx context.Context, params map[string]interface{}) (interface{}, error) {
@@ -412,7 +367,7 @@ func TestRunAgentLoop_AgentExitStopsAfterFlush(t *testing.T) {
 	mockResponses := []*llm.Response{newToolResponse(
 		makeCall("c1", "ro_r1"),
 		makeCall("cx", "agent_exit"),
-		makeCall("c3", "ro_r2"), // 之后的 tool_call:不执行不落账
+		makeCall("c3", "ro_r2"),
 	)}
 	publisher := &spyPublisher{}
 	var onToolCalls []string
@@ -441,12 +396,10 @@ func TestRunAgentLoop_AgentExitStopsAfterFlush(t *testing.T) {
 		t.Fatalf("RunAgentLoop: %v", err)
 	}
 
-	// exit 的 tool result 作为最终文本返回(Adapter.Call 既有行为:结果 JSON 序列化,字符串带引号)
 	if result.Text != `"exited: task complete"` {
 		t.Fatalf("result.Text = %q, want exit tool result", result.Text)
 	}
 
-	// R1 与 agent_exit 落账;R2 不落账
 	toolMsgs := toolMessagesFromResult(result)
 	var ids []string
 	for _, m := range toolMsgs {
@@ -459,17 +412,13 @@ func TestRunAgentLoop_AgentExitStopsAfterFlush(t *testing.T) {
 	mu.Unlock()
 	expectOrder(t, got, []string{"ro_r1", "agent_exit"}, "OnToolResult must stop after agent_exit")
 
-	// R2 无任何事件
 	ev := publisher.snapshot()
 	if spyIndexOf(ev, "tool_call_start", "c3") >= 0 {
 		t.Fatal("tool_calls after agent_exit must not be announced or executed")
 	}
 
-	// 无 goroutine 泄漏(并发组已 join,R2 从未启动)
 	assertNoGoroutineLeak(t, before)
 }
-
-// ═══ T7 失败隔离:[Rerr, Rok] 两条消息必须齐全 ═══
 
 func TestRunAgentLoop_FailureIsolation(t *testing.T) {
 	rerr := tools.NewAdapter("ro_err", "failing read-only", func(ctx context.Context, params map[string]interface{}) (interface{}, error) {
@@ -509,13 +458,10 @@ func TestRunAgentLoop_FailureIsolation(t *testing.T) {
 	}
 }
 
-// ═══ T8 父 ctx 取消:每个 tool_call 都有对应错误消息 ═══
-
 func TestRunAgentLoop_ParentCancel_AllCallsAccounted(t *testing.T) {
 	parent, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// 6 个阻塞只读工具(依赖 ctx.Done 返回);限流 2 → 取消时组内必有在飞调用与排队调用
 	names := []string{"ro_a", "ro_b", "ro_c", "ro_d", "ro_e", "ro_f"}
 
 	var ads []*tools.Adapter
@@ -525,9 +471,6 @@ func TestRunAgentLoop_ParentCancel_AllCallsAccounted(t *testing.T) {
 		ads = append(ads, newBlockingReadOnly(n))
 	}
 
-	// 取消必须来自批次外部：toolbatch 不保证组内启动顺序，若把 cancel 放进某个工具，
-	// 该工具可能一直排在信号量队列里，两个在飞调用便无人可取消，只能等
-	// defaultToolTimeout(180s) 逐波超时才解开。
 	stopCancel := time.AfterFunc(30*time.Millisecond, cancel)
 	defer stopCancel.Stop()
 
@@ -561,13 +504,9 @@ func TestRunAgentLoop_ParentCancel_AllCallsAccounted(t *testing.T) {
 	}
 }
 
-// ═══ T9 超时文案与改造前逐字一致 ═══
-
 func TestRunAgentLoop_ToolTimeoutMessage(t *testing.T) {
-	// 注入短超时 seam(默认 180s 太长无法在测试内触发)
 	restoreToolTimeout(t, 80*time.Millisecond)
 
-	// 工具阻塞等待 ctx.Done → DeadlineExceeded → 固定文案
 	adapter := tools.NewAdapter("slow_ro", "slow read-only", func(ctx context.Context, params map[string]interface{}) (interface{}, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -593,13 +532,12 @@ func TestRunAgentLoop_ToolTimeoutMessage(t *testing.T) {
 	}
 
 	toolMsgs := toolMessagesFromResult(result)
-	want := "Error: tool execution timed out after 0 seconds" // int(80ms/1s)=0,格式与改造前逐字一致
+	want := "Error: tool execution timed out after 0 seconds"
+
 	if toolMsgs[0].Content != want {
 		t.Fatalf("timeout message = %q, want %q", toolMsgs[0].Content, want)
 	}
 }
-
-// ═══ T10 并行度限流:6 读 max=2 → 最大并发=2;max=1 → 严格串行 ═══
 
 func TestRunAgentLoop_ThrottleSixReadOnlyMaxTwo(t *testing.T) {
 	var cur, maxCur atomic.Int64
@@ -656,14 +594,13 @@ func TestRunAgentLoop_KillSwitchMaxOneIsFullySerial(t *testing.T) {
 		MaxSteps:                 3,
 		Publisher:                publisher,
 		AgentName:                "kill-switch",
-		MaxParallelReadOnlyTools: 1, // 严格串行
+		MaxParallelReadOnlyTools: 1,
 	}
 
 	if _, err := RunAgentLoop(context.Background(), cfg); err != nil {
 		t.Fatalf("RunAgentLoop: %v", err)
 	}
 
-	// 事件流必须严格 [s-c1,x-c1, s-c2,x-c2, ...] 交替且按原序
 	ev := publisher.snapshot()
 	var seq []string
 	for _, e := range ev {
@@ -689,9 +626,6 @@ func TestRunAgentLoop_KillSwitchMaxOneIsFullySerial(t *testing.T) {
 	}
 }
 
-// 对照臂：`[agent] max_parallel_readonly_tools = 1` 是显式的串行 kill-switch，
-// 同一套夹具必须测不出任何重叠。它存在的意义是让上一条测试真的能失败 ——
-// 没有对照臂，"并发峰值 ≥2"可能来自计量器或脚本引擎的毛病，而不是调度器。
 func TestRunAgentLoop_ReadOnlyBatch_SerialKillSwitch(t *testing.T) {
 	var cur, maxCur atomic.Int64
 	ads := []*tools.Adapter{
@@ -723,7 +657,6 @@ func TestRunAgentLoop_ReadOnlyBatch_SerialKillSwitch(t *testing.T) {
 	if m := maxCur.Load(); m != 1 {
 		t.Errorf("kill-switch 下并发峰值 = %d, want 1 —— 这个开关必须真能退回串行", m)
 	}
-	// 三个 20ms 的工具串行至少 60ms；快过这个数就说明开关没生效（而不是恰好没撞上）。
 	if elapsed < 60*time.Millisecond {
 		t.Errorf("整步只花了 %v, want ≥60ms —— 三个 20ms 的工具不可能这么快串完", elapsed)
 	}

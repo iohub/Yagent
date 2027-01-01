@@ -1,9 +1,5 @@
 package projectid_test
 
-// projectid 的算法是 rollout 目录、artifact 目录与蓝图目录共同的主键。
-// 这里的 golden 表把这些字符串钉死：任何一次"顺手改一下截断长度/哈希位数"
-// 都会让既有数据变成孤儿目录，所以它必须是字面量，而不是重新算一遍。
-
 import (
 	"strings"
 	"testing"
@@ -42,8 +38,6 @@ func TestComputeTruncatesBaseTo100(t *testing.T) {
 	}
 }
 
-// director.ComputeProjectID 现在只是转发。这条断言存在的理由是防止两边各自演化：
-// 一旦转发改成第二份实现，rollout 与蓝图就会分目录（本仓已经有 `sha[:12]` 那个先例）。
 func TestDirectorForwardsToProjectid(t *testing.T) {
 	for _, p := range []string{"", "/Users/ydl/iohub/yagent", "/home/user/my project.v2"} {
 		if a, b := director.ComputeProjectID(p), projectid.Compute(p); a != b {

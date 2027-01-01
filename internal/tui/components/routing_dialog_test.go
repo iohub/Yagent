@@ -52,7 +52,6 @@ func TestRoutingDialog_ModeSelectAndPersist(t *testing.T) {
 		t.Fatalf("cursor = %d, want 0 (AUTO)", d.cursor)
 	}
 
-	// ↓ 移动到 FIXED，Enter 临时应用。
 	d.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	if d.cursor != 1 {
 		t.Fatalf("after down cursor = %d, want 1", d.cursor)
@@ -62,7 +61,6 @@ func TestRoutingDialog_ModeSelectAndPersist(t *testing.T) {
 		t.Errorf("Enter → Selected=%q Persist=%v, want fixed/false", d.Selected, d.Persist)
 	}
 
-	// 重新打开，Space 应用并持久化。
 	d2 := NewRoutingDialog(enabledRoutingInfo())
 	d2.SetBounds(120, 30)
 	d2.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // AUTO, temp
@@ -86,7 +84,6 @@ func TestRoutingDialog_EscCancels(t *testing.T) {
 	}
 }
 
-// TestRoutingDialog_SizeMatrix 确保在多种终端尺寸下都不 panic 且不超过宽度预算。
 func TestRoutingDialog_SizeMatrix(t *testing.T) {
 	widths := []int{40, 60, 80, 100, 120, 200}
 	heights := []int{8, 12, 20, 30, 50}
@@ -95,7 +92,6 @@ func TestRoutingDialog_SizeMatrix(t *testing.T) {
 			d := NewRoutingDialog(enabledRoutingInfo())
 			d.SetBounds(w, h)
 			out := d.View()
-			// 按显示宽度比对（CJK 一字两格，len([]rune) 会低估、漏报超宽行）。
 			for _, line := range strings.Split(stripANSICodes(out), "\n") {
 				if lw := lipgloss.Width(line); lw > w {
 					t.Errorf("(%dx%d) line exceeds width: %d cells: %q", w, h, lw, line)
@@ -105,8 +101,6 @@ func TestRoutingDialog_SizeMatrix(t *testing.T) {
 	}
 }
 
-// TestRoutingDialogHint 钉住收编进内核的第六份梯子：几何与 esc 优先，加上 space 的可观察性
-// （它和超时预设是同一种形状：Enter 本次切换、Space 写入配置）。
 func TestRoutingDialogHint(t *testing.T) {
 	for _, budget := range []int{8, 12, 20, 30, 44, 60, 100} {
 		got := routingDialogHint(budget)

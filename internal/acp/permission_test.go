@@ -37,7 +37,6 @@ func TestPermissionOptionsConfirmFlow(t *testing.T) {
 			t.Errorf("第 %d 档 = %+v，期望 %+v", i, got, w)
 		}
 	}
-	// 转成协议类型后 optionId 不能丢（客户端回的正是它）
 	converted := acpOptions(opts)
 	if len(converted) != 3 {
 		t.Fatalf("acpOptions 应当一一对应，实际 %d 条", len(converted))

@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// TestSaveWithKindRoundTrip：kind 写进 front-matter，Load / LoadMeta / List 三处都带得出来，
-// 且 UpdateSummary（读-改-写）不会把它弄丢。
 func TestSaveWithKindRoundTrip(t *testing.T) {
 	s := mustDefaultStore(t)
 	ref, err := s.SaveWithKind("p", "coding", "task", "summary", "body\nline2", KindToolOutput)
@@ -39,7 +37,6 @@ func TestSaveWithKindRoundTrip(t *testing.T) {
 		t.Errorf("List() = %+v, want one entry with kind %q", list, KindToolOutput)
 	}
 
-	// 回写摘要是一次 Load → 改 → write：正文与 kind 都必须原样保住。
 	if err := s.UpdateSummary("p", ref.ID, "new summary"); err != nil {
 		t.Fatalf("UpdateSummary: %v", err)
 	}
@@ -55,8 +52,6 @@ func TestSaveWithKindRoundTrip(t *testing.T) {
 	}
 }
 
-// TestSaveWithoutKindOmitsField：老签名 Save 不写 kind 键（omitempty）——
-// 未标注来源的调用方不会被迫编一个 kind，存量读出语义也一字不变。
 func TestSaveWithoutKindOmitsField(t *testing.T) {
 	s := mustDefaultStore(t)
 	ref, err := s.Save("p", "coding", "task", "summary", "body")
@@ -83,7 +78,6 @@ func TestSaveWithoutKindOmitsField(t *testing.T) {
 	}
 }
 
-// TestKindConstantsDistinct：三个取值互不重复（将来按 kind 差异化清理时靠它区分来源）。
 func TestKindConstantsDistinct(t *testing.T) {
 	kinds := map[string]bool{
 		KindDelegateResult: true,

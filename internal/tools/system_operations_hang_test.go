@@ -11,9 +11,6 @@ import (
 	"time"
 )
 
-// 这一组用例钉同一条不变量：前台 run_bash 的等待必须有界，而且回执要说清这次是怎么结束的。
-// 背景见 docs/run-bash-hang-fix.md 与 internal/tools/AGENTS.md 硬约束 16。
-
 func restoreRunBashWaitDelay(t *testing.T, d time.Duration) {
 	t.Helper()
 	old := runBashWaitDelay
@@ -28,7 +25,6 @@ func restoreShellOutputCap(t *testing.T, n int) {
 	t.Cleanup(func() { maxShellOutputBytes = old })
 }
 
-// callRunBash 把结果取成 map；Go error 这条路对本工具不存在（失败也是 success=false 的回执）。
 func callRunBash(t *testing.T, ctx context.Context, dir, command string) map[string]interface{} {
 	t.Helper()
 	res, err := NewSystemOperationsTool(dir).ExecuteRunBash(ctx, map[string]interface{}{
@@ -45,13 +41,9 @@ func callRunBash(t *testing.T, ctx context.Context, dir, command string) map[str
 	return m
 }
 
-// TestExecuteRunBash_GrandchildHoldingPipeReturns 钉的就是那次事故：
-// `sleep … &` 让后台子 shell 继续握着输出管道，直接子进程却早就退了，
-// 于是 ctx 超时与取消都触发不了 exec 的看门狗。只有 WaitDelay 解得开。
 func TestExecuteRunBash_GrandchildHoldingPipeReturns(t *testing.T) {
 	restoreRunBashWaitDelay(t, 150*time.Millisecond)
 
-	// deadline 远大于 WaitDelay：证明收回来的是 WaitDelay，不是超时。
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -59,7 +51,6 @@ func TestExecuteRunBash_GrandchildHoldingPipeReturns(t *testing.T) {
 		res map[string]interface{}
 		err error
 	}
-	// t.TempDir 必须在测试 goroutine 里取（它内部会 t.Fatalf）。
 	dir := t.TempDir()
 	done := make(chan outcome, 1)
 	go func() {
@@ -93,7 +84,6 @@ func TestExecuteRunBash_GrandchildHoldingPipeReturns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PID 解析失败：%q", output)
 	}
-	// 那个 sleep 不归生产代码管（命令已经"成功"了），所以由本测试收尾。
 	t.Cleanup(func() { terminateProcess(t, pid) })
 
 	if res["success"] != true {
@@ -120,7 +110,6 @@ func TestExecuteRunBash_TimeoutReceiptNamesTheReason(t *testing.T) {
 	if !strings.Contains(e, "timed out") {
 		t.Errorf("回执没有点名超时：%q", e)
 	}
-	// 这条才是真正的闸门：把裸 err.Error() 交回模型的话，它看到的是一句 Go 内部话术。
 	if strings.Contains(e, "signal: killed") {
 		t.Errorf("回执把\"我们把它杀了\"原样交给模型：%q", e)
 	}
@@ -129,7 +118,6 @@ func TestExecuteRunBash_TimeoutReceiptNamesTheReason(t *testing.T) {
 func TestExecuteRunBash_CancelReceiptSaysCancelled(t *testing.T) {
 	restoreRunBashWaitDelay(t, 100*time.Millisecond)
 	ctx, cancel := context.WithCancel(context.Background())
-	// 取消必须在命令跑起来之后发生，否则测的是"没开始就被取消"。
 	stop := time.AfterFunc(80*time.Millisecond, cancel)
 	defer stop.Stop()
 
@@ -146,9 +134,6 @@ func TestExecuteRunBash_CancelReceiptSaysCancelled(t *testing.T) {
 	}
 }
 
-// TestExecuteRunBash_OutputCapKeepsDraining 钉 capped writer 的第二半：
-// 到顶之后必须继续把管道排空。返回错误会让 io.Copy 收手，孩子下一次写就收 SIGPIPE，
-// 于是"输出太大"变成"命令失败"。
 func TestExecuteRunBash_OutputCapKeepsDraining(t *testing.T) {
 	restoreRunBashWaitDelay(t, 100*time.Millisecond)
 	restoreShellOutputCap(t, 4096)
@@ -167,7 +152,6 @@ func TestExecuteRunBash_OutputCapKeepsDraining(t *testing.T) {
 	}
 }
 
-// pidsFromDir 读出命令自己写的 pid 清单，并给每一个挂上兜底清理。
 func pidsFromDir(t *testing.T, dir string) []int {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(dir, "pids"))
@@ -181,7 +165,6 @@ func pidsFromDir(t *testing.T, dir string) []int {
 			t.Fatalf("pid 清单里有非数字项 %q: %v", field, err)
 		}
 		pids = append(pids, pid)
-		// 断言失败时不许把子孙留在机器上（kill 对已退出的进程是无害的 ESRCH）。
 		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 	}
 	if len(pids) == 0 {
@@ -190,15 +173,12 @@ func pidsFromDir(t *testing.T, dir string) []int {
 	return pids
 }
 
-// TestExecuteRunBash_TimeoutKillsWholeProcessGroup 钉杀组：exec 默认的取消只打得到
-// 直接子进程 bash，`make`/`node` 这些子孙会留下占端口的孤儿。
 func TestExecuteRunBash_TimeoutKillsWholeProcessGroup(t *testing.T) {
 	restoreRunBashWaitDelay(t, 200*time.Millisecond)
 	dir := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 
-	// 直接子进程卡在 wait 上（它自己不会退），所以结束只能来自超时之后的杀组。
 	res := callRunBash(t, ctx, dir, `sleep 30 & echo $! > pids; sleep 30 & echo $! >> pids; wait`)
 	if res["success"] == true {
 		t.Errorf("被超时的调用回报 success=true：%v", res)
@@ -207,7 +187,8 @@ func TestExecuteRunBash_TimeoutKillsWholeProcessGroup(t *testing.T) {
 	for _, pid := range pidsFromDir(t, dir) {
 		deadline := time.Now().Add(2 * time.Second)
 		for syscall.Kill(pid, 0) == nil && time.Now().Before(deadline) {
-			time.Sleep(10 * time.Millisecond) // 等它从进程表里消失（回收是 init 的事，不是我们的）
+			time.Sleep(10 * time.Millisecond)
+
 		}
 		if syscall.Kill(pid, 0) == nil {
 			t.Errorf("pid %d 还活着：取消只杀到了 bash，子孙留在机器上占着端口", pid)
@@ -215,13 +196,10 @@ func TestExecuteRunBash_TimeoutKillsWholeProcessGroup(t *testing.T) {
 	}
 }
 
-// TestExecuteRunBash_ReturnedCallSurvivesLaterCancel 是上一条方向相反的闸门：
-// 调用**已经返回**之后 executor 会立刻取消那个 toolCtx（agents/executor.go:154-155），
-// 这一次取消不许把刚放行的后台进程杀掉 —— 否则 `nohup node server &` 就永远留不下服务。
 func TestExecuteRunBash_ReturnedCallSurvivesLaterCancel(t *testing.T) {
 	restoreRunBashWaitDelay(t, 100*time.Millisecond)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel() // 兜底；真正的断言在下面这一次显式 cancel
+	defer cancel()
 
 	dir := t.TempDir()
 	res := callRunBash(t, ctx, dir, `sleep 30 & echo $! > pids; echo "PID=$(cat pids)"`)
@@ -233,8 +211,6 @@ func TestExecuteRunBash_ReturnedCallSurvivesLaterCancel(t *testing.T) {
 	pid := pidsFromDir(t, dir)[0]
 	cancel()
 
-	// 这里没有事件可等，所以是一段有界的"必须仍然活着"窗口：
-	// 把杀组挪到返回之后（比如塞进 defer）就会在窗口里把它打死。
 	deadline := time.Now().Add(300 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if syscall.Kill(pid, 0) != nil {
@@ -251,17 +227,6 @@ func liveGroupCount(t *testing.T) int {
 	return len(liveGroups)
 }
 
-// waitForPidsWritten 有界轮询孩子自己写出的 pid 清单：文件出现且非空，才算"命令真的跑到了
-// 写文件那一步"。杀组必须发生在这之后。
-//
-// 为什么不能拿"进程组已登记"当同步点：registerProcessGroup 紧跟 cmd.Start()
-// （system_operations.go:102-106），那一刻 bash 还没 fork/exec 任何内层命令。等登记就杀组，
-// SIGKILL 会落在 `echo $! > pids` 之前，用例于是只测到"读不到文件"，而它名字声称的是
-// "杀组收口在飞调用"。整包并发跑时前置用例留下的在飞登记会让那种轮询第一眼就看到非零，
-// 于是稳定红（单跑 -run 反而全绿 —— 因为那时表确实是空的）。
-//
-// 间隔 5ms 的轮询，不是固定 sleep：超时上限由调用方给，失败信息带上目录实况与最后一次
-// 读结果，免得把"孩子没起来"和"文件读不到"混成一句看不懂的 Fatal。
 func waitForPidsWritten(t *testing.T, dir string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -284,14 +249,10 @@ func waitForPidsWritten(t *testing.T, dir string, timeout time.Duration) {
 		"命令没跑到写文件那一步，本用例没测到杀进程组", timeout, lastErr, names)
 }
 
-// TestKillLiveProcessGroupsEndsInFlightCall 钉硬退出那条路：os.Exit 跳过所有 defer，
-// 登记表是杀掉在飞子进程组的唯一机会。表空了、或者登记只在某一条分支上，
-// 表现都是"用户按了两次 Ctrl+C，机器上留下一堆占端口的进程"。
 func TestKillLiveProcessGroupsEndsInFlightCall(t *testing.T) {
 	restoreRunBashWaitDelay(t, 200*time.Millisecond)
 	dir := t.TempDir()
 
-	// deadline 故意放到 30 秒：本用例要证明结束调用的是杀组，不是超时。
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -309,8 +270,6 @@ func TestKillLiveProcessGroupsEndsInFlightCall(t *testing.T) {
 		done <- m
 	}()
 
-	// 同步点是"孩子确实已经开始工作"（写出自己的 pid 清单），不是"进程组已登记"：
-	// 登记紧跟 cmd.Start()，在那一刻杀组会早于 `echo $! > pids`，本用例就什么都没能收口。
 	waitForPidsWritten(t, dir, 5*time.Second)
 	if liveGroupCount(t) == 0 {
 		t.Fatal("在飞的前台调用没登记进进程组表：硬退出时无组可杀")

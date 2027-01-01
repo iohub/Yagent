@@ -1,14 +1,7 @@
 package llm_test
 
-// tracing_content_test.go — YAGENT_TELEMETRY_CONTENT 三态（off 默认 / ref / full）的端到端断言
-// （设计文档 §9 开关表、附录 B 的 Opt-In 行、§11 内容泄露风险行）。
 //
-// 默认值是 off（不上报消息体，避免 trace 文件过大），full 是要显式写出来的采集档：本文件用
-// YAGENT_TELEMETRY_CONTENT=full / ref 钉住"开着时该落哪些属性"，用 off 钉住"关掉时一个正文
-// 字段都不许出现"。
 //
-// 与 tracing_test.go 一样断言落到本地 jsonl 的真实记录，不复用内部方法调用次数；
-// 遥测是进程级单例，本文件用例全部串行（不写 t.Parallel），每个用例自建自清。
 
 import (
 	"context"
@@ -24,14 +17,11 @@ import (
 	"yagent/internal/telemetry/genai"
 )
 
-// 四个 Opt-In 内容属性与它们的 *_ref 变体：off 模式下这 8 个键一个都不许出现。
 var contentAttrKeys = []string{
 	genai.AttrInputMessages, genai.AttrOutputMessages, genai.AttrSystemInstructions, genai.AttrToolDefinitions,
 	genai.AttrInputMessagesRef, genai.AttrOutputMessagesRef, genai.AttrSystemInstructionsRef, genai.AttrToolDefinitionsRef,
 }
 
-// flatContentKeys 收集属性表里所有 prompt.N / completion.N 扁平数组键（不分下标）。
-// 它们与四个整段 JSON 属性同一档隐私口径：off / ref 一个都不许出现。
 func flatContentKeys(attrs map[string]any) []string {
 	var out []string
 	for k := range attrs {
@@ -42,7 +32,6 @@ func flatContentKeys(attrs map[string]any) []string {
 	return out
 }
 
-// assertNoFlatContentKeys 断言 span 上没有任何 prompt.N / completion.N 键。
 func assertNoFlatContentKeys(t *testing.T, mode string, attrs map[string]any) {
 	t.Helper()
 	for _, k := range flatContentKeys(attrs) {
@@ -57,7 +46,6 @@ const (
 	contentToolName     = "run_bash"
 )
 
-// contentMessages / contentTools / contentEngine 是三个用例共用的输入夹具。
 func contentMessages() []llm.Message {
 	return []llm.Message{
 		{Role: llm.RoleSystem, Content: contentSystemPrompt},
@@ -84,17 +72,11 @@ func contentEngine() *scripted.Engine {
 	})
 }
 
-// runChatOnce 在指定的内容开关下跑一次 chat span，返回（jsonl 行, artifact 根目录）。
-//
-// content 传空串 = 走 env 缺省（默认 off）；extraEnv 是 "K=V" 形式的追加环境变量（artifact store 的
-// 根目录与 kill-switch 都在运行时读 env，所以这些必须在 GenerateContent 之前设好）。
 func runChatOnce(t *testing.T, content string, extraEnv ...string) ([]map[string]any, string) {
 	t.Helper()
 	return runChat(t, content, contentMessages(), contentEngine(), extraEnv...)
 }
 
-// runChat 是 runChatOnce 的参数化版本：输入消息与引擎由调用方给（「无 system 消息 →
-// prompt.0 就是 user」这类形状要对输入做手术）。
 func runChat(t *testing.T, content string, messages []llm.Message, inner llm.Engine, extraEnv ...string) ([]map[string]any, string) {
 	t.Helper()
 	t.Setenv("YAGENT_TELEMETRY", "local")
@@ -105,7 +87,6 @@ func runChat(t *testing.T, content string, messages []llm.Message, inner llm.Eng
 	}
 	t.Cleanup(func() { _ = telemetry.Shutdown(context.Background()) })
 
-	// artifact store 的根目录每个用例独立：绝不让遥测正文落进开发者真实的 ~/.yagent。
 	artDir := filepath.Join(t.TempDir(), "artifacts")
 	t.Setenv("YAGENT_ARTIFACT_ROOT", artDir)
 	t.Setenv("YAGENT_ARTIFACT_DISABLE", "")
@@ -126,7 +107,6 @@ func runChat(t *testing.T, content string, messages []llm.Message, inner llm.Eng
 	return readJSONLines(t, dir), artDir
 }
 
-// onlyChatSpan 断言本次调用只落了一条 span 行并返回它。
 func onlyChatSpan(t *testing.T, lines []map[string]any) map[string]any {
 	t.Helper()
 	spans := spanLines(t, lines)
@@ -136,7 +116,6 @@ func onlyChatSpan(t *testing.T, lines []map[string]any) map[string]any {
 	return spans[0]
 }
 
-// artifactFiles 列出遥测写进 artifact store 的正文文件（目录不存在 → 空）。
 func artifactFiles(t *testing.T, artDir string) []string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(artDir, "*", "*.json"))
@@ -146,7 +125,6 @@ func artifactFiles(t *testing.T, artDir string) []string {
 	return files
 }
 
-// TestTracingEngine_ContentOff：显式 off 时不落任何正文属性，也不写 artifact。
 func TestTracingEngine_ContentOff(t *testing.T) {
 	lines, artDir := runChatOnce(t, "off")
 	attrs := attrsOf(t, onlyChatSpan(t, lines))
@@ -162,7 +140,6 @@ func TestTracingEngine_ContentOff(t *testing.T) {
 	}
 }
 
-// TestTracingEngine_ContentFull：full 模式把正文内联进 span 属性。
 func TestTracingEngine_ContentFull(t *testing.T) {
 	lines, artDir := runChatOnce(t, "full")
 	attrs := attrsOf(t, onlyChatSpan(t, lines))
@@ -201,8 +178,6 @@ func TestTracingEngine_ContentFull(t *testing.T) {
 		t.Errorf("%s 应含工具声明，实际 %q", genai.AttrToolDefinitions, tools)
 	}
 
-	// 扁平数组键（agx 读的就是它）：输入是 system + user 两条 → prompt.0 是 system、
-	// prompt.1 是 user；回复一条 → completion.0 是 assistant。下标与输入顺序一一对应。
 	for k, want := range map[string]string{
 		genai.AttrPromptPrefix + "0" + genai.AttrRoleSuffix:        string(llm.RoleSystem),
 		genai.AttrPromptPrefix + "0" + genai.AttrContentSuffix:     contentSystemPrompt,
@@ -221,7 +196,6 @@ func TestTracingEngine_ContentFull(t *testing.T) {
 		}
 	}
 
-	// full 是内联：不该同时写 *_ref，也不该往 artifact store 落盘。
 	for _, k := range contentAttrKeys[4:] {
 		if v, ok := attrs[k]; ok {
 			t.Errorf("full 模式不该写引用属性 %s（= %v）", k, v)
@@ -232,9 +206,6 @@ func TestTracingEngine_ContentFull(t *testing.T) {
 	}
 }
 
-// TestTracingEngine_ContentFullIndexedUserTurn：一轮**无 system 消息**的对话 ——
-// prompt.0 就是 user（agx 按 role 分类，user/assistant 才成对话步），completion.0 是
-// assistant 回复。钉住「prompt.0 = 用户输入」这个 agx 时间线的第一步形状。
 func TestTracingEngine_ContentFullIndexedUserTurn(t *testing.T) {
 	lines, _ := runChat(t, "full",
 		[]llm.Message{{Role: llm.RoleUser, Content: contentUserPrompt}}, contentEngine())
@@ -257,12 +228,10 @@ func TestTracingEngine_ContentFullIndexedUserTurn(t *testing.T) {
 	}
 }
 
-// TestTracingEngine_ContentRef：ref 模式只留 artifact:// URI，正文落 artifact store。
 func TestTracingEngine_ContentRef(t *testing.T) {
 	lines, artDir := runChatOnce(t, "ref")
 	attrs := attrsOf(t, onlyChatSpan(t, lines))
 
-	// 明文一律不许出现在 span 上。
 	for _, k := range contentAttrKeys[:4] {
 		if v, ok := attrs[k]; ok {
 			t.Errorf("ref 模式不该内联明文 %s（= %v）", k, v)
@@ -289,9 +258,6 @@ func TestTracingEngine_ContentRef(t *testing.T) {
 		refURIs[k] = v
 	}
 
-	// 按 URI 里的 ID 真能把正文读回来（证明落盘不是空壳）。
-	// 落盘是 v2 两段式（front-matter + 原文 body），读侧统一走 artifact.Store 的解析，
-	// 测试里不再自己拆文件格式。
 	id := strings.TrimPrefix(refURIs[genai.AttrInputMessagesRef], "artifact://")
 	art, err := artifact.NewStore(artDir).Load("default", id)
 	if err != nil {
@@ -307,14 +273,11 @@ func TestTracingEngine_ContentRef(t *testing.T) {
 		t.Errorf("artifact.task = %q, want chat-input-messages", art.Task)
 	}
 
-	// 四份正文（input / output / system / tools）各落一个文件。
 	if files := artifactFiles(t, artDir); len(files) != 4 {
 		t.Errorf("artifact 文件数 = %d, want 4（input/output/system/tools）：%v", len(files), files)
 	}
 }
 
-// TestTracingEngine_ContentRefArtifactDisabled：artifact kill-switch 打开时 ref 模式静默跳过
-// （既不落盘，也不写悬空的 *_ref URI），业务照常返回。
 func TestTracingEngine_ContentRefArtifactDisabled(t *testing.T) {
 	lines, artDir := runChatOnce(t, "ref", "YAGENT_ARTIFACT_DISABLE=1")
 	attrs := attrsOf(t, onlyChatSpan(t, lines))

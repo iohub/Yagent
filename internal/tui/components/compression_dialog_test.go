@@ -8,7 +8,6 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// compressionInfo 是对话框夹具：未设（0）= 显示成空框，两个 placeholder 与代码默认一致。
 func compressionInfo(threshold, keepTokens int) CompressionInfo {
 	return CompressionInfo{
 		Fields: []CompressionField{
@@ -22,8 +21,6 @@ func compressionInfo(threshold, keepTokens int) CompressionInfo {
 
 func keyRune(r rune) tea.KeyPressMsg { return tea.KeyPressMsg{Code: r, Text: string(r)} }
 
-// 预填：写了正数就显示数字；未设（<=0）必须是**空框**，不能显示 0
-// （文件里"没写"与"写了 0"同义，显示 0 就是承诺一次永远不会发生的写入）。
 func TestCompressionDialog_PrefillsFromCurrentValues(t *testing.T) {
 	d := NewCompressionDialog(compressionInfo(0, 500))
 	if got := d.inputs[0].Value(); got != "" {
@@ -42,10 +39,10 @@ func TestCompressionDialog_PrefillsFromCurrentValues(t *testing.T) {
 	}
 }
 
-// 整数格只放行 0-9；编辑键必须照常进输入框 —— 打错一位就只剩放弃整屏是荒唐的。
 func TestCompressionDialog_FiltersNonDigitsKeepsEditing(t *testing.T) {
 	d := NewCompressionDialog(compressionInfo(0, 0))
-	for _, r := range "2x5" { // x 既不是数字也不是导航/编辑键
+	for _, r := range "2x5" {
+
 		d.Update(keyRune(r))
 	}
 	if got := d.inputs[0].Value(); got != "25" {
@@ -57,7 +54,6 @@ func TestCompressionDialog_FiltersNonDigitsKeepsEditing(t *testing.T) {
 	}
 }
 
-// j/k ↑/↓ tab 切行；焦点跟着走，否则第二格打不进去。
 func TestCompressionDialog_RowNavigation(t *testing.T) {
 	d := NewCompressionDialog(compressionInfo(0, 0))
 	d.Update(keyRune('j'))
@@ -84,7 +80,6 @@ func TestCompressionDialog_RowNavigation(t *testing.T) {
 	}
 }
 
-// enter 产出 Saved + 两个值；留空的格收回 0（= 删键取默认）。
 func TestCompressionDialog_EnterSavesBothValues(t *testing.T) {
 	d := NewCompressionDialog(compressionInfo(0, 0))
 	for _, r := range "300000" {
@@ -102,7 +97,6 @@ func TestCompressionDialog_EnterSavesBothValues(t *testing.T) {
 		t.Errorf("Threshold/KeepTokens = %d/%d, want 300000/500", d.Threshold, d.KeepTokens)
 	}
 
-	// 两格都留空 = 两个键都删（取代码默认），收回的是 0 而不是旧值。
 	empty := NewCompressionDialog(compressionInfo(0, 0))
 	empty.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !empty.Saved || empty.Threshold != 0 || empty.KeepTokens != 0 {
@@ -110,7 +104,6 @@ func TestCompressionDialog_EnterSavesBothValues(t *testing.T) {
 	}
 }
 
-// esc（以及 q/Q）取消：Saved 必须为假，且不产出任何取值承诺。
 func TestCompressionDialog_EscCancels(t *testing.T) {
 	d := NewCompressionDialog(compressionInfo(1000, 500))
 	d.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -133,7 +126,6 @@ func TestCompressionDialog_EscCancels(t *testing.T) {
 	}
 }
 
-// 空输入 / 没给 Fields / 没 SetBounds：不许 panic，也不许产出半截结果。
 func TestCompressionDialog_EmptyInputNoPanic(t *testing.T) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -159,7 +151,6 @@ func TestCompressionDialog_EmptyInputNoPanic(t *testing.T) {
 	}
 }
 
-// 尺寸守卫：过窄/过矮返回空串而不是破碎的框。
 func TestCompressionDialog_SizeGuard(t *testing.T) {
 	d := NewCompressionDialog(compressionInfo(0, 500))
 	d.SetBounds(39, 30)
@@ -177,7 +168,6 @@ func TestCompressionDialog_SizeGuard(t *testing.T) {
 			t.Errorf("view 缺 %q\n%s", want, out)
 		}
 	}
-	// 未设的那一格显示 placeholder 而不是 0：框里不该出现 "0" 这个取值。
 	firstRow := ""
 	for _, line := range strings.Split(out, "\n") {
 		if strings.Contains(line, "context_compression_threshold") {
@@ -190,7 +180,6 @@ func TestCompressionDialog_SizeGuard(t *testing.T) {
 	}
 }
 
-// 渲染宽度矩阵：任何宽度下都不越界（按显示宽度比对，CJK/边框符号宽度不能按 rune 数算）。
 func TestCompressionDialog_WidthMatrix(t *testing.T) {
 	for _, w := range []int{40, 48, 60, 80, 100, 120, 200} {
 		for _, vals := range [][2]int{{0, 0}, {300000, 500}, {256000, 200}} {

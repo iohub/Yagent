@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// seedBoardWithFile 手工铺一个 board，因为 WriteNote 的文件名取自 time.Now，
-// 而 TTL/条数测试需要能精确控制新旧。
 func seedBoardWithFile(t *testing.T, boardID, agent, stem string) string {
 	t.Helper()
 	dir := filepath.Join(BoardDir(boardID), agent)
@@ -62,12 +60,10 @@ func TestGCTTLRemovesNestedDirs(t *testing.T) {
 	t.Setenv("YAGENT_NOTES_ROOT", root)
 
 	seedBoardWithFile(t, "old", "repo_agent", "20261001T000001Z_aaaa")
-	// 这正是"只删 *.md"会永久泄漏的内容：agent 目录里长出一个嵌套目录。
 	if err := os.MkdirAll(filepath.Join(BoardDir("old"), "repo_agent", "extra"), 0o700); err != nil {
 		t.Fatalf("mkdir nested: %v", err)
 	}
 
-	// mtime 拨到 30 天前。
 	old := time.Now().Add(-30 * 24 * time.Hour)
 	if err := os.Chtimes(BoardDir("old"), old, old); err != nil {
 		t.Fatalf("chtimes: %v", err)
@@ -83,7 +79,6 @@ func TestGCTTLRemovesNestedDirs(t *testing.T) {
 	mustExist(t, BoardDir("old"), false)
 }
 
-// 未过期的 board 绝不能被 RemoveAll：那会连带删掉正在写的便签。
 func TestGCCountCapKeepsBoardDirs(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("YAGENT_NOTES_ROOT", root)
@@ -104,14 +99,11 @@ func TestGCCountCapKeepsBoardDirs(t *testing.T) {
 		t.Errorf("boards_removed = %d, want 0（条数淘汰不该删掉活着的 board）", boards)
 	}
 	mustExist(t, BoardDir("b1"), true)
-	// 淘汰的是最旧的那条，留下最新两条。
 	mustExist(t, filepath.Join(BoardDir("b1"), "repo_agent", stems[0]+noteFileExt), false)
 	mustExist(t, filepath.Join(BoardDir("b1"), "repo_agent", stems[1]+noteFileExt), true)
 	mustExist(t, filepath.Join(BoardDir("b1"), "repo_agent", stems[2]+noteFileExt), true)
-	// 条数淘汰不回收目录：b1 的 agent 目录与 board 目录都该还在。
 	mustExist(t, filepath.Join(BoardDir("b1"), "repo_agent"), true)
 
-	// max_notes_per_board <= 0 且没给 TTL：什么都不该动。
 	untouched := seedBoardWithFile(t, "b2", "devops_agent", "20261013T000001Z_dddd")
 	removed2, deleted2, err := GC(GCOptions{MaxNotesPerBoard: 0}, nil)
 	if err != nil {
@@ -123,7 +115,6 @@ func TestGCCountCapKeepsBoardDirs(t *testing.T) {
 	mustExist(t, untouched, true)
 }
 
-// 条数上限按时间排序，而时间藏在文件名里：路径会先按 agent 目录分组，所以排序键必须是名字。
 func TestGCCountCapSortsAcrossAgentDirs(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("YAGENT_NOTES_ROOT", root)
@@ -138,7 +129,6 @@ func TestGCCountCapSortsAcrossAgentDirs(t *testing.T) {
 	mustExist(t, filepath.Join(BoardDir("b1"), "coding_agent", "20261013T000010Z_newest.md"), true)
 }
 
-// 中间态与未知内容都不参与计数，也不被删。
 func TestGCIgnoresTmpAndUnkownEntries(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("YAGENT_NOTES_ROOT", root)
@@ -181,7 +171,6 @@ func TestGCSkipsActiveBoard(t *testing.T) {
 	mustExist(t, BoardDir("live"), true)
 }
 
-// notes 根目录里的 symlink 必须被留在原地：RemoveAll 跟着符号链接删人是不可接受的。
 func TestGCSkipsSymlinkInRoot(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("YAGENT_NOTES_ROOT", root)
@@ -203,7 +192,6 @@ func TestGCSkipsSymlinkInRoot(t *testing.T) {
 		t.Errorf("GC = (%d,%d), want (0,0) — a symlink must not be RemoveAll'd through", removed, deleted)
 	}
 	mustExist(t, link, true)
-	// 目标目录必须完好无损。
 	inside := filepath.Join(target, "keep.txt")
 	if err := os.WriteFile(inside, []byte("x"), 0o600); err != nil {
 		t.Fatalf("write target: %v", err)

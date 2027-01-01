@@ -14,11 +14,6 @@ import (
 	"yagent/internal/config"
 )
 
-// Anthropic Messages 协议与 OpenAI 形状差别很大：system 是顶层字段、tool 结果
-// 是 user 角色里的 tool_result 块、思考是 thinking 块。这里的基线钉的是
-// "发出去的字节"与"从字节里读回来的东西"，任何一方写错的表现都是 provider 400
-// 或 Agent 看不见工具。
-
 func anthropicEngine(baseURL string, cfg config.LLMConfig) *AnthropicEngine {
 	return NewAnthropicEngine(testProvider(baseURL+"/v1", "sk-test", "claude-sonnet-4"), cfg)
 }
@@ -35,10 +30,6 @@ func TestAnthropicEngine_Model(t *testing.T) {
 	e.CloseIdleConnections()
 }
 
-// ---------- 请求体形状 ----------
-
-// system 必须被提出 messages 之外并拼成一个顶层字段（多条 system 用空行分隔）。
-// 把 system 当普通消息发出去，Messages API 会直接拒绝。
 func TestAnthropicBuildRequest_SystemIsHoisted(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 	req := e.buildRequestBody([]Message{
@@ -56,22 +47,18 @@ func TestAnthropicBuildRequest_SystemIsHoisted(t *testing.T) {
 	if got := string(req.Messages[0].Content); got != `"hi"` {
 		t.Errorf("user content = %s, want JSON 字符串 \"hi\"", got)
 	}
-	// 没有 system 消息时字段必须整个缺席（omitempty）。
 	none := e.buildRequestBody([]Message{{Role: RoleUser, Content: "x"}}, nil, nil)
 	if none.System != "" {
 		t.Errorf("system = %q, want 空", none.System)
 	}
 }
 
-// 特殊字符必须走 JSON 转义：内容里有引号/反斜杠/换行时，手拼字符串会产生非法 JSON，
-// 而 provider 报的错是一句无法定位的 "body parse failed"。
 func TestAnthropicBuildRequest_EscapesContent(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 	req := e.buildRequestBody([]Message{
 		{Role: RoleUser, Content: "他说\"走\"\n然后\t制表"},
 	}, nil, nil)
 
-	// 必须是合法 JSON 且能还原出原文。
 	var back string
 	if err := json.Unmarshal(req.Messages[0].Content, &back); err != nil {
 		t.Fatalf("user content 不是合法 JSON: %v (%s)", err, req.Messages[0].Content)
@@ -81,8 +68,6 @@ func TestAnthropicBuildRequest_EscapesContent(t *testing.T) {
 	}
 }
 
-// RoleTool 在 Anthropic 侧不存在：它必须变成 user 角色里的 tool_result 块，
-// 并带上 tool_use_id。写成 role:"tool" 会被 400 拒掉。
 func TestAnthropicBuildRequest_ToolResult(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 	req := e.buildRequestBody([]Message{
@@ -107,7 +92,6 @@ func TestAnthropicBuildRequest_ToolResult(t *testing.T) {
 	if blocks[0].ID != "tu-1" || blocks[0].Name != "read_file" {
 		t.Errorf("tool_use = %+v, want id/name 齐全", blocks[0])
 	}
-	// input 必须是对象（不是字符串）：provider 按 JSON Schema 校验它。
 	var input map[string]any
 	if err := json.Unmarshal(blocks[0].Input, &input); err != nil {
 		t.Errorf("tool_use.input = %s, want JSON 对象: %v", blocks[0].Input, err)
@@ -132,9 +116,6 @@ func TestAnthropicBuildRequest_ToolResult(t *testing.T) {
 	}
 }
 
-// 模型给出的 arguments 不一定是合法 JSON（截断/幻觉都会破坏它）。
-// 这里必须退化成 {"raw": ...} 而不是把空 input 发出去 —— 空 input 会让
-// 下一轮请求整体 400，把一次幻觉放大成整个任务失败。
 func TestAnthropicBuildRequest_MalformedToolArguments(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 	req := e.buildRequestBody([]Message{{
@@ -157,15 +138,12 @@ func TestAnthropicBuildRequest_MalformedToolArguments(t *testing.T) {
 	}
 }
 
-// thinking 块必须回灌（Extended Thinking 要求带 signature 的块原样返回，
-// 至少不能丢文本），且顺序是 text 之后。
 func TestAnthropicBuildRequest_ThinkingBlockEchoed(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 	req := e.buildRequestBody([]Message{{
 		Role: RoleAssistant, Content: "答案", Reasoning: "推理过程",
 	}}, nil, nil)
 
-	// 两个块 → 走数组分支
 	var blocks []anthropicContentBlock
 	if err := json.Unmarshal(req.Messages[0].Content, &blocks); err != nil {
 		t.Fatalf("content = %s, want 块数组: %v", req.Messages[0].Content, err)
@@ -177,7 +155,6 @@ func TestAnthropicBuildRequest_ThinkingBlockEchoed(t *testing.T) {
 		t.Errorf("thinking = %q, want 推理过程", blocks[1].Thinking)
 	}
 
-	// 只有一个 text 块时应退化成裸字符串（provider 两种都接受，但老形状更省）
 	single := e.buildRequestBody([]Message{{Role: RoleAssistant, Content: "只有文本"}}, nil, nil)
 	if got := string(single.Messages[0].Content); got != `"只有文本"` {
 		t.Errorf("单个 text 块应退化成字符串, got %s", got)
@@ -187,13 +164,11 @@ func TestAnthropicBuildRequest_ThinkingBlockEchoed(t *testing.T) {
 func TestAnthropicBuildRequest_MaxTokensAndTools(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 
-	// 默认 8192
 	base := e.buildRequestBody([]Message{{Role: RoleUser, Content: "x"}}, nil, nil)
 	if base.MaxTokens != 8192 {
 		t.Errorf("默认 max_tokens = %d, want 8192", base.MaxTokens)
 	}
 
-	// CallOptions 覆盖，且 temperature 只在 >0 时下发（0 会覆盖掉服务端默认）
 	opts := e.buildRequestBody([]Message{{Role: RoleUser, Content: "x"}}, nil,
 		&CallOptions{MaxTokens: 20000, Temperature: 0.7})
 	if opts.MaxTokens != 20000 || opts.Temperature != 0.7 {
@@ -204,7 +179,6 @@ func TestAnthropicBuildRequest_MaxTokensAndTools(t *testing.T) {
 		t.Errorf("未指定 temperature 时下发了 %v, want 缺席", cold.Temperature)
 	}
 
-	// tools：input_schema 是必填字段，Parameters 为 nil 时必须补空对象。
 	toolReq := e.buildRequestBody([]Message{{Role: RoleUser, Content: "x"}}, []ToolDef{
 		{Type: "function", Function: FunctionDef{Name: "no_params"}},
 		{Type: "function", Function: FunctionDef{Name: "with_params", Parameters: map[string]any{"type": "object"}}},
@@ -224,10 +198,6 @@ func TestAnthropicBuildRequest_MaxTokensAndTools(t *testing.T) {
 	}
 }
 
-// provider 的 max_tokens / temperature 必须进请求体。此前引擎里写死 8192，
-// 配置值只在日志里出现过 —— 表现是"改了 max_tokens 什么也没变"。
-// thinking 那一支仍然由 budget+4096 兜底：provider 的上限低于思考预算时必须抬上去，
-// 否则 thinking 被输出上限吃掉，provider 直接 400。
 func TestAnthropicBuildRequest_ProviderDefaults(t *testing.T) {
 	provider := testProvider("http://127.0.0.1:1/v1", "k", "claude-x")
 	provider.MaxTokens = 20000
@@ -242,14 +212,12 @@ func TestAnthropicBuildRequest_ProviderDefaults(t *testing.T) {
 		t.Errorf("temperature = %v, want provider 默认 0.4", base.Temperature)
 	}
 
-	// 单次调用优先于 provider 默认。
 	over := e.buildRequestBody([]Message{{Role: RoleUser, Content: "x"}}, nil,
 		&CallOptions{MaxTokens: 60000, Temperature: 0.9})
 	if over.MaxTokens != 60000 || over.Temperature != 0.9 {
 		t.Errorf("opts = %+v, want 60000/0.9 覆盖 provider 默认", over)
 	}
 
-	// provider 上限低于 high 档思考预算（24576）→ 抬到 budget+4096。
 	think := e.buildRequestBody([]Message{{Role: RoleUser, Content: "x"}}, nil,
 		&CallOptions{ReasoningEffort: "high"})
 	if think.Thinking == nil || think.Thinking.BudgetTokens != 24576 {
@@ -260,14 +228,12 @@ func TestAnthropicBuildRequest_ProviderDefaults(t *testing.T) {
 			think.MaxTokens, 24576+4096)
 	}
 
-	// 没配 max_tokens 时保持 8192 兜底，别突然不发这个字段（Messages API 要求必填）。
 	bare := NewAnthropicEngine(testProvider("http://127.0.0.1:1/v1", "k", "claude-x"), config.LLMConfig{})
 	if got := bare.buildRequestBody([]Message{{Role: RoleUser, Content: "x"}}, nil, nil); got.MaxTokens != 8192 {
 		t.Errorf("默认 max_tokens = %d, want 8192", got.MaxTokens)
 	}
 }
 
-// reasoning_effort → thinking budget 的映射，是"配置里写 high 就能思考"的唯一实现。
 func TestReasoningEffortToBudget(t *testing.T) {
 	cases := map[string]int{
 		"low": 1024, "medium": 8192, "high": 24576, "max": 32000,
@@ -280,9 +246,6 @@ func TestReasoningEffortToBudget(t *testing.T) {
 	}
 }
 
-// 开启 thinking 时三件事必须同时成立：budget 映射、max_tokens 必须大于 budget
-// （否则思考预算被输出上限吃掉）、temperature 强制 1.0（provider 在 thinking
-// 模式下拒绝其它值）。
 func TestAnthropicBuildRequest_ThinkingEnabled(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 
@@ -301,15 +264,12 @@ func TestAnthropicBuildRequest_ThinkingEnabled(t *testing.T) {
 		t.Errorf("temperature = %v, want 强制 1.0（thinking 模式下 provider 拒绝其它值）", req.Temperature)
 	}
 
-	// 预算已经大于 budget 时不要无理放大。
 	big := e.buildRequestBody([]Message{{Role: RoleUser, Content: "x"}}, nil,
 		&CallOptions{ReasoningEffort: "low", MaxTokens: 60000})
 	if big.MaxTokens != 60000 {
 		t.Errorf("max_tokens = %d, want 保留 60000", big.MaxTokens)
 	}
 
-	// 认不出的 effort：budget=0。此时绝不能再发 thinking ——
-	// budget_tokens < 1024 会让每一次调用都被 provider 拒绝。
 	junk := e.buildRequestBody([]Message{{Role: RoleUser, Content: "x"}}, nil,
 		&CallOptions{ReasoningEffort: "bogus"})
 	if junk.Thinking != nil {
@@ -319,14 +279,11 @@ func TestAnthropicBuildRequest_ThinkingEnabled(t *testing.T) {
 		t.Errorf("没开 thinking 时 temperature 被改成 %v, want 不动", junk.Temperature)
 	}
 
-	// 完全没设 effort → 不发 thinking。
 	off := e.buildRequestBody([]Message{{Role: RoleUser, Content: "x"}}, nil, nil)
 	if off.Thinking != nil {
 		t.Errorf("未配置 effort 时 thinking = %+v, want nil", off.Thinking)
 	}
 }
-
-// ---------- 响应与流解析 ----------
 
 func TestAnthropicConvertResponse(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
@@ -350,8 +307,6 @@ func TestAnthropicConvertResponse(t *testing.T) {
 		t.Fatalf("choices = %d, want 1", len(resp.Choices))
 	}
 	c := resp.Choices[0]
-	// 这个夹具没有 stop_reason：空串必须保持空串，它读作"不知道为何停"，
-	// 既不是 end_turn 也不是截断。
 	if c.FinishReason != "" {
 		t.Errorf("finish_reason = %q, want 空串", c.FinishReason)
 	}
@@ -371,7 +326,6 @@ func TestAnthropicConvertResponse(t *testing.T) {
 		t.Errorf("arguments = %q, want input 原样序列化", c.ToolCalls[0].Function.Arguments)
 	}
 
-	// 账目：Anthropic 的 input_tokens 不含缓存，TotalInputTokens 必须三者相加。
 	u := resp.Usage
 	if u.PromptTokens != 100 || u.CompletionTokens != 20 {
 		t.Errorf("usage = %+v, want 100/20", u)
@@ -387,8 +341,6 @@ func TestAnthropicConvertResponse(t *testing.T) {
 	}
 }
 
-// tool_use 的 input 为空时必须补 "{}"：Agent 侧按 JSON 解析 arguments，
-// 空串会让工具分发直接报错。
 func TestAnthropicConvertResponse_EmptyToolInput(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 	var ar anthropicResponse
@@ -406,8 +358,6 @@ func TestAnthropicConvertResponse_EmptyToolInput(t *testing.T) {
 
 // ---------- finish_reason / stop_reason ----------
 
-// 被 max_tokens 掐断这一件事必须能从 Choice 上读出来：正文本身没有任何迹象，
-// 循环拿不到它就以为模型说完了。
 func TestAnthropicConvertResponse_TruncationIsVisible(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 	var ar anthropicResponse
@@ -430,7 +380,6 @@ func TestAnthropicConvertResponse_TruncationIsVisible(t *testing.T) {
 	}
 }
 
-// 拒答不是"模型回了空"：交回正文等于让 Agent 把沉默当交付。
 func TestAnthropicConvertResponse_RefusalIsError(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 	var ar anthropicResponse
@@ -442,7 +391,6 @@ func TestAnthropicConvertResponse_RefusalIsError(t *testing.T) {
 	}
 }
 
-// 200 但一个 content block 都没有：这不是空回答，是 provider 吞掉了上游错误。
 func TestAnthropicConvertResponse_NoContentIsError(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 	var ar anthropicResponse
@@ -454,7 +402,6 @@ func TestAnthropicConvertResponse_NoContentIsError(t *testing.T) {
 	}
 }
 
-// 认不出的 stop_reason 保持原样：既不猜成截断，也不报错。
 func TestAnthropicConvertResponse_UnknownStopReasonKeptVerbatim(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 	var ar anthropicResponse
@@ -470,7 +417,6 @@ func TestAnthropicConvertResponse_UnknownStopReasonKeptVerbatim(t *testing.T) {
 	}
 }
 
-// 流式的 stop_reason 只在 message_delta 上；这里曾经 parse 出来就丢掉。
 func TestAnthropicStream_StopReasonReachesChoice(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 	sse := strings.Join([]string{
@@ -500,7 +446,6 @@ func TestAnthropicStream_StopReasonReachesChoice(t *testing.T) {
 	}
 }
 
-// 一个 block 都没吐的流不能当成"模型答完了空串"。
 func TestAnthropicStream_NothingProducedIsError(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 	sse := strings.Join([]string{
@@ -589,7 +534,6 @@ func TestAnthropicParseStreamResponse(t *testing.T) {
 		t.Errorf("arguments = %q, want 两段 partial_json 拼出的完整 JSON", c.ToolCalls[0].Function.Arguments)
 	}
 
-	// message_start 的 input 与 message_delta 的 output/cache 必须合成一份完整账目。
 	u := resp.Usage
 	if u.PromptTokens != 42 || u.CompletionTokens != 9 || u.TotalTokens != 51 {
 		t.Errorf("usage = %+v, want 42/9/51", u)
@@ -602,7 +546,6 @@ func TestAnthropicParseStreamResponse(t *testing.T) {
 	}
 }
 
-// 没有 handler 时（非流式内部路径）解析仍要工作；未知事件必须被忽略而不是报错。
 func TestAnthropicParseStreamResponse_NoHandlerAndUnknownEvents(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 	sse := "event: message_start\n" +
@@ -624,9 +567,6 @@ func TestAnthropicParseStreamResponse_NoHandlerAndUnknownEvents(t *testing.T) {
 	}
 }
 
-// ---------- HTTP 往返 ----------
-
-// 一次完整往返：路径、鉴权头、响应体解析成 Choices。
 func TestAnthropicEngine_RoundTrip(t *testing.T) {
 	var got capturedRequest
 	srv, _ := newFakeLLM(t, func(req capturedRequest) (int, string) {
@@ -656,7 +596,6 @@ func TestAnthropicEngine_Headers(t *testing.T) {
 		got = req
 		return 200, okAnthropic
 	})
-	// 构造方给的 baseURL 以 / 结尾时必须吃掉，否则拼成 //v1/messages。
 	e := NewAnthropicEngine(testProvider(srv.URL+"/v1/", "sk-test", "claude-sonnet-4"), config.LLMConfig{})
 
 	if _, err := e.GenerateContent(context.Background(), []Message{{Role: RoleUser, Content: "x"}}, nil, nil); err != nil {
@@ -682,8 +621,6 @@ func TestAnthropicEngine_Headers(t *testing.T) {
 	}
 }
 
-// interleaved thinking 是 beta 能力：开了 thinking 必须同时带上 beta 头，
-// 否则 provider 忽略 thinking 块，表现为"配了 high 但没有思考过程"。
 func TestAnthropicEngine_ThinkingSendsBetaHeader(t *testing.T) {
 	var got capturedRequest
 	srv, _ := newFakeLLM(t, func(req capturedRequest) (int, string) {
@@ -736,9 +673,6 @@ func TestAnthropicEngine_StreamingRequestShape(t *testing.T) {
 	}
 }
 
-// handler 返回错误必须中止并把错误冒泡 —— 与 OpenAI 侧同一条契约（steering 的
-// "生成途中打断"靠它：StreamHandler 返回 steering.ErrInterrupt，GenerateContent 当场
-// return nil, err）。只在这里"忽略返回值"会让那条路径在 Anthropic 上静默失效。
 func TestAnthropicEngine_StreamHandlerErrorAborts(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -763,7 +697,6 @@ func TestAnthropicEngine_StreamHandlerErrorAborts(t *testing.T) {
 	}
 }
 
-// 错误响应体必须带出 provider 的 type/message；400 一类客户端错误不重试。
 func TestAnthropicEngine_ErrorPaths(t *testing.T) {
 	t.Run("400 原样冒泡且不重试", func(t *testing.T) {
 		srv, count := newFakeLLM(t, func(capturedRequest) (int, string) {
@@ -830,7 +763,6 @@ func TestIsRetriableHTTPStatus(t *testing.T) {
 	}
 }
 
-// 流式的 refusal 同理：正文已经喂给 handler 了，循环拿到的仍须是错误。
 func TestAnthropicStream_RefusalIsError(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 	sse := strings.Join([]string{

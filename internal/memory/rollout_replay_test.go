@@ -1,10 +1,6 @@
 package memory
 
-// rollout_replay_test.go — 重放读侧的契约（docs/pause-resume-design.md §6.1、§10 G5/G8）。
 //
-// 这里钉的是"重放出来的消息序列 == 暂停前喂给模型的那一段"。断言的值必须是
-// 旧读法（ReadRolloutMemory）给不出来的：丢 system、压 reasoning、截工具输出、
-// 打 IsSubAgent —— 任何一条发生了，测试都要红，否则它只是在证明代码能跑。
 
 import (
 	"encoding/json"
@@ -16,9 +12,6 @@ import (
 	"yagent/internal/llm"
 )
 
-// isolateHome 把 rollout 根目录挪进临时目录。memory 包没有 TestMain 隔离 $HOME
-// （AGENTS.md §11 那条已知坑），所以每个用 writer 的用例自己隔离，
-// 不然会往真实的 ~/.yagent/data/rollout 里堆文件、挤脏 /resume 的清单。
 func isolateHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -26,7 +19,6 @@ func isolateHome(t *testing.T) string {
 	return home
 }
 
-// replayFixture 写一份"跑到第 3 步被停住"的子 Agent rollout，返回文件路径。
 func replayFixture(t *testing.T, agentName string, msgs []llm.Message, cp *AgentCheckpoint) string {
 	t.Helper()
 	isolateHome(t)
@@ -63,8 +55,6 @@ func replayFixture(t *testing.T, agentName string, msgs []llm.Message, cp *Agent
 	return w.FilePath()
 }
 
-// 双向用例：写出去的消息序列必须能一字不差地读回来（含 Reasoning、
-// 完整工具输出、system 消息、assistant 上的 tool_calls 分组）。
 func TestReadRolloutForReplayRoundTripsMessages(t *testing.T) {
 	in := []llm.Message{
 		{Role: llm.RoleSystem, Content: "you are the coding agent"},
@@ -116,7 +106,6 @@ func TestReadRolloutForReplayRoundTripsMessages(t *testing.T) {
 	if r.AgentName != "coding" {
 		t.Errorf("AgentName = %q, want coding（文件名回退）", r.AgentName)
 	}
-	// 没有检查点的文件必须明说，而不是悄悄给个 step=0。
 	if r.Checkpoint == nil {
 		if r.Step != 2 {
 			t.Errorf("Step = %d, want 2（按 assistant 消息数派生的下界）", r.Step)
@@ -153,7 +142,6 @@ func TestReadRolloutForReplayUsesCheckpointStep(t *testing.T) {
 	}
 }
 
-// 指纹的作用是"文件变了吗"，所以它必须由读侧重算并可比。
 func TestReplayDigestDetectsTruncation(t *testing.T) {
 	in := []llm.Message{
 		{Role: llm.RoleSystem, Content: "sys"},
@@ -175,9 +163,6 @@ func TestReplayDigestDetectsTruncation(t *testing.T) {
 		t.Fatalf("完整文件的 Dangling = %+v, want none", full.Dangling)
 	}
 
-	// 精确的变异：把那条工具输出的记录删掉（GC 或截断都可能只少这一行）。
-	// 直接砍文件尾是不行的 —— 最后一行是终止事件，删掉它消息序列根本没变，
-	// 测试会以"什么都没测到"的方式通过。
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read: %v", err)
@@ -187,7 +172,8 @@ func TestReplayDigestDetectsTruncation(t *testing.T) {
 	dropped := 0
 	for _, line := range lines {
 		if dropped == 0 && strings.Contains(line, `"function_call_output"`) {
-			dropped = 1 // 只删第一条命中的（本例里也只有一条）
+			dropped = 1
+
 			continue
 		}
 		keep = append(keep, line)
@@ -215,7 +201,6 @@ func TestReplayDigestDetectsTruncation(t *testing.T) {
 	}
 }
 
-// 冷工具是派生态：load_tool 成功配对才算材料化，失败/未配对的都不算。
 func TestReplayDerivesMaterializedTools(t *testing.T) {
 	call := func(id, name, args string) llm.Message {
 		return llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
@@ -228,7 +213,7 @@ func TestReplayDerivesMaterializedTools(t *testing.T) {
 		{Role: llm.RoleTool, ToolCallID: "l1", Content: "loaded 2 tools"},
 		call("l2", "load_tool", `{"names":["deepthinking"]}`),
 		{Role: llm.RoleTool, ToolCallID: "l2", Content: "Error: unknown tool deepthinking"},
-		call("l3", "load_tool", `{"names":["print_dir_tree"]}`), // 没有输出 = 没取回
+		call("l3", "load_tool", `{"names":["print_dir_tree"]}`),
 	}
 	path := replayFixture(t, "coding", in, nil)
 
@@ -242,8 +227,6 @@ func TestReplayDerivesMaterializedTools(t *testing.T) {
 	}
 }
 
-// compacted 记录之后，模型看到的世界就是摘要 —— 重放必须照做，
-// 并把这件事写进 Degraded（不是静默近似）。
 func TestReplayAppliesCompactedRecord(t *testing.T) {
 	isolateHome(t)
 	w, err := NewRolloutWriter("coding", "task-compact", "proj-compact")
@@ -290,7 +273,6 @@ func TestReplayTokenBudgetRejectsOversizedContext(t *testing.T) {
 	}
 	path := replayFixture(t, "coding", in, nil)
 
-	// 估算器用长度换算，避免把 tiktoken 拉进这条用例（它测的是预算闸门，不是计数精度）。
 	r, err := ReadRolloutForReplay(path, ReplayOptions{
 		TokenBudget:    100,
 		EstimateTokens: func(s string) int { return len(s) / 4 },
@@ -301,8 +283,6 @@ func TestReplayTokenBudgetRejectsOversizedContext(t *testing.T) {
 	if !strings.Contains(err.Error(), ErrReplayTooLarge.Error()) {
 		t.Errorf("err = %v, want it to wrap ErrReplayTooLarge", err)
 	}
-	// 超预算也要把已重建的事实带回来：调用方要用同一份内容生成降级报告，
-	// 只返回 error 的话它得再读一遍文件。
 	if r == nil || len(r.Messages) == 0 {
 		t.Error("超预算时也必须返回已重建的 Replay，而不是只给一个 error")
 	}
@@ -338,7 +318,6 @@ func TestReplayMissingFile(t *testing.T) {
 	}
 }
 
-// FinalizeCheckpoint 的指纹必须由读侧算，否则"文件完好但内存被压缩改写过"会被误判成损坏。
 func TestFinalizeCheckpointFillsDerivedFields(t *testing.T) {
 	in := []llm.Message{
 		{Role: llm.RoleSystem, Content: "sys"},
@@ -358,13 +337,10 @@ func TestFinalizeCheckpointFillsDerivedFields(t *testing.T) {
 	if cp.Digest != replay.Digest {
 		t.Errorf("Digest = %q, want the reader's %q — 两边算法必须同一次实现", cp.Digest, replay.Digest)
 	}
-	// 读侧的诚实必须原样传出去：这份文件里没有检查点，就要说"没有"。
-	// 把它吞掉的话，调用方会以为坐标齐全，然后拿一个按消息数猜出来的起点去重放。
 	if !containsSubstring(degraded, "checkpoint missing") {
 		t.Errorf("Degraded = %v, want the reader's 'checkpoint missing' note to propagate", degraded)
 	}
 
-	// 打不开文件时不能留一个看起来可用的指纹。
 	missing, degraded := FinalizeCheckpoint(filepath.Join(t.TempDir(), "nope.jsonl"), AgentCheckpoint{})
 	if missing.Digest != "" || missing.MessageCount != 0 {
 		t.Errorf("un-readable checkpoint = %+v, want empty digest and zero count", missing)
@@ -374,8 +350,6 @@ func TestFinalizeCheckpointFillsDerivedFields(t *testing.T) {
 	}
 }
 
-// WriteCheckpoint 端到端：写进去的指纹必须能被重放侧复算出来。
-// 这条如果红，意味着每一次暂停-继续都会被自己的校验判成"文件损坏"。
 func TestWriteCheckpointDigestMatchesReplay(t *testing.T) {
 	isolateHome(t)
 	w, err := NewRolloutWriter("coding", "task-digest", "proj-digest")
@@ -397,7 +371,7 @@ func TestWriteCheckpointDigestMatchesReplay(t *testing.T) {
 	}
 	WriteCheckpoint(t.Context(), w, CheckpointInput{
 		AgentName: "coding", Model: "m", StopKind: StopKindCancelled, Steps: 4, MaxSteps: 10,
-		CollectWorkspace: false, // 用例不关心 git 事实，且临时目录可能不是仓库
+		CollectWorkspace: false,
 	})
 	path := w.FilePath()
 	if err := w.Close(); err != nil {
@@ -423,9 +397,6 @@ func TestWriteCheckpointDigestMatchesReplay(t *testing.T) {
 	}
 }
 
-// G8：正常跑 N 步只产生 0 或 1 条检查点，绝不能每步一条。
-// 加 per-step 快照的那个人会以为"更精确"，代价是 rollout 体积翻倍、
-// 以及恢复时要从 N 条里猜哪条才是真的停点。
 func TestNoPerStepCheckpointWritten(t *testing.T) {
 	isolateHome(t)
 	w, err := NewRolloutWriter("coding", "task-g8", "proj-g8")

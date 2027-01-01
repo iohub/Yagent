@@ -1,14 +1,7 @@
 package telemetry
 
-// otlp_export_test.go — OTLP/HTTP 远程上报的共享夹具 + M2（trace 上报）用例
-// （docs/otel-remote-export-design.md §7.2 / §9）。
 //
-// 同一批测试分布在四个文件里：本文件（夹具 + M2 trace 上报）、otlp_config_test.go
-// （M1 配置面）、otlp_lifecycle_test.go（M4 生命周期）、metric_otlp_test.go（M3 metric）。
 //
-// 环境隔离：CI/开发宿主上可能已经设了 OTEL_EXPORTER_OTLP_* / OTEL_SERVICE_NAME，它们会经
-// resolveConfig 漏进断言，所以每个用例开头都调 clearOTelEnv 把 18 个相关变量显式置空
-// （t.Setenv 在用例结束时恢复原值，不会污染同包其它用例）。
 
 import (
 	"bytes"
@@ -25,10 +18,6 @@ import (
 	"time"
 )
 
-// ── 共享夹具 ────────────────────────────────────────────────────────────────
-
-// otelEnvVars 是 resolveConfig / resolveOTLPConfig / resolveResourceAttrs 会读到的全部
-// 环境变量：YAGENT_TELEMETRY* 四个 + OTel 标准名十四个（常量定义在 config.go）。
 var otelEnvVars = []string{
 	envMode, envDir, envRetentionDays, envContent,
 	envOTLPEndpoint, envOTLPTracesEndpoint, envOTLPMetricsEndpoint,
@@ -38,7 +27,6 @@ var otelEnvVars = []string{
 	envServiceName, envResourceAttributes,
 }
 
-// clearOTelEnv 把上面 18 个变量显式置空（宿主残留会让断言不可复现）。
 func clearOTelEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range otelEnvVars {
@@ -46,14 +34,12 @@ func clearOTelEnv(t *testing.T) {
 	}
 }
 
-// capturedRequest 是 httptest 收到的一次导出请求（body 已读完）。
 type capturedRequest struct {
 	path   string
 	header http.Header
 	body   []byte
 }
 
-// exportRecorder 记录导出请求；ch 让用例可以「等下一批」而不是靠 sleep 猜时间。
 type exportRecorder struct {
 	mu   sync.Mutex
 	reqs []capturedRequest
@@ -78,7 +64,6 @@ func (rc *exportRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("{}"))
 }
 
-// snapshot 返回已收到的全部请求（拷贝，避免与 httptest goroutine 争用）。
 func (rc *exportRecorder) snapshot() []capturedRequest {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
@@ -87,7 +72,6 @@ func (rc *exportRecorder) snapshot() []capturedRequest {
 	return out
 }
 
-// wait 等一条满足 match 的请求（5s 上限，超时直接 Fatal：用例绝不无限等）。
 func (rc *exportRecorder) wait(t *testing.T, what string, match func(capturedRequest) bool) capturedRequest {
 	t.Helper()
 	deadline := time.After(5 * time.Second)
@@ -104,7 +88,6 @@ func (rc *exportRecorder) wait(t *testing.T, what string, match func(capturedReq
 	}
 }
 
-// decodeTraceRequest 把导出请求体解回内部信封结构（与本地落盘 encodeEnvelope 同一形状）。
 func decodeTraceRequest(t *testing.T, body []byte) otlpEnvelope {
 	t.Helper()
 	var env otlpEnvelope
@@ -117,7 +100,6 @@ func decodeTraceRequest(t *testing.T, body []byte) otlpEnvelope {
 	return env
 }
 
-// traceSpanNames 扁平化取出信封里的全部 span 名（跨 resourceSpans / scopeSpans）。
 func traceSpanNames(env otlpEnvelope) []string {
 	var out []string
 	for _, rs := range env.ResourceSpans {
@@ -130,7 +112,6 @@ func traceSpanNames(env otlpEnvelope) []string {
 	return out
 }
 
-// attrValueOf 从 OTLP KeyValue 列表里取某个键的字符串值（取不到返回 ""）。
 func attrValueOf(attrs []otlpKeyValue, key string) string {
 	for _, kv := range attrs {
 		if kv.Key != key {
@@ -146,8 +127,6 @@ func attrValueOf(attrs []otlpKeyValue, key string) string {
 	return ""
 }
 
-// testSpanRecord 造一条可直接喂给 store.flush 的 span 记录（不经过全局 store，
-// 用例之间不会互相影响）。
 func testSpanRecord(name string) record {
 	ts := nowTS()
 	return record{
@@ -160,10 +139,6 @@ func testSpanRecord(name string) record {
 	}
 }
 
-// ── M2：trace 上报 ──────────────────────────────────────────────────────────
-
-// TestOTLPExportsSpanBatchToTracesEndpoint：mode=otlp 下 span 除了本地落盘，还会作为
-// OTLP ExportTraceServiceRequest POST 到 <base>/v1/traces（§9 M2）。
 func TestOTLPExportsSpanBatchToTracesEndpoint(t *testing.T) {
 	rc := newExportRecorder()
 	srv := httptest.NewServer(rc)
@@ -171,7 +146,7 @@ func TestOTLPExportsSpanBatchToTracesEndpoint(t *testing.T) {
 
 	clearOTelEnv(t)
 	t.Setenv(envMode, "otlp")
-	t.Setenv(envOTLPEndpoint, srv.URL) // 通用 base → 自动拼 /v1/traces
+	t.Setenv(envOTLPEndpoint, srv.URL)
 
 	dir := t.TempDir()
 	if err := Init(Config{Dir: dir, Timeout: 2 * time.Second}); err != nil {
@@ -186,7 +161,6 @@ func TestOTLPExportsSpanBatchToTracesEndpoint(t *testing.T) {
 	}
 	span.End()
 
-	// Shutdown 排空：store 落盘 → 本批新增编码入队 → exporter 排空队列 → POST。
 	if err := Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
@@ -213,14 +187,11 @@ func TestOTLPExportsSpanBatchToTracesEndpoint(t *testing.T) {
 	if len(ss.Spans[0].Attributes) == 0 {
 		t.Error("导出的 span 丢了属性")
 	}
-	// 双写：本地 <date>.jsonl 信封照旧落盘。
 	if _, err := os.Stat(todayTracePath(dir)); err != nil {
 		t.Errorf("本地 trace 文件没写（双写被破坏）: %v", err)
 	}
 }
 
-// TestOTLPTraceExportDoesNotResendHistoricalSpans：信封是整份重写，但远程只发**本批新增**
-// （§9 M2：旧历史 span 不得重复发送）。两次 flush → 两次请求，各自只带自己那一条。
 func TestOTLPTraceExportDoesNotResendHistoricalSpans(t *testing.T) {
 	clearOTelEnv(t)
 	rc := newExportRecorder()
@@ -254,7 +225,6 @@ func TestOTLPTraceExportDoesNotResendHistoricalSpans(t *testing.T) {
 		}
 	}
 
-	// 本地信封是整份重写：两批 span 都在（只有远程是增量）。
 	raw, err := os.ReadFile(todayTracePath(dir))
 	if err != nil {
 		t.Fatalf("读本地信封: %v", err)
@@ -268,8 +238,6 @@ func TestOTLPTraceExportDoesNotResendHistoricalSpans(t *testing.T) {
 	}
 }
 
-// TestOTLPExportSendsConfiguredHeadersAndKeepsThemOutOfFiles：headers 只进请求头（含 token），
-// 绝不落进本地文件（§3.7 / §7.2）。
 func TestOTLPExportSendsConfiguredHeadersAndKeepsThemOutOfFiles(t *testing.T) {
 	rc := newExportRecorder()
 	srv := httptest.NewServer(rc)
@@ -304,7 +272,6 @@ func TestOTLPExportSendsConfiguredHeadersAndKeepsThemOutOfFiles(t *testing.T) {
 		t.Errorf("x-tenant = %q, want yagent", got)
 	}
 
-	// 本地文件（trace 信封 + metric NDJSON）里不得出现 token。
 	for _, path := range []string{todayTracePath(dir), todayMetricsPath(dir)} {
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -317,8 +284,6 @@ func TestOTLPExportSendsConfiguredHeadersAndKeepsThemOutOfFiles(t *testing.T) {
 	}
 }
 
-// TestOTLPExportGzipsRequestBody：OTEL_EXPORTER_OTLP_COMPRESSION=gzip → 请求带
-// Content-Encoding: gzip，解压后仍是合法 JSON（§6.1）。
 func TestOTLPExportGzipsRequestBody(t *testing.T) {
 	rc := newExportRecorder()
 	srv := httptest.NewServer(rc)

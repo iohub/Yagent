@@ -19,8 +19,7 @@ import (
 type mockLLM struct {
 	responses []*llm.Response
 	callCount int
-	// model 覆盖 Model() 的返回值（默认 "mock-model"）。需要命中模型目录窗口的用例用它。
-	model string
+	model     string
 }
 
 func (m *mockLLM) GenerateContent(ctx context.Context, messages []llm.Message, tools []llm.ToolDef, opts *llm.CallOptions) (*llm.Response, error) {
@@ -45,24 +44,19 @@ func (m *mockLLM) CloseIdleConnections() {
 
 // ─── Test Helpers ────────────────────────────────────────────────────────────
 
-// newBlockingAdapter 创建一个会阻塞直到 context 超时的适配器
 func newBlockingAdapter(name, description string) *tools.Adapter {
 	return tools.NewAdapter(name, description, func(ctx context.Context, params map[string]interface{}) (interface{}, error) {
-		// 阻塞直到 context 取消
 		<-ctx.Done()
 		return nil, ctx.Err()
 	})
 }
 
-// newFastAdapter 创建一个快速返回的适配器
 func newFastAdapter(name, description string, result string) *tools.Adapter {
 	return tools.NewAdapter(name, description, func(ctx context.Context, params map[string]interface{}) (interface{}, error) {
 		return result, nil
 	})
 }
 
-// restoreToolTimeout 把 defaultToolTimeout 临时调短，让超时路径在测试里可触发；
-// 恢复交给 t.Cleanup，因此测试函数不要用 defer 还原（会与并行测试交错）。
 func restoreToolTimeout(t *testing.T, d time.Duration) {
 	t.Helper()
 	old := defaultToolTimeout
@@ -72,16 +66,11 @@ func restoreToolTimeout(t *testing.T, d time.Duration) {
 
 // ─── Test Cases ──────────────────────────────────────────────────────────────
 
-// TestRunAgentLoop_ToolCallTimeout 测试工具调用超时保护机制
-// 验证当工具调用超时时，系统能正确返回超时错误信息
 func TestRunAgentLoop_ToolCallTimeout(t *testing.T) {
-	// 用 executor 自己的超时 seam，避免让测试等真实墙钟
 	restoreToolTimeout(t, 50*time.Millisecond)
 
-	// 创建 blocking adapter：模拟 run_bash 卡死
 	blockingAdapter := newBlockingAdapter("run_bash", "run bash command")
 
-	// 创建 mock LLM，第一次返回 tool_call，第二次返回文本
 	mock := &mockLLM{
 		responses: []*llm.Response{
 			{
@@ -125,12 +114,10 @@ func TestRunAgentLoop_ToolCallTimeout(t *testing.T) {
 		t.Fatalf("RunAgentLoop returned error: %v", err)
 	}
 
-	// 验证结果包含超时信息
 	if result.Text == "" {
 		t.Error("Expected non-empty result text, got empty")
 	}
 
-	// 验证历史中包含了工具超时信息
 	foundTimeout := false
 	for _, msg := range result.History {
 		if msg.Role == llm.RoleTool && msg.ToolName == "run_bash" {
@@ -147,17 +134,12 @@ func TestRunAgentLoop_ToolCallTimeout(t *testing.T) {
 	}
 }
 
-// TestRunAgentLoop_ToolCallNormal 测试正常工具调用（不超时）
-// 验证当工具正常返回时，系统能正确处理结果
 func TestRunAgentLoop_ToolCallNormal(t *testing.T) {
-	// 使用较长的 context 超时
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// 创建快速返回的 adapter
 	fastAdapter := newFastAdapter("get_weather", "get weather information", "Sunny, 25°C")
 
-	// 创建 mock LLM，返回 tool_call 后返回最终文本
 	mock := &mockLLM{
 		responses: []*llm.Response{
 			{
@@ -201,12 +183,10 @@ func TestRunAgentLoop_ToolCallNormal(t *testing.T) {
 		t.Fatalf("RunAgentLoop returned error: %v", err)
 	}
 
-	// 验证最终文本
 	if result.Text != "北京天气晴朗，气温25摄氏度。" {
 		t.Errorf("Expected final text '北京天气晴朗，气温25摄氏度。', got: %s", result.Text)
 	}
 
-	// 验证历史中包含工具调用和结果
 	foundToolCall := false
 	foundToolResult := false
 	for _, msg := range result.History {
@@ -232,21 +212,13 @@ func TestRunAgentLoop_ToolCallNormal(t *testing.T) {
 	}
 }
 
-// TestRunAgentLoop_MultipleToolCalls 测试多个工具调用场景
-// 验证当一个工具超时时，其他工具仍能正常执行
 func TestRunAgentLoop_MultipleToolCalls(t *testing.T) {
-	// 用 executor 自己的超时 seam：阻塞工具在 50ms 内超时，快速工具不受影响
 	restoreToolTimeout(t, 50*time.Millisecond)
 
-	// 创建 blocking adapter：模拟某个工具卡死
 	blockingAdapter := newBlockingAdapter("slow_tool", "a slow tool that will timeout")
 
-	// 创建快速返回的 adapter
 	fastAdapter := newFastAdapter("fast_tool", "a fast tool", "Fast result: OK")
 
-	// 创建 mock LLM：
-	// 第1次：返回两个 tool_call（一个阻塞，一个快速）
-	// 第2次：返回最终文本
 	mock := &mockLLM{
 		responses: []*llm.Response{
 			{
@@ -298,12 +270,10 @@ func TestRunAgentLoop_MultipleToolCalls(t *testing.T) {
 		t.Fatalf("RunAgentLoop returned error: %v", err)
 	}
 
-	// 验证最终文本
 	if !strings.Contains(result.Text, "fast_tool") {
 		t.Errorf("Expected final text to mention 'fast_tool', got: %s", result.Text)
 	}
 
-	// 验证历史中包含两种工具结果
 	foundTimeout := false
 	foundFastResult := false
 	for _, msg := range result.History {
@@ -332,11 +302,9 @@ func TestRunAgentLoop_MultipleToolCalls(t *testing.T) {
 	}
 }
 
-// TestRunAgentLoop_NoToolCalls 测试无工具调用的纯文本交互
 func TestRunAgentLoop_NoToolCalls(t *testing.T) {
 	ctx := context.Background()
 
-	// 创建 mock LLM，直接返回文本
 	mock := &mockLLM{
 		responses: []*llm.Response{
 			{
@@ -352,7 +320,8 @@ func TestRunAgentLoop_NoToolCalls(t *testing.T) {
 	cfg := ExecutorConfig{
 		SystemPrompt: "You are a test agent.",
 		UserInput:    "Say hello.",
-		Surface:      tools.NewSurfaceFromAdapters("test-agent"), // 没有适配器
+		Surface:      tools.NewSurfaceFromAdapters("test-agent"),
+
 		LLM:          mock,
 		MaxSteps:     3,
 		StopOnFinish: true,
@@ -368,17 +337,14 @@ func TestRunAgentLoop_NoToolCalls(t *testing.T) {
 		t.Errorf("Expected 'Hello, this is a direct response.', got: %s", result.Text)
 	}
 
-	// 验证历史中只有 system、user 和 assistant 消息
 	if len(result.History) != 3 {
 		t.Errorf("Expected 3 messages in history, got: %d", len(result.History))
 	}
 }
 
-// TestRunAgentLoop_ContextCancellation 测试 context 取消后的行为
 func TestRunAgentLoop_ContextCancellation(t *testing.T) {
-	// 创建一个立即取消的 context
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // 立即取消
+	cancel()
 
 	blockingAdapter := newBlockingAdapter("run_bash", "run bash command")
 
@@ -413,18 +379,15 @@ func TestRunAgentLoop_ContextCancellation(t *testing.T) {
 		AgentName:    "cancel-test",
 	}
 
-	// context 已取消，工具调用应该立即失败
 	_, err := RunAgentLoop(ctx, cfg)
 	if err == nil {
 		t.Error("Expected error due to context cancellation, got nil")
 	}
 }
 
-// TestRunAgentLoop_MaxStepsExceeded 测试超出最大步骤限制
 func TestRunAgentLoop_MaxStepsExceeded(t *testing.T) {
 	ctx := context.Background()
 
-	// 创建 mock LLM，一直返回 tool_call，永不返回文本
 	mock := &mockLLM{
 		responses: []*llm.Response{
 			{
@@ -499,12 +462,9 @@ func TestRunAgentLoop_MaxStepsExceeded(t *testing.T) {
 	}
 }
 
-// TestRunAgentLoop_NilUsageEstimatesTokens 测试当 LLM 返回 Usage==nil 时，
-// ai_response 事件仍发布带估算 usage 的 metadata（确保 dashboard 能统计子 agent token）
 func TestRunAgentLoop_NilUsageEstimatesTokens(t *testing.T) {
 	ctx := context.Background()
 
-	// Mock LLM 返回 Usage==nil（模拟本地模型不返回 usage）
 	mock := &mockLLM{
 		responses: []*llm.Response{
 			{
@@ -513,12 +473,10 @@ func TestRunAgentLoop_NilUsageEstimatesTokens(t *testing.T) {
 						Content: "这是一条测试回复内容",
 					},
 				},
-				// Usage 为 nil，模拟本地模型
 			},
 		},
 	}
 
-	// 使用 MessageDispatcher + legacy consumer 捕获事件
 	dispatcher := messaging.NewMessageDispatcher(10000)
 	consumer := &eventCapturingConsumer{arrived: make(chan struct{}, 64)}
 	dispatcher.RegisterConsumer(consumer)
@@ -541,13 +499,11 @@ func TestRunAgentLoop_NilUsageEstimatesTokens(t *testing.T) {
 		t.Fatalf("RunAgentLoop returned error: %v", err)
 	}
 
-	// dispatcher 在独立 goroutine 上回调 consumer：等到事件出现再断言，而不是睡固定的 50ms
 	ev := consumer.waitFor("ai_response", 2*time.Second)
 	if ev == nil {
 		t.Fatal("Expected ai_response event to be published with usage metadata")
 	}
 
-	// 验证发布了 ai_response 事件且带 usage metadata
 	if ev.Metadata == nil {
 		t.Fatal("ai_response event should have non-nil metadata")
 	}
@@ -559,7 +515,6 @@ func TestRunAgentLoop_NilUsageEstimatesTokens(t *testing.T) {
 	if !ok {
 		t.Fatalf("usage should be a map, got %T", usageData)
 	}
-	// 验证估算值 > 0
 	promptTokens, ok := usageMap["prompt_tokens"]
 	if !ok {
 		t.Fatal("usage should contain 'prompt_tokens'")
@@ -592,7 +547,6 @@ func TestRunAgentLoop_NilUsageEstimatesTokens(t *testing.T) {
 	if completionFloat <= 0 {
 		t.Errorf("completion_tokens should be > 0, got %v", completionTokens)
 	}
-	// 验证 estimated 标记
 	estimated, ok := usageMap["estimated"]
 	if !ok {
 		t.Fatal("usage should contain 'estimated' key")
@@ -602,8 +556,6 @@ func TestRunAgentLoop_NilUsageEstimatesTokens(t *testing.T) {
 	}
 }
 
-// eventCapturingConsumer 捕获所有事件，用于测试。
-// Consume 由 dispatcher 的 goroutine 调用，读写共享切片必须过锁。
 type eventCapturingConsumer struct {
 	mu      sync.Mutex
 	events  []*messaging.MessageEvent
@@ -621,7 +573,6 @@ func (c *eventCapturingConsumer) Consume(event *messaging.MessageEvent) error {
 	return nil
 }
 
-// waitFor 等到第一个指定类型的事件；超时返回 nil（不静默通过，调用方按缺失处理）。
 func (c *eventCapturingConsumer) waitFor(evType string, timeout time.Duration) *messaging.MessageEvent {
 	deadline := time.Now().Add(timeout)
 	for {
@@ -643,13 +594,6 @@ func (c *eventCapturingConsumer) waitFor(evType string, timeout time.Duration) *
 	}
 }
 
-// ─── Rollout 终止事件 ─────────────────────────────────────────────────────────
-
-// TestRunAgentLoop_WritesTerminalEventWithoutOnAgentExit 回归：终止事件必须无条件落盘。
-//
-// task_complete/turn_aborted 的写入此前被包在 `cfg.OnAgentExit != nil` 分支内，未挂该
-// hook 的运行一条都不写——存量 rollout 里 146 个可读文件有 89 个因此缺失终止事件，
-// 恢复侧无从判断会话是正常结束还是被切断（RolloutInfo.FinishState 只能退报 Unknown）。
 func TestRunAgentLoop_WritesTerminalEventWithoutOnAgentExit(t *testing.T) {
 	w, err := memory.NewRolloutWriter("terminal-event-agent", "task-terminal-event", "terminal-event-test")
 	if err != nil || !w.Enabled() {
@@ -665,7 +609,6 @@ func TestRunAgentLoop_WritesTerminalEventWithoutOnAgentExit(t *testing.T) {
 		MaxSteps:     2,
 		StopOnFinish: true,
 		AgentName:    "terminal-event-agent",
-		// OnAgentExit 故意不设置：这正是此前漏写终止事件的场景
 	}
 	_, runErr := RunAgentLoop(ctx, cfg)
 	w.Close()
@@ -686,12 +629,6 @@ func TestRunAgentLoop_WritesTerminalEventWithoutOnAgentExit(t *testing.T) {
 	}
 }
 
-// TestRunAgentLoop_RecordsAbortedOnMaxSteps 回归：跑满 max steps 的运行必须记
-// turn_aborted，而不是 task_complete。
-//
-// 终止分类此前只看 agentErr（仅覆盖 panic 与 OnAgentExit hook 失败）；步数耗尽走的是
-// 正常 return + retErr 路径，于是被误记成"完成"。恢复侧 RolloutInfo.FinishState 据此
-// 把中断会话判为 FinishComplete，TUI 因此不再提示断点续跑。
 func TestRunAgentLoop_RecordsAbortedOnMaxSteps(t *testing.T) {
 	w, err := memory.NewRolloutWriter("max-steps-agent", "task-max-steps", "terminal-event-test")
 	if err != nil || !w.Enabled() {

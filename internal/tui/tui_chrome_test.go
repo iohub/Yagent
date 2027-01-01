@@ -10,8 +10,6 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// chromeTestModel 构造一个可以完整跑 View() 的模型：输入框、viewport 与
-// 生产环境同源（newTaskInput / bindViewportHooks），只是不接后端。
 func chromeTestModel(t *testing.T, w, h int) *model {
 	t.Helper()
 	InitLangManager()
@@ -27,8 +25,6 @@ func chromeTestModel(t *testing.T, w, h int) *model {
 	return m
 }
 
-// seedLog 往正文里灌一段纯文本日志。虚拟化之后 viewport 只显示可见区间，
-// 内容必须走"条目 → 排版块 → 行索引"这条唯一的路，不能再直接塞 viewport。
 func seedLog(m *model, text string) {
 	m.logEntries = append(m.logEntries, logEntry{eventType: "thinking", content: text})
 	m.contentParts = append(m.contentParts, text)
@@ -36,8 +32,6 @@ func seedLog(m *model, text string) {
 	m.bodySync()
 }
 
-// TestStatusBar_WidthIsExact 覆盖窄到宽的终端：状态栏必须恒等于 termWidth，
-// 否则会与 viewport/滚动条拼接错位（多出来的行会让整屏抖动）。
 func TestStatusBar_WidthIsExact(t *testing.T) {
 	for _, w := range []int{30, 40, 60, 80, 100, 120, 160, 200, 240} {
 		for _, mode := range []struct {
@@ -72,7 +66,6 @@ func TestStatusBar_WidthIsExact(t *testing.T) {
 	}
 }
 
-// TestStatusBar_ModeSemantics NORMAL 与 INSERT 必须各自出现在对应模式下。
 func TestStatusBar_ModeSemantics(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 
@@ -89,7 +82,6 @@ func TestStatusBar_ModeSemantics(t *testing.T) {
 	}
 }
 
-// TestStatusBar_SearchProgress 活动搜索要在状态栏里报出 [当前/总数]。
 func TestStatusBar_SearchProgress(t *testing.T) {
 	m := chromeTestModel(t, 160, 40)
 	seedLog(m, "alpha\nbeta gamma\ndelta gamma\nzeta")
@@ -111,7 +103,6 @@ func TestStatusBar_SearchProgress(t *testing.T) {
 	}
 }
 
-// TestPanelChrome_RowsAlign 面板的顶边框、正文、底边框必须同宽且圆角成对。
 func TestPanelChrome_RowsAlign(t *testing.T) {
 	for _, w := range []int{42, 60, 80, 100, 120, 160, 200} {
 		m := chromeTestModel(t, w, 40)
@@ -153,8 +144,6 @@ func TestPanelChrome_RowsAlign(t *testing.T) {
 	}
 }
 
-// TestCmdline_VisibleBuffer 是本次改动的核心回归点：以前 NORMAL 模式下
-// commandBuffer 完全不渲染，用户是在盲打。
 func TestCmdline_VisibleBuffer(t *testing.T) {
 	m := chromeTestModel(t, 100, 40)
 	m.commandMode = true
@@ -185,7 +174,6 @@ func TestCmdline_VisibleBuffer(t *testing.T) {
 	}
 }
 
-// TestCmdline_HistoryRecall ↑ 召回上一条命令，走回最新时恢复草稿。
 func TestCmdline_HistoryRecall(t *testing.T) {
 	m := chromeTestModel(t, 100, 40)
 	m.commandMode = true
@@ -208,7 +196,6 @@ func TestCmdline_HistoryRecall(t *testing.T) {
 	}
 }
 
-// TestCmdline_BackspaceIsRuneSafe 中文命令里退格不能切坏半个字符。
 func TestCmdline_BackspaceIsRuneSafe(t *testing.T) {
 	m := chromeTestModel(t, 100, 40)
 	m.commandMode = true
@@ -232,7 +219,6 @@ func TestCmdline_BackspaceIsRuneSafe(t *testing.T) {
 		t.Errorf("after two backspaces: %q, want /", m.commandBuffer)
 	}
 
-	// 只剩前缀时再退一次即关闭命令行。
 	step()
 	if m.commandBuffer != "" {
 		t.Errorf("third backspace should close the cmdline, got %q", m.commandBuffer)
@@ -248,8 +234,6 @@ func utf8Valid(s string) bool {
 	return true
 }
 
-// keyMsgFor 构造按键消息：特殊键走 Code，可打印字符同时带上 Text，
-// 与真实终端送进来的形状一致（handleCmdlineKey 读的就是 msg.Key().Text）。
 func keyMsgFor(key string) tea.KeyMsg {
 	switch key {
 	case "esc":
@@ -264,8 +248,6 @@ func keyMsgFor(key string) tea.KeyMsg {
 	}
 }
 
-// TestView_ExactHeight 是整屏的总闸门：View() 的行数必须正好等于终端高度，
-// computeFooterHeight 与 View 的 footer 拼接只要差一行就会在这里暴露。
 func TestView_ExactHeight(t *testing.T) {
 	sizes := []struct{ w, h int }{
 		{24, 20}, {30, 20}, {42, 20}, {60, 24}, {80, 24},
@@ -313,7 +295,6 @@ func truncateForTest(s string) string {
 	return strings.Join(lines[:40], "\n") + "\n...(truncated)"
 }
 
-// TestEditorCursorCoordinate 面板右上角要报出输入框的 行:列。
 func TestEditorCursorCoordinate(t *testing.T) {
 	m := chromeTestModel(t, 100, 40)
 	m.input.SetValue("first\nsecond")
@@ -331,7 +312,6 @@ func TestEditorCursorCoordinate(t *testing.T) {
 	}
 }
 
-// TestHintBar_FitsAndDegrades 提示条放不进窄面板时要整段丢弃而不是溢出。
 func TestHintBar_FitsAndDegrades(t *testing.T) {
 	hints := "j/k 滚动 · u/d 半页 · gg/G 首尾 · / 搜索 · : 命令 · i 编辑"
 	for _, budget := range []int{10, 20, 30, 40, 60, 80, 120} {
@@ -345,10 +325,8 @@ func TestHintBar_FitsAndDegrades(t *testing.T) {
 	}
 }
 
-// TestSearch_JumpsAndCycles /pattern 要真的跳过去，n/N 在命中间循环。
 func TestSearch_JumpsAndCycles(t *testing.T) {
 	m := chromeTestModel(t, 100, 20)
-	// 让命中行落在初始视野之外，才能验证"跳转"确实发生了。
 	var b strings.Builder
 	for i := 0; i < 60; i++ {
 		if i == 45 {
@@ -364,7 +342,6 @@ func TestSearch_JumpsAndCycles(t *testing.T) {
 	if len(m.searchLines) != 1 {
 		t.Fatalf("expected exactly one match, got %v", m.searchLines)
 	}
-	// 行号是**绝对行号**（含正文头部），所以断言"这一行确实是命中处"而不是某个数字。
 	line := m.searchLines[0]
 	text := m.bodyText(0, m.bodyTotalLines())
 	if got := stripANSI(sliceBodyLines(text, line, 1)); !strings.Contains(got, "needle") {
@@ -373,7 +350,6 @@ func TestSearch_JumpsAndCycles(t *testing.T) {
 	if line < m.body.top || line >= m.body.top+m.bodyHeight() {
 		t.Errorf("match should be scrolled into view, top=%d line=%d", m.body.top, line)
 	}
-	// 高亮回调拿到的是**窗口内**行号，命中记的是绝对行号：换算错了就是给错行上色。
 	probe := "x"
 	if got, want := m.searchLineStyle(line-m.body.top).Render(probe), searchCurrentStyle.Render(probe); got != want {
 		t.Errorf("命中行 %d（窗口第 %d 行）没拿到高亮样式：got=%q want=%q", line, line-m.body.top, got, want)
@@ -388,8 +364,6 @@ func TestSearch_JumpsAndCycles(t *testing.T) {
 	}
 }
 
-// TestSearch_StripANSIBeforeMatching 直接对带转义的原文匹配会让 "38"、"0m"
-// 命中颜色码，所以匹配前必须 strip。
 func TestSearch_StripANSIBeforeMatching(t *testing.T) {
 	m := chromeTestModel(t, 100, 20)
 	colored := lipgloss.NewStyle().Foreground(lipgloss.Color("39")).Render("plain text")
@@ -406,9 +380,6 @@ func TestSearch_StripANSIBeforeMatching(t *testing.T) {
 	}
 }
 
-// TestSearch_HighlightWired 命中行必须真的带上背景转义。
-// viewport.SetHighlights 走不了（它按 ansi.Strip 后的字节位解析却用原文判行），
-// 所以我们自己用 StyleLineFunc 上色 —— 这条测试就是那个选择的回归闸门。
 func TestSearch_HighlightWired(t *testing.T) {
 	m := chromeTestModel(t, 100, 34)
 	seedLog(m, "alpha\nbeta needle\ngamma\ndelta\nepsilon\nzeta needle\neta")
@@ -441,7 +412,6 @@ func TestSearch_HighlightWired(t *testing.T) {
 	}
 }
 
-// TestSearch_NoMatchReports 无命中要给出去得知的提示，而不是静默。
 func TestSearch_NoMatchReports(t *testing.T) {
 	m := chromeTestModel(t, 100, 34)
 	seedLog(m, "alpha\nbeta\ngamma")
@@ -456,8 +426,6 @@ func TestSearch_NoMatchReports(t *testing.T) {
 	}
 }
 
-// TestSearch_RefreshesAfterContentChange 流式输出插入新行会让旧行号失效，
-// 命中表必须跟着重算。
 func TestSearch_RefreshesAfterContentChange(t *testing.T) {
 	m := chromeTestModel(t, 100, 20)
 	seedLog(m, "alpha\nbeta\ngamma")
@@ -467,7 +435,6 @@ func TestSearch_RefreshesAfterContentChange(t *testing.T) {
 		t.Fatalf("initial match = %v, want exactly one", m.searchLines)
 	}
 
-	// 新内容接在正文后面：旧行号会失效，命中表必须跟着重算。
 	seedLog(m, "intro\nintro2\nalpha\nbeta\ngamma")
 	m.syncSearchMatches()
 	text := m.bodyText(0, m.bodyTotalLines())
@@ -481,7 +448,6 @@ func TestSearch_RefreshesAfterContentChange(t *testing.T) {
 	}
 }
 
-// TestNormalMode_CountScroll 数字前缀要按倍数滚动。
 func TestNormalMode_CountScroll(t *testing.T) {
 	m := chromeTestModel(t, 100, 20)
 	m.commandMode = true
@@ -509,8 +475,6 @@ func TestNormalMode_CountScroll(t *testing.T) {
 	}
 }
 
-// TestNormalMode_GotoTop gg 必须把正文拉回开头：虚拟化之后 viewport 自己的游标恒为 0，
-// 只调 viewport.GotoTop() 的话 body.top 原地不动，症状就是"按 gg 没有任何反应"。
 func TestNormalMode_GotoTop(t *testing.T) {
 	m := chromeTestModel(t, 100, 20)
 	m.commandMode = true
@@ -530,13 +494,11 @@ func TestNormalMode_GotoTop(t *testing.T) {
 	if m.body.top != 0 {
 		t.Errorf("gg left body.top at %d, want 0", m.body.top)
 	}
-	// 光标归零还不够：窗口必须真的重新喂给 viewport，否则屏幕仍停在尾部。
 	if m.body.renderedTop != 0 {
 		t.Errorf("viewport still shows the window from row %d, want the head of the transcript", m.body.renderedTop)
 	}
 }
 
-// TestNormalMode_EditablesOnlyInCmdline 普通模式下随手敲的字母不该攒进 buffer。
 func TestNormalMode_PrintableDoesNotPolluteBuffer(t *testing.T) {
 	m := chromeTestModel(t, 100, 20)
 	m.commandMode = true
@@ -554,7 +516,6 @@ func TestNormalMode_PrintableDoesNotPolluteBuffer(t *testing.T) {
 	}
 }
 
-// TestEditMode_EscEntersNormalMode Esc 是进入普通模式的主路径。
 func TestEditMode_EscEntersNormalMode(t *testing.T) {
 	m := chromeTestModel(t, 100, 20)
 	seedLog(m, "line\n")
@@ -564,7 +525,6 @@ func TestEditMode_EscEntersNormalMode(t *testing.T) {
 		t.Error("esc in edit mode should enter NORMAL mode")
 	}
 
-	// 补全展开时 Esc 先收起补全，不能越级改模式。
 	m.commandMode = false
 	m.skillAutoComplete = true
 	m.skillSuggestions = []completionItem{{name: "demo", kind: completionCmd}}
@@ -577,8 +537,6 @@ func TestEditMode_EscEntersNormalMode(t *testing.T) {
 	}
 }
 
-// TestView_ExactHeightWithPanels 时间线浮层、token 面板、右侧 dashboard
-// 都会改写 footer 的行数——computeFooterHeight 重写后必须在这几种组合下都对得上。
 func TestView_ExactHeightWithPanels(t *testing.T) {
 	variants := []struct {
 		name  string
@@ -611,8 +569,6 @@ func TestView_ExactHeightWithPanels(t *testing.T) {
 			m.outputTokens = 120000
 			m.dashboardCollapsed = false
 		}},
-		// ⧉ 压缩段：w=100 时走底部面板那 1 行摘要，w>=120 时走侧栏整块。
-		// 两条路都必须让 View() 的行数恰好等于终端高度（AGENTS.md §11 坑 7）。
 		{"compress-block", func(m *model) {
 			m.taskRunning = true
 			m.inputTokens = 500000
@@ -634,9 +590,6 @@ func TestView_ExactHeightWithPanels(t *testing.T) {
 			m.errMsg = "project dir is not writable"
 			m.setInfoMsg("cannot switch model while running")
 		}},
-		// 分组版斜杠补全面板：两组都在 → 两行组头 + 条目 + 提示行。
-		// 这里的高度契约与 renderSkillSuggestions 的实际行数必须对得上，
-		// 否则整屏行数就不是 sz.h（AGENTS.md 硬约束 3）。
 		{"slash-completion", func(m *model) {
 			m.skillAutoComplete = true
 			m.skillSuggestions = []completionItem{
@@ -678,7 +631,6 @@ func TestView_ExactHeightWithPanels(t *testing.T) {
 	}
 }
 
-// compressFixture 是给 chrome/footer 测试用的三档压缩记录：够填满阶梯的每一行。
 func compressFixture() compressStats {
 	return compressStats{
 		tiers: [compressTierCount]tierStat{
@@ -695,7 +647,6 @@ func compressFixture() compressStats {
 	}
 }
 
-// TestChrome_InfoLineRenders infoMsg 过去只被写入、从不渲染。
 func TestChrome_InfoLineRenders(t *testing.T) {
 	m := chromeTestModel(t, 100, 40)
 	if m.renderInfoLine() != "" {
@@ -711,7 +662,6 @@ func TestChrome_InfoLineRenders(t *testing.T) {
 	}
 }
 
-// tabTestModel 带会话 tab 的模型：tab 行右端的键帽组只在有 tab 时才渲染。
 func tabTestModel(t *testing.T, w, h int) *model {
 	t.Helper()
 	m := chromeTestModel(t, w, h)
@@ -720,7 +670,6 @@ func tabTestModel(t *testing.T, w, h int) *model {
 	return m
 }
 
-// TestTabBar_GlobalKeycaps 模型/路由的提示挂在 tab 行右端，与 ctrl+t、alt+w 同行。
 func TestTabBar_GlobalKeycaps(t *testing.T) {
 	m := tabTestModel(t, 140, 40)
 	row := stripANSI(m.renderTabBar())
@@ -730,7 +679,6 @@ func TestTabBar_GlobalKeycaps(t *testing.T) {
 		}
 	}
 
-	// dashboard 没画出来时（无用量）alt+d 也补位；面板自己的标题栏一旦可见就不重复报。
 	if !strings.Contains(row, "alt+d") {
 		t.Errorf("tab row should advertise alt+d while the dashboard is hidden, got %q", row)
 	}
@@ -740,7 +688,6 @@ func TestTabBar_GlobalKeycaps(t *testing.T) {
 	}
 }
 
-// TestTabBar_KeycapsDegradeByPrefix 空间不够时从尾部丢，不能出现"少了前面的键、留着后面的键"。
 func TestTabBar_KeycapsDegradeByPrefix(t *testing.T) {
 	order := []string{"ctrl+t", "alt+w", "alt+m", "alt+r", "alt+d"}
 	for _, w := range []int{40, 60, 80, 100, 120, 140, 200} {
@@ -763,7 +710,6 @@ func TestTabBar_KeycapsDegradeByPrefix(t *testing.T) {
 	}
 }
 
-// TestTabBar_WidthMatrix tab 行必须恒为 1 行且不超过终端宽度。
 func TestTabBar_WidthMatrix(t *testing.T) {
 	for _, w := range []int{30, 40, 60, 80, 100, 120, 160, 200, 240} {
 		m := tabTestModel(t, w, 40)
@@ -777,8 +723,6 @@ func TestTabBar_WidthMatrix(t *testing.T) {
 	}
 }
 
-// TestStatusBar_CarriesNoKeyHints 底部栏只剩模式与运行时信息：快捷键提示分别属于
-// tab 行和面板底边框，写在这里就又是重复广告。
 func TestStatusBar_CarriesNoKeyHints(t *testing.T) {
 	m := tabTestModel(t, 140, 40)
 	m.currentProvider = "siliconflow"
@@ -805,15 +749,10 @@ func TestStatusBar_CarriesNoKeyHints(t *testing.T) {
 	}
 }
 
-// TestPanelHints_CtrlLOrdering ctrl+l 挂在面板底边框：编辑面板里排在
-// ctrl+h 之前，命令行里排在最后一个动作 i 之后 —— 两处都保证窄面板从尾部丢弃时
-// 先掉帮助/动作提示、留住视图开关。
 func TestPanelHints_CtrlLOrdering(t *testing.T) {
 	prev := langManager.currentLang
 	t.Cleanup(func() { langManager.SetLanguage(prev) })
 
-	// 提示栏是 " · " 分隔的键帽段，说明文字才是翻译内容 —— 只按键帽比较顺序，
-	// 不钉措辞（措辞是装饰性的，改词不该红）。
 	keycaps := func(s string) []string {
 		var caps []string
 		for _, seg := range strings.Split(s, "·") {
@@ -855,8 +794,6 @@ func TestPanelHints_CtrlLOrdering(t *testing.T) {
 	}
 }
 
-// TestDashboard_ActivityChainsEvents 侧边 dashboard 的 Activity 段既没有进度动画
-// 也没有 "running" 文字（进度条在底部栏），只把事件按 git timeline 那样串起来。
 func TestDashboard_ActivityChainsEvents(t *testing.T) {
 	m := chromeTestModel(t, 140, 40)
 	m.taskRunning = true
@@ -876,7 +813,6 @@ func TestDashboard_ActivityChainsEvents(t *testing.T) {
 	if strings.Contains(dash, "running") {
 		t.Errorf("dashboard should not spell out a running label, got:\n%s", dash)
 	}
-	// 脊柱：节点之间必须有连线，且两个工具名都在。
 	if !strings.Contains(dash, "\n│  │") {
 		t.Errorf("dashboard should chain the two events with a connector, got:\n%s", dash)
 	}
@@ -886,8 +822,6 @@ func TestDashboard_ActivityChainsEvents(t *testing.T) {
 		}
 	}
 
-	// 高度不足会截断时间线，截断处不能留下半截连线（孤立的 │ 紧贴 ctrl+l 提示）。
-	// 宽松高度下先确认提示确实渲染了，否则下面的断言会是空跑。
 	if !strings.Contains(dash, "ctrl+l") {
 		t.Errorf("dashboard should show the detail hint at height 20, got:\n%s", dash)
 	}
@@ -904,7 +838,6 @@ func TestDashboard_ActivityChainsEvents(t *testing.T) {
 		}
 	}
 
-	// 动画没有整体消失：底部栏仍给出进度条。
 	m.currentAgent = "Director"
 	if bar := m.renderAirlineStatusBar(); !strings.ContainsAny(bar, "░▒█") {
 		t.Errorf("status bar should still carry the progress animation:\n%s",

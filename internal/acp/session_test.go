@@ -9,7 +9,6 @@ import (
 	"yagent/internal/messaging"
 )
 
-// updateKind 给一条 SessionUpdate 起个便于断言的名字（联合类型只能按成员判）。
 func updateKind(u acpsdk.SessionUpdate) string {
 	switch {
 	case u.AgentMessageChunk != nil:
@@ -33,7 +32,6 @@ func updateKind(u acpsdk.SessionUpdate) string {
 	}
 }
 
-// updateText 取出一行正文（agent_message_chunk / agent_thought_chunk）。
 func updateText(u acpsdk.SessionUpdate) string {
 	switch {
 	case u.AgentMessageChunk != nil && u.AgentMessageChunk.Content.Text != nil:
@@ -62,9 +60,6 @@ func TestEventToUpdateMapping(t *testing.T) {
 		wantText     string
 		wantStreamed bool
 	}{
-		// ai_chunk 不再走 eventToUpdate：它要跨 chunk 缓冲 <thought> 块，是有状态处理，
-		// 入口在 HandleEvent 的 handleChunk + thoughtStreamFilter；"子 Agent 的 chunk 丢弃"、
-		// "空 chunk 丢弃"这两条判据原样搬到了那里，由 TestHandleEventChunkFilter 钉住。
 		{
 			name:   "director 的 thinking 转成 agent_thought_chunk 且不置流式标记",
 			evt:    chunkEvent("thinking", "director", "想一下"),
@@ -176,7 +171,6 @@ func TestToolCallEvents(t *testing.T) {
 		t.Errorf("rawInput = %q，期望原样的 JSON 对象", got)
 	}
 
-	// tool_call_result：完成态 + 正文内容
 	result := messaging.NewMessageEvent("tool_call_result", map[string]interface{}{
 		"tool_name":    "read_file",
 		"result":       "package main",
@@ -201,7 +195,6 @@ func TestToolCallEvents(t *testing.T) {
 		t.Errorf("结果正文 = %q，期望 package main", got)
 	}
 
-	// 缺 tool_call_id 的两条事件都丢弃（没有 id 就没法把 start 与 result 对上）
 	for _, typ := range []string{"tool_call_start", "tool_call_result"} {
 		evt := messaging.NewMessageEvent(typ, map[string]interface{}{
 			"tool_name": "read_file", "result": "x", "arguments": "{}",
@@ -339,9 +332,6 @@ func TestBlocksToText(t *testing.T) {
 	}
 }
 
-// syncUpdates 用一次 Initialize 往返当屏障：客户端收到响应之前会先处理完此前已入队的
-// session/update 通知（SDK 的 notificationWatermark），这样紧跟其后断言 updates 才稳定 ——
-// 通知是异步入队分发的，agent 侧写完返回时客户端回调可能还没跑。
 func syncUpdates(t *testing.T, h *testHarness) {
 	t.Helper()
 	if _, err := h.conn.Initialize(t.Context(), acpsdk.InitializeRequest{ProtocolVersion: 1}); err != nil {
@@ -349,15 +339,12 @@ func syncUpdates(t *testing.T, h *testHarness) {
 	}
 }
 
-// TestHandleEventChunkFilter 钉住 ai_chunk 在 HandleEvent 里的分流与流式出口：
-// 只认 director 的 chunk、空 chunk 丢弃、<thought> 块跨 chunk 缓冲到闭合才渲染成
-// markdown（原始标签一个字节都不许漏给客户端）。
 func TestHandleEventChunkFilter(t *testing.T) {
-	h := newTestHarness(t, fakeRunner{}) // 本用例只喂事件、不跑 Prompt，Runner 不会被动用
+	h := newTestHarness(t, fakeRunner{})
+
 	s := newSession("sess_chunk", t.TempDir(), h.agent)
 	s.resetTurn()
 
-	// 子 Agent 的 chunk 丢弃：不进过滤器、不发更新、不置流式标记
 	s.HandleEvent(chunkEvent("ai_chunk", "Coding", "<thought>goal: 子 Agent 的块"))
 	if s.streamedThisTurn() {
 		t.Errorf("子 Agent 的 chunk 不该置流式标记")
@@ -367,7 +354,6 @@ func TestHandleEventChunkFilter(t *testing.T) {
 		t.Fatalf("子 Agent 的 chunk 不该发出更新，实际 %d 条", n)
 	}
 
-	// director 的 <thought> 块跨 chunk：闭合前全在缓冲里，一个字节都不发
 	s.HandleEvent(chunkEvent("ai_chunk", directorAgentName, "<thought>goal: 目标"))
 	if s.streamedThisTurn() {
 		t.Errorf("全被缓冲时不该置流式标记（置了会吞掉收尾补发）")
@@ -377,7 +363,6 @@ func TestHandleEventChunkFilter(t *testing.T) {
 		t.Fatalf("未闭合的 <thought> 块不该发更新（否则半截标签就泄漏了），实际 %d 条", n)
 	}
 
-	// 闭合标签 + 正文：块渲染成引用块，正文原样跟上（块后补空行）
 	s.HandleEvent(chunkEvent("ai_chunk", directorAgentName, "</thought>正文"))
 	syncUpdates(t, h)
 	updates := h.client.lastUpdates()
@@ -400,7 +385,6 @@ func TestHandleEventChunkFilter(t *testing.T) {
 		t.Errorf("发出过正文后应当置流式标记")
 	}
 
-	// 新一轮：空 chunk 与空思考块都丢弃（发了空 chunk 会置流式标记，收尾那条唯一正文就补不出来）
 	s.resetTurn()
 	s.HandleEvent(chunkEvent("ai_chunk", directorAgentName, ""))
 	s.HandleEvent(chunkEvent("ai_chunk", directorAgentName, "<thought>   </thought>"))
@@ -414,7 +398,6 @@ func TestHandleEventChunkFilter(t *testing.T) {
 }
 
 func TestTruncateBytesKeepsUTF8Intact(t *testing.T) {
-	// 每个汉字 3 字节：截到 4 字节时必须退到第一个完整字符之后，不能切出半个字。
 	s := "中文字符"
 	got := truncateBytes(s, 4)
 	if !strings.HasPrefix(got, "中") {

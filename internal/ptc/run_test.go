@@ -6,18 +6,9 @@ import (
 	"testing"
 )
 
-// 本文件是 run.go 六个高层函数的直接单测。
 //
-// 之前只有 CheckSource 有测试：WriteScript / EditScript / ReadScript / RunScript 全包着
-// flock + 加固路径 + 校验缓存 + 子进程协议，一条都没被单独验过 —— 谁把 base_sha256 的
-// 比对顺序写反、谁把 ReadScript 的行号去掉，都不会有测试变红。
 //
-// 两个纪律：
-//   - 每个用例先 testRoot(t) 把脚本根挪到 t.TempDir()（真实 /tmp/ptc 不允许被测试写）；
-//   - testRoot 改的是包内 var rootDir，所以本包用例一律不 t.Parallel。
 
-// runTestScript 能过 L0–L5，且会回调两次 read_file 再 emit 聚合结果：
-// 两次调用既是「脚本真的能回调工具」的证明，也是 stats.tool_calls 的取值来源。
 const runTestScript = `from ptc import emit, read_file
 
 def main() -> None:
@@ -26,8 +17,6 @@ def main() -> None:
     emit({"lines": a["lines"] + b["lines"], "tools": 2})
 `
 
-// runBadScript 的字段名不在 read_file 的 output schema 里（没有 warnings），
-// 用来钉住「静态校验不过的脚本一个字节都不许执行」。
 const runBadScript = `from ptc import emit, read_file
 
 def main() -> None:
@@ -35,9 +24,6 @@ def main() -> None:
     emit({"lines": r["warnings"]})
 `
 
-// TestWriteScriptRejectsOverwriteWithoutFlag 钉住 ptc_write 的两段语义：
-// 已存在且 overwrite=false → Exists（引导改用 ptc_edit，而不是悄悄覆盖）；
-// overwrite=true → 写入并换出新的 sha256。
 func TestWriteScriptRejectsOverwriteWithoutFlag(t *testing.T) {
 	testRoot(t)
 	requireRunner(t)
@@ -70,8 +56,6 @@ func TestWriteScriptRejectsOverwriteWithoutFlag(t *testing.T) {
 	}
 }
 
-// TestEditScriptStaleBaseIsRejected 钉住 base_sha256 的乐观锁：拿旧 sha 改必须是 Stale，
-// 而且文件一个字节都不许动（宁可让模型先 ptc_read，也不能拿旧内容改错地方）。
 func TestEditScriptStaleBaseIsRejected(t *testing.T) {
 	testRoot(t)
 	requireRunner(t)
@@ -104,8 +88,6 @@ func TestEditScriptStaleBaseIsRejected(t *testing.T) {
 	}
 }
 
-// TestEditScriptAppliesFixAndRechecks：唯一命中的 find/replace 生效、应用条数、diff、
-// 新 sha256 与紧接着的校验结果都要一起变。
 func TestEditScriptAppliesFixAndRechecks(t *testing.T) {
 	testRoot(t)
 	requireRunner(t)
@@ -143,8 +125,6 @@ func TestEditScriptAppliesFixAndRechecks(t *testing.T) {
 	}
 }
 
-// TestReadScriptIsNumberedAndCarriesSHA：ptc_read 的回执必须自带行号与当前 sha256
-// （下一次 ptc_edit 的 base_sha256 全靠它），窗口化时 TotalLines/Truncated 也要对。
 func TestReadScriptIsNumberedAndCarriesSHA(t *testing.T) {
 	testRoot(t)
 	requireRunner(t)
@@ -184,8 +164,6 @@ func TestReadScriptIsNumberedAndCarriesSHA(t *testing.T) {
 	}
 }
 
-// TestRunScriptWithFakePort 是 ptc_run 的主路径：脚本回调两次工具、把两次结果聚合成一条
-// emit。统计由宿主侧自己数（不信 runner 自报），所以 ToolCalls 能钉住「脚本真的调了两次」。
 func TestRunScriptWithFakePort(t *testing.T) {
 	testRoot(t)
 	requireRunner(t)
@@ -216,7 +194,6 @@ func TestRunScriptWithFakePort(t *testing.T) {
 	if !ok {
 		t.Fatalf("emitted[0] 不是对象：%T", res.Emitted[0])
 	}
-	// fakePort 的默认答复是 {"content":"hello","lines":3} → 3 + 3 = 6。
 	if lines, _ := obj["lines"].(float64); lines != 6 {
 		t.Errorf("emitted.lines = %v, want 6（两次 read_file 的聚合）", obj["lines"])
 	}
@@ -225,8 +202,6 @@ func TestRunScriptWithFakePort(t *testing.T) {
 	}
 }
 
-// TestRunScriptRefusesUncheckedSource 钉住「未校验的代码永远不跑」（§8）：
-// 校验不过的脚本返回诊断，且工具端口一次都没被回调。
 func TestRunScriptRefusesUncheckedSource(t *testing.T) {
 	testRoot(t)
 	requireRunner(t)

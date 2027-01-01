@@ -14,13 +14,6 @@ import (
 	"yagent/internal/toolspec"
 )
 
-// 本文件守 search_artifact（Phase 2）：字面量/大小写/中文匹配、context_lines 的
-// 0/2/夹到 5、相邻命中上下文去重、200 命中上限、id 限定 vs 全 project 扫描、
-// 无命中文案、错误文本、与 read_artifact 的坐标对齐、[artifact] search_max_tokens
-// 的 token 预算截断，以及 schema 注册与六个 Agent 面的可见性。
-
-// searchArtifactEnv 建一份隔离 artifact root（t.Setenv 只设一次，供多份 artifact 共享）
-// 并返回保存函数。与 saveTestArtifact 的区别：后者的每次调用都会换新 root。
 func searchArtifactEnv(t *testing.T) func(fullText string) string {
 	t.Helper()
 	t.Setenv("YAGENT_ARTIFACT_ROOT", t.TempDir())
@@ -35,7 +28,6 @@ func searchArtifactEnv(t *testing.T) func(fullText string) string {
 	return save
 }
 
-// callSearchArtifact 直接调用 handler（同包，绕过 Adapter.Call 的 JSON 层）。
 func callSearchArtifact(t *testing.T, params map[string]interface{}) string {
 	t.Helper()
 	out, err := executeSearchArtifact(context.Background(), params)
@@ -49,8 +41,6 @@ func callSearchArtifact(t *testing.T, params map[string]interface{}) string {
 	return s
 }
 
-// withSearchMaxTokens 临时设置 [artifact] search_max_tokens（0 = 关闭搜索预算），
-// 测试结束原样恢复两个键。presence 两个键都置真：显式 0 不能被默认值覆盖。
 func withSearchMaxTokens(t *testing.T, tokens int) {
 	t.Helper()
 	prev := config.GlobalArtifact()
@@ -62,7 +52,6 @@ func withSearchMaxTokens(t *testing.T, tokens int) {
 	config.SetGlobalArtifact(cfg, config.ArtifactPresence{Section: true, ReadMaxTokens: true, SearchMaxTokens: true})
 }
 
-// searchFixtureLines 生成 n 行 "line i"，并把第 needleLine（1-based）行替换成 needle。
 func searchFixtureLines(n, needleLine int, needle string) string {
 	lines := make([]string, n)
 	for i := range lines {
@@ -74,8 +63,6 @@ func searchFixtureLines(n, needleLine int, needle string) string {
 	return strings.Join(lines, "\n")
 }
 
-// TestSearchArtifactLiteralCaseInsensitiveAndChinese 字面量匹配：ASCII 大小写不敏感、
-// 中文（非 ASCII）能命中、不是正则。
 func TestSearchArtifactLiteralCaseInsensitiveAndChinese(t *testing.T) {
 	save := searchArtifactEnv(t)
 	id := save("Alpha Beta\n第二行 中文关键词 here\ngamma alpha")
@@ -99,26 +86,21 @@ func TestSearchArtifactLiteralCaseInsensitiveAndChinese(t *testing.T) {
 		t.Errorf("read_artifact continuation hint missing, want %q in:\n%s", footer, out)
 	}
 
-	// 中文（多字节）字面量。
 	out = callSearchArtifact(t, map[string]interface{}{"query": "中文关键词"})
 	if !strings.Contains(out, "> L2: 第二行 中文关键词 here") || !strings.Contains(out, "matches: 1") {
 		t.Errorf("Chinese literal match missing:\n%s", out)
 	}
 
-	// 字面量而不是正则：a.*a 在正文里没有字面出现 → no matches。
 	out = callSearchArtifact(t, map[string]interface{}{"query": "a.*a"})
 	if !strings.Contains(out, "no matches") {
 		t.Errorf("query must be literal (not a regex), got:\n%s", out)
 	}
 }
 
-// TestSearchArtifactContextLines context_lines 的 0 / 默认 2 / 超上限夹到 5 / 负值按 0，
-// 以及 JSON 形态（float64）的入参。
 func TestSearchArtifactContextLines(t *testing.T) {
 	save := searchArtifactEnv(t)
 	save(searchFixtureLines(20, 10, "the NEEDLE is here"))
 
-	// 0：只有命中行，不带任何上下文。
 	out := callSearchArtifact(t, map[string]interface{}{"query": "needle", "context_lines": 0})
 	if !strings.Contains(out, "> L10: the NEEDLE is here") {
 		t.Errorf("hit line missing:\n%s", out)
@@ -129,7 +111,6 @@ func TestSearchArtifactContextLines(t *testing.T) {
 		}
 	}
 
-	// 省略：默认 2 —— 前后各 2 行。
 	out = callSearchArtifact(t, map[string]interface{}{"query": "needle"})
 	for _, want := range []string{"  L8: line 8", "  L9: line 9", "> L10: the NEEDLE is here", "  L11: line 11", "  L12: line 12"} {
 		if !strings.Contains(out, want) {
@@ -142,7 +123,6 @@ func TestSearchArtifactContextLines(t *testing.T) {
 		}
 	}
 
-	// 超过上限：99 夹到 5。
 	out = callSearchArtifact(t, map[string]interface{}{"query": "needle", "context_lines": 99})
 	for _, want := range []string{"  L5: line 5", "  L15: line 15"} {
 		if !strings.Contains(out, want) {
@@ -155,7 +135,6 @@ func TestSearchArtifactContextLines(t *testing.T) {
 		}
 	}
 
-	// 负值按 0。
 	out = callSearchArtifact(t, map[string]interface{}{"query": "needle", "context_lines": -3})
 	for _, absent := range []string{"L9:", "L11:"} {
 		if strings.Contains(out, absent) {
@@ -163,7 +142,6 @@ func TestSearchArtifactContextLines(t *testing.T) {
 		}
 	}
 
-	// JSON 反序列化的 float64 形态也要走通（1 行上下文）。
 	out = callSearchArtifact(t, map[string]interface{}{"query": "needle", "context_lines": float64(1)})
 	for _, want := range []string{"  L9: line 9", "  L11: line 11"} {
 		if !strings.Contains(out, want) {
@@ -175,7 +153,6 @@ func TestSearchArtifactContextLines(t *testing.T) {
 	}
 }
 
-// TestSearchArtifactContextDedup 相邻命中的上下文窗口重叠时，同一行只输出一次。
 func TestSearchArtifactContextDedup(t *testing.T) {
 	save := searchArtifactEnv(t)
 	lines := make([]string, 10)
@@ -187,7 +164,6 @@ func TestSearchArtifactContextDedup(t *testing.T) {
 	save(strings.Join(lines, "\n"))
 
 	out := callSearchArtifact(t, map[string]interface{}{"query": "match at", "context_lines": 2})
-	// 两个命中窗口重叠在 L5（L4 的后文 / L6 的前文）：必须去重成一行。
 	for _, ln := range []string{"L2:", "L3:", "L4:", "L5:", "L6:", "L7:", "L8:"} {
 		if got := strings.Count(out, ln); got != 1 {
 			t.Errorf("%s appears %d times, want exactly 1 (dedupe):\n%s", ln, got, out)
@@ -204,10 +180,9 @@ func TestSearchArtifactContextDedup(t *testing.T) {
 	}
 }
 
-// TestSearchArtifactMatchCap 命中上限 200：达到上限即停并给可操作的截断提示。
 func TestSearchArtifactMatchCap(t *testing.T) {
 	save := searchArtifactEnv(t)
-	withSearchMaxTokens(t, 0) // 关闭 token 预算，专测 200 命中上限
+	withSearchMaxTokens(t, 0)
 
 	lines := make([]string, 250)
 	for i := range lines {
@@ -227,7 +202,6 @@ func TestSearchArtifactMatchCap(t *testing.T) {
 	}
 }
 
-// TestSearchArtifactMatchCapExactNoHint 恰好 200 个命中（没有更多）时不误报截断提示。
 func TestSearchArtifactMatchCapExactNoHint(t *testing.T) {
 	save := searchArtifactEnv(t)
 	withSearchMaxTokens(t, 0)
@@ -247,8 +221,6 @@ func TestSearchArtifactMatchCapExactNoHint(t *testing.T) {
 	}
 }
 
-// TestSearchArtifactIDScopeAndMultiBlocks 全 project 扫描（每份一个块）vs id 限定；
-// 每块块尾各给一条 read_artifact 接力提示。
 func TestSearchArtifactIDScopeAndMultiBlocks(t *testing.T) {
 	save := searchArtifactEnv(t)
 	idA := save("alpha\nneedle in A\ngamma")
@@ -262,7 +234,6 @@ func TestSearchArtifactIDScopeAndMultiBlocks(t *testing.T) {
 		t.Errorf("continuation hints = %d, want 2 (one per block):\n%s", got, out)
 	}
 
-	// id 限定：只扫这一份。
 	out = callSearchArtifact(t, map[string]interface{}{"query": "needle", "id": idA})
 	if !strings.Contains(out, "artifact "+idA+" |") {
 		t.Errorf("id-scoped search missing block for %s:\n%s", idA, out)
@@ -271,14 +242,12 @@ func TestSearchArtifactIDScopeAndMultiBlocks(t *testing.T) {
 		t.Errorf("id-scoped search must not touch other artifacts:\n%s", out)
 	}
 
-	// id 限定 + 无命中：报 no matches 且 searched 1 artifacts。
 	out = callSearchArtifact(t, map[string]interface{}{"query": "not-there-at-all", "id": idA})
 	if !strings.Contains(out, "no matches") || !strings.Contains(out, "searched 1 artifacts") {
 		t.Errorf("id-scoped no-match text wrong:\n%s", out)
 	}
 }
 
-// TestSearchArtifactNoMatches 无命中的可操作文案（含扫描规模）。
 func TestSearchArtifactNoMatches(t *testing.T) {
 	save := searchArtifactEnv(t)
 	save("line one\nline two\nline three")
@@ -290,7 +259,6 @@ func TestSearchArtifactNoMatches(t *testing.T) {
 	}
 }
 
-// TestSearchArtifactNoMatchesEmptyProject 项目里一份 artifact 都没有：不报错，报 0/0。
 func TestSearchArtifactNoMatchesEmptyProject(t *testing.T) {
 	searchArtifactEnv(t)
 	out := callSearchArtifact(t, map[string]interface{}{"query": "zzz"})
@@ -300,7 +268,6 @@ func TestSearchArtifactNoMatchesEmptyProject(t *testing.T) {
 	}
 }
 
-// TestSearchArtifactErrors 错误也以文本返回（模型可自纠）：query 空 / id 非法 / id 不存在。
 func TestSearchArtifactErrors(t *testing.T) {
 	save := searchArtifactEnv(t)
 	id := save("hello world")
@@ -327,17 +294,15 @@ func TestSearchArtifactErrors(t *testing.T) {
 		t.Errorf("not-found text missing:\n%s", out)
 	}
 
-	// 合法 id + 有命中则正常返回（证明上面的错误没有误伤正常路径）。
 	out = callSearchArtifact(t, map[string]interface{}{"query": "hello", "id": id})
 	if !strings.Contains(out, "> L1: hello world") {
 		t.Errorf("valid id search failed:\n%s", out)
 	}
 }
 
-// TestSearchArtifactCoordinatesAlignWithReadArtifact 坐标对齐：search 给出的行号
-// 直接传给 read_artifact(start_line=...) 时，返回的第一行正文就是命中行。
 func TestSearchArtifactCoordinatesAlignWithReadArtifact(t *testing.T) {
-	withReadMaxTokens(t, 2000) // read_artifact 跑在 token 分页档（默认档）
+	withReadMaxTokens(t, 2000)
+
 	save := searchArtifactEnv(t)
 	id := save(searchFixtureLines(30, 17, "the needle is here"))
 
@@ -359,15 +324,11 @@ func TestSearchArtifactCoordinatesAlignWithReadArtifact(t *testing.T) {
 	if len(lines) < 2 {
 		t.Fatalf("read_artifact page has no body:\n%s", page)
 	}
-	// lines[0] 是头部展示行，lines[1] 是第一行正文（行号右对齐宽度 = len("30") = 2）。
 	if got, want := lines[1], "17: the needle is here"; got != want {
 		t.Errorf("first read_artifact body line = %q, want %q (search line number must match read_artifact coordinates)", got, want)
 	}
 }
 
-// TestSearchArtifactTokenBudgetTruncates [artifact] search_max_tokens 的预算保护：
-// 超预算截断并给出「缩小 query / 指定 id / 减小 context_lines」的指引；
-// 显式 0 = 关闭预算（只受 200 命中上限保护）。
 func TestSearchArtifactTokenBudgetTruncates(t *testing.T) {
 	save := searchArtifactEnv(t)
 	lines := make([]string, 80)
@@ -396,7 +357,6 @@ func TestSearchArtifactTokenBudgetTruncates(t *testing.T) {
 		t.Errorf("truncated output too large: %d runes", runes)
 	}
 
-	// 显式 0：关闭预算 → 不截断、80 条命中全出。
 	withSearchMaxTokens(t, 0)
 	out = callSearchArtifact(t, map[string]interface{}{"query": "needle"})
 	if strings.Contains(out, "[truncated:") {
@@ -407,8 +367,6 @@ func TestSearchArtifactTokenBudgetTruncates(t *testing.T) {
 	}
 }
 
-// TestSearchArtifactSchemaRegistered schemas.json 是 schema 的单一事实来源：
-// search_artifact 的 description/parameters 必须在那里登记（query 必填，三个参数齐全）。
 func TestSearchArtifactSchemaRegistered(t *testing.T) {
 	sc, ok := toolspec.GetSchema("search_artifact")
 	if !ok {
@@ -439,15 +397,11 @@ func TestSearchArtifactSchemaRegistered(t *testing.T) {
 	if strings.TrimSpace(sc.Description) == "" {
 		t.Error("search_artifact description 为空")
 	}
-	// 第 51 个工具：description 保持短小（别把常驻 prompt 撑爆）。
 	if len(sc.Description) > 600 {
 		t.Errorf("search_artifact description 太长（%d chars）：工具描述会进 prompt，请精简", len(sc.Description))
 	}
 }
 
-// TestSearchArtifactAvailableOnEveryAgentSurface 六个内建 Agent 面的判据都是
-// d.HasBoard()（与 read_artifact / read_note 同族）：有板即有、无板即无；
-// 且 ResultBudgetExempt 声明在 Spec 上（自己用 search_max_tokens 守预算）。
 func TestSearchArtifactAvailableOnEveryAgentSurface(t *testing.T) {
 	profiles := toolspec.BuiltinProfiles()
 	if len(profiles) < 6 {
@@ -467,7 +421,6 @@ func TestSearchArtifactAvailableOnEveryAgentSurface(t *testing.T) {
 			t.Errorf("profile %q 的工具面缺 search_artifact", p.Agent)
 		}
 	}
-	// 无便签板（BoardID 为空）时与 read_artifact 一样不可用。
 	deps := toolspec.ProfileChat.ProbeDeps()
 	deps.BoardID = ""
 	for _, s := range toolspec.Match(toolspec.ProfileChat, deps) {

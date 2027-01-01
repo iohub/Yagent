@@ -63,7 +63,6 @@ func TestParseHandoffTier3Absent(t *testing.T) {
 }
 
 func TestParseHandoffTier3FallsBackToTextTail(t *testing.T) {
-	// reason 也空：取交付文本**尾部**（前缀裁剪会把结论丢掉，这是本方案存在的原因）。
 	long := strings.Repeat("客套话", 100) + "真正的结论在最后"
 	h := ParseHandoff([]byte(`{"reason":""}`), "", long)
 	if h.Degraded != DegradedAbsent {
@@ -144,7 +143,6 @@ func TestRenderStructure(t *testing.T) {
 }
 
 func TestRenderDropsFactsNotConclusion(t *testing.T) {
-	// 预算只够结论 + 一条事实：丢的是 fact，且绝不截 conclusion。
 	h := Handoff{
 		Conclusion: "结论必须完整存活",
 		Facts: []Fact{
@@ -176,7 +174,6 @@ func TestRenderEmptyHandoff(t *testing.T) {
 	}
 }
 
-// 档 1 与档 2 的区别只在 conclusion 来源；两者都不该被标成 absent。
 func TestParseHandoffHandoffPresentIsNeverAbsent(t *testing.T) {
 	args := []byte(`{"handoff":{"conclusion":"有结论"}}`)
 	if h := ParseHandoff(args, "r", "t"); h.Degraded != "" {
@@ -189,24 +186,20 @@ func TestParseHandoffHandoffPresentIsNeverAbsent(t *testing.T) {
 	}
 }
 
-// handoff 存在但没自报状态时，按"已明确退出"推断 ok —— header 与索引行留空会被读成失败。
 func TestParseHandoffStatusInferredFromReason(t *testing.T) {
 	args := []byte(`{"handoff":{"conclusion":"做完了"}}`)
 	if h := ParseHandoff(args, "任务完成", ""); h.Status != StatusOK {
 		t.Errorf("Status = %q, want %q", h.Status, StatusOK)
 	}
-	// reason 也拿不到时不推断（未知就留未知）。
 	if h := ParseHandoff(args, "", ""); h.Status != "" {
 		t.Errorf("Status = %q, want empty when nothing reports it", h.Status)
 	}
-	// LLM 自报 partial 必须保留。
 	partial := []byte(`{"handoff":{"conclusion":"部分完成","status":"partial"}}`)
 	if h := ParseHandoff(partial, "任务完成", ""); h.Status != "partial" {
 		t.Errorf("Status = %q, want the LLM-reported partial", h.Status)
 	}
 }
 
-// 只有 conclusion、什么别的内容都没有时，Render 仍必须产出非空块（Director 摘要的唯一来源）。
 func TestRenderConclusionOnlyStillRenders(t *testing.T) {
 	h := ParseHandoff([]byte(`{"reason":"done"}`), "只有一句结论", "")
 	if h.Empty() {
@@ -218,14 +211,12 @@ func TestRenderConclusionOnlyStillRenders(t *testing.T) {
 	}
 }
 
-// 省略标记自身必须便宜：它计入预算，否则 facts 会为了迁就一句提示语而被多丢一条。
 func TestHandoffRenderOmittedFooterFitsBudget(t *testing.T) {
 	footer := renderOmittedFooter(7)
 	if n := runeLen(footer); n == 0 || n >= 60 {
 		t.Errorf("runeLen(footer) = %d, want a short (0,60) marker: %q", n, footer)
 	}
 
-	// 预算刚好只够一条事实 + footer：拿到的必须是第一条，且必须被告知丢了几个。
 	h := Handoff{
 		Conclusion: "结论",
 		Facts: []Fact{

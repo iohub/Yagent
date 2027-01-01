@@ -9,18 +9,10 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// 移除登记表必须能响。这里守三件事：
-// ① 表里每条键都有一个能触发它的夹具（否则"删掉的键会被点名"只是句承诺）；
-// ② 那些夹具确实出现在报告里；
-// ③ 合法键永远不会被误报（拿两份模板当反例）。
 //
-// 判据是 toml.MetaData.Undecoded()，而生产路径解码的是 rawConfig（raw.go），
-// 所以夹具也解到 &rawConfig{} —— 解到 &Config{} 会拿旧字段名当 schema，判据就不是真的。
 
-// TestRemovedKeysAreNamed 逐条验证登记表与夹具互为镜像。
 func TestRemovedKeysAreNamed(t *testing.T) {
 	fixtures := map[string]string{
-		// ── 更早已删除的键 ────────────────────────────────────────────────
 		"app.enable_streaming":                       "[app]\nenable_streaming = true\n",
 		"keywords.default_path":                      "[keywords]\ndefault_path = \"x\"\n",
 		"keywords.hot_reload":                        "[keywords]\nhot_reload = true\n",
@@ -37,7 +29,6 @@ func TestRemovedKeysAreNamed(t *testing.T) {
 		"codeseek.knowledge":                         "[codeseek.knowledge]\nenabled = false\ninjection_max_tokens = 1\n",
 		"tui.keybindings.command.toggle_token_panel": "[tui.keybindings.command]\ntoggle_token_panel = \"alt+t\"\n",
 
-		// ── 整段搬家 / 整段删除 ──────────────────────────────────────────
 		"global":             "[global.llm]\nuse_provider = \"x\"\n",
 		"agents":             "[agents.llm.director]\nuse_provider = \"x\"\n",
 		"tools.llm":          "[tools.llm.thinking]\nuse_provider = \"x\"\n",
@@ -47,7 +38,6 @@ func TestRemovedKeysAreNamed(t *testing.T) {
 		"task_timeout":       "task_timeout = \"30m\"\n",
 		"enhanced_commander": "[enhanced_commander]\nenable_context_compression = true\n",
 
-		// ── [llm] 里被删掉的韧性键 ────────────────────────────────────────
 		"llm":                               "[llm]\ntimeout_ms = 1000\n",
 		"llm.step_retries":                  "[llm]\nstep_retries = 1\n",
 		"llm.circuit_breaker_threshold":     "[llm]\ncircuit_breaker_threshold = 3\n",
@@ -59,7 +49,6 @@ func TestRemovedKeysAreNamed(t *testing.T) {
 		"llm.providers":                     "[llm.providers.x]\nfoo = 1\n",
 		"llm.codeseek":                      "[llm.codeseek]\nmcp_args = [\"--stdio\"]\n",
 
-		// ── [agent] 里被删掉的键 ─────────────────────────────────────────
 		"agent.full_yolo_mode":           "[agent]\nfull_yolo_mode = true\n",
 		"agent.director_max_steps":       "[agent]\ndirector_max_steps = 100\n",
 		"agent.coding_max_steps":         "[agent]\ncoding_max_steps = 150\n",
@@ -72,13 +61,11 @@ func TestRemovedKeysAreNamed(t *testing.T) {
 		"agent.max_exit_payload_bytes":   "[agent]\nmax_exit_payload_bytes = 32768\n",
 		"agent.max_delegations_per_turn": "[agent]\nmax_delegations_per_turn = 5\n",
 
-		// ── 改名 / 反义 ──────────────────────────────────────────────────
 		"tools.deferred.disable": "[tools.deferred]\ndisable = true\n",
 		"tools.ptc.enabled":      "[tools.ptc]\nenabled = true\n",
 		"browser.enabled":        "[browser]\nenabled = true\n",
 		"git_checkpoint.enabled": "[git_checkpoint]\nenabled = true\n",
 
-		// ── 仍存在但被删掉大部分键的段（父表覆盖）────────────────────────
 		"tools.deferred": "[tools.deferred]\nbudget = 1000\n",
 		"tools.ptc":      "[tools.ptc]\nrequire_auth = false\n",
 		"browser":        "[browser]\ncdp_timeout = \"5s\"\n",
@@ -110,7 +97,6 @@ func TestRemovedKeysAreNamed(t *testing.T) {
 			if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
 				t.Fatalf("write: %v", err)
 			}
-			// 解到 rawConfig：这是生产路径真正解码的结构（raw.go）。
 			md, err := toml.DecodeFile(file, &rawConfig{})
 			if err != nil {
 				t.Fatalf("decode: %v", err)
@@ -123,7 +109,6 @@ func TestRemovedKeysAreNamed(t *testing.T) {
 	}
 }
 
-// provider 段里的死键按第四段（键名）匹配，因为 provider 名是用户自定义的。
 func TestRemovedProviderKeysAreNamed(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "config.toml")
 	body := `[llm]
@@ -157,7 +142,6 @@ context_window = 200000
 		}
 	}
 
-	// Bedrock 的名字不再豁免必填项：缺 api_key 必须直接失败。
 	broken := filepath.Join(t.TempDir(), "broken.toml")
 	if err := os.WriteFile(broken, []byte(`[llm]
 use_provider = "bedrock"
@@ -172,7 +156,6 @@ model = "anthropic.claude-v2"
 	}
 }
 
-// 两份模板不能出现在移除报告里：误报会让每次启动都刷一条"你有已删除的键"。
 func TestTemplatesTriggerNoRemovedKeyWarnings(t *testing.T) {
 	embedded := filepath.Join(t.TempDir(), "config.toml")
 	if _, err := EnsureConfigExists(embedded); err != nil {

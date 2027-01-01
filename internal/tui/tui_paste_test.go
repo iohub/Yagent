@@ -9,13 +9,6 @@ import (
 	"yagent/internal/protocol"
 )
 
-// TestPaste_LandsInAskAnswerBox 锁定求助作答的粘贴链路。
-//
-// 前身是 TestUpdate_PasteMsgRoutedToTopDialog：那时 user-help 是个带 textarea 的弹窗，
-// 而全局弹窗守卫只放行少数消息类型，tea.PasteMsg（bracketed-paste 的独立消息类型，
-// 不是 KeyMsg）曾被吞掉，表现为"对话框里粘不进报错原文"。
-// 现在作答走主输入框（docs/ask-panel-redesign.md D1），它本来就在守卫之外，
-// 于是这条链路变成"粘贴 → 输入框 → alt+s → 总线上那条回答"。断言的是终点，不是中间某一步。
 func TestPaste_LandsInAskAnswerBox(t *testing.T) {
 	m, rec := askTestModel(t, 100, 30)
 	m.taskRunning = true
@@ -45,7 +38,6 @@ func TestPaste_LandsInAskAnswerBox(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("alt+s 之后 2s 内没有发布 user_help_response")
 	}
-	// 答案发出去之后输入框要还原成求助弹出前的样子，不能留着这段草稿。
 	if m.input.Value() != "" {
 		t.Errorf("答完之后答案草稿没清掉: %q", m.input.Value())
 	}

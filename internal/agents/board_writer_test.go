@@ -9,9 +9,6 @@ import (
 	"yagent/internal/blackboard"
 )
 
-// 这两条导出方法是 BoardWriter 契约（Coding→Browser 的二级委派靠它们上便签板）。
-// 直接测 browserDelegate 需要构造真实 *BrowserAgent（要 LLM 引擎与执行层），
-// 成本与收益不成比；契约本身测通了，委派路径就只是它的调用方。
 func boardDirector(t *testing.T) *DirectorAgent {
 	t.Helper()
 	workDir := t.TempDir()
@@ -24,7 +21,6 @@ func boardDirector(t *testing.T) *DirectorAgent {
 func TestBoardWriterPacksIndexForSubDelegation(t *testing.T) {
 	d := boardDirector(t)
 
-	// 板上什么都没有：任务原样返回，不注入空块。
 	first, unresolved := d.PackDelegateTask("去查登录页的报错", map[string]interface{}{}, "repo")
 	if first != "去查登录页的报错" {
 		t.Errorf("packed = %q, want the task unchanged", first)
@@ -57,13 +53,11 @@ func TestBoardWriterPacksIndexForSubDelegation(t *testing.T) {
 	if !strings.Contains(packed, ref) {
 		t.Errorf("index must carry the retrievable ref:\n%s", packed)
 	}
-	// 原任务永远排在最后：注入的是参考料，不是新指令。
 	if !strings.HasSuffix(packed, "再查一次登录页") {
 		t.Errorf("task must remain last:\n%s", packed)
 	}
 }
 
-// 便签正文必须是交付全文，且 handoff 进 front-matter —— 这正是 R1/R2 的修复点。
 func TestBoardWriterNoteCarriesFullDeliverable(t *testing.T) {
 	d := boardDirector(t)
 
@@ -82,7 +76,6 @@ func TestBoardWriterNoteCarriesFullDeliverable(t *testing.T) {
 	}
 	text := string(data)
 
-	// v1 的做法是"超预算就写摘要"，于是正文只剩原文的三成。
 	if !strings.Contains(text, "最终结论：改 config/persist.go") {
 		t.Errorf("note body must contain the full deliverable, not a prefix summary")
 	}
@@ -94,10 +87,8 @@ func TestBoardWriterNoteCarriesFullDeliverable(t *testing.T) {
 	}
 }
 
-// 没注入写入器时，delegate_browser 必须退回旧行为而不是 panic。
 func TestBrowserDelegateWithoutBoardWriter(t *testing.T) {
 	a := &CodingAgent{}
-	// BrowserAgent 未装配：错误路径也必须是错误，不能是空返回。
 	if _, err := a.browserDelegate(nil, "browser", map[string]interface{}{"task": "x"}); err == nil {
 		t.Fatal("want an error when Browser-Agent is not wired")
 	}

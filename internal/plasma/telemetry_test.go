@@ -49,9 +49,7 @@ func TestAppendTelemetry_WritesParseableLine(t *testing.T) {
 	}
 }
 
-// 追加失败必须返回 error 让调用方留账目，而不是 panic 或静默吞掉。
 func TestAppendTelemetry_ReportsWriteFailure(t *testing.T) {
-	// 用一个"父路径是文件"的目录制造不可创建。
 	base := t.TempDir()
 	blocker := filepath.Join(base, "blocked")
 	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {

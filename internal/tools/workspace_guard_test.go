@@ -9,9 +9,6 @@ import (
 	"yagent/internal/config"
 )
 
-// TestWorkspaceGuard_Check_RunBash 是 run_bash 授权判据的唯一一张表：
-// (命令, LLM 的 is_dangerous) → 是否要求授权。
-// 覆盖三类：安全系统路径白名单、工作区内路径、工作区外/根目录，外加 is_dangerous=true 的强制授权。
 func TestWorkspaceGuard_Check_RunBash(t *testing.T) {
 	tmpDir := t.TempDir()
 
@@ -32,7 +29,6 @@ func TestWorkspaceGuard_Check_RunBash(t *testing.T) {
 		dangerous bool
 		wantAuth  bool
 	}{
-		// ---- 白名单内的系统路径：放行 ----
 		{"系统bin路径", "ls /usr/bin", false, false},
 		{"系统配置路径", "cat /etc/hostname", false, false},
 		{"临时目录", "python3 /tmp/test.py", false, false},
@@ -59,13 +55,11 @@ func TestWorkspaceGuard_Check_RunBash(t *testing.T) {
 		{"路径前缀匹配", "/usr/bin/env go run main.go", false, false},
 		{"etc子路径", "cat /etc/ssl/certs/ca-certificates.crt", false, false},
 
-		// ---- 工作区内路径：放行 ----
 		{"工作空间绝对路径", "cat " + testFile, false, false},
 		{"工作空间子目录相对路径", "ls subdir", false, false},
 		{"工作空间当前目录", "cat test.txt", false, false},
 		{"工作空间内读取", "cat " + tmpDir + "/subdir/test.txt", false, false},
 
-		// ---- 无路径的简单命令：放行 ----
 		{"echo命令", "echo hello", false, false},
 		{"git状态", "git status", false, false},
 		{"ls当前目录", "ls -la", false, false},
@@ -75,7 +69,6 @@ func TestWorkspaceGuard_Check_RunBash(t *testing.T) {
 		{"简单的管道", "echo hello | grep hello", false, false},
 		{"变量赋值", "export MY_VAR=test", false, false},
 
-		// ---- 白名单外且在工作区外：要求授权 ----
 		{"root家目录", "cat /root/secret.txt", false, true},
 		{"opt私有路径", "ls /opt/proprietary", false, true},
 		{"home用户目录", "cat /home/user/data.csv", false, true},
@@ -89,19 +82,16 @@ func TestWorkspaceGuard_Check_RunBash(t *testing.T) {
 		{"media可移动", "ls /media", false, true},
 		{"mnt挂载卸载", "umount /mnt/external", false, true},
 
-		// ---- 根目录：无论怎么写都危险 ----
 		{"列出根目录", "ls /", false, true},
 		{"查找根目录", "find / -name test", false, true},
 		{"根目录通配", "find / -type f", false, true},
 		{"根目录递归", "du -sh /", false, true},
 
-		// ---- is_dangerous=true：即使命令本身安全也要授权 ----
 		{"危险标记echo", "echo hello", true, true},
 		{"危险标记系统路径", "ls /usr/bin", true, true},
 		{"危险标记etc", "cat /etc/hostname", true, true},
 		{"危险标记pwd", "pwd", true, true},
 
-		// ---- 命令解析的边界情况 ----
 		{"空命令", "", false, false},
 		{"纯空格", "   ", false, false},
 		{"引号系统路径", "cat '/usr/bin/ls'", false, false},
@@ -130,7 +120,6 @@ func TestWorkspaceGuard_Check_RunBash(t *testing.T) {
 		})
 	}
 
-	// confirmMgr 为 nil 时守卫整体哑火：任何命令都返回 (false, "")，而不是 panic。
 	nilGuard := NewWorkspaceGuard(tmpDir, nil)
 	for _, cmd := range []string{"ls /usr/bin", "cat /root/secret.txt", "echo hello"} {
 		t.Run("nilConfirmMgr/"+cmd, func(t *testing.T) {
@@ -146,17 +135,9 @@ func TestWorkspaceGuard_Check_RunBash(t *testing.T) {
 	}
 }
 
-// TestWorkspaceGuard_Check_PtcRun 钉住 EffectPtc 授权分支（docs/ptc-design.md §3 D8）：
-//   - 六个 ptc_* 里只有 ptc_run 声明了 NeedsAuth，其余五个在 NeedsAuth 短路处放行；
-//   - 缺省 require_auth=true：第一次 Check 必须要求授权且给出可读理由（含脚本名）；
-//   - 会话级授权缓存（sessionAllowed）命中的第二次 Check 放行；
-//   - 显式 require_auth=false 时整体放行（presence 语义：只有键真的写过 false 才生效）。
 func TestWorkspaceGuard_Check_PtcRun(t *testing.T) {
-	// loadProjectAuth 读 $HOME/.yagent/settings.json：开发机上本项目若已永久授权，
-	// Check 会一直 (false, "")，用例就退化成恒真。换到临时目录。
 	t.Setenv("HOME", t.TempDir())
 
-	// 全局配置是进程级单例：先存旧值，Cleanup 原样还原（用例内会切 require_auth）。
 	orig := config.GlobalPTC()
 	t.Cleanup(func() {
 		config.SetGlobalPTC(orig, config.PTCPresence{RequireAuth: true})
@@ -174,7 +155,6 @@ func TestWorkspaceGuard_Check_PtcRun(t *testing.T) {
 		t.Errorf("授权理由应带上脚本名，得到 %q", reason)
 	}
 
-	// 会话级缓存：同一工具授权过一次之后，后续 Check 不再打扰用户。
 	guard.mu.Lock()
 	guard.sessionAllowed["ptc_run"] = true
 	guard.mu.Unlock()
@@ -182,14 +162,12 @@ func TestWorkspaceGuard_Check_PtcRun(t *testing.T) {
 		t.Errorf("会话已授权后 Check = (%v, %q), want (false, \"\")", needsAuth, reason)
 	}
 
-	// 其余五个 ptc_* 工具没有声明 NeedsAuth：授权要求再严也轮不到它们。
 	for _, name := range []string{"ptc_help", "ptc_write", "ptc_edit", "ptc_read", "ptc_check"} {
 		if needsAuth, reason := guard.Check(name, params); needsAuth {
 			t.Errorf("%s 未声明 NeedsAuth，Check 却要求授权（%q）", name, reason)
 		}
 	}
 
-	// 显式 require_auth = false：presence 位必须为真（TOML 里确实写了 false 这个键）。
 	config.SetGlobalPTC(config.PTCConfig{RequireAuth: false}, config.PTCPresence{RequireAuth: true})
 	fresh := NewWorkspaceGuard(t.TempDir(), NewUserConfirmManager())
 	if needsAuth, reason := fresh.Check("ptc_run", params); needsAuth || reason != "" {

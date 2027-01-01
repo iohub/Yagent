@@ -7,19 +7,15 @@ import (
 	"time"
 )
 
-// gcID 生成一个「age 之前创建」的合法 artifact ID。
-// GC 的 TTL 判据是 ID 前缀里的 UTC 时间戳，所以造老/新 artifact 只要改 ID 即可。
 func gcID(age time.Duration, suffix string) string {
 	return time.Now().UTC().Add(-age).Format(artifactIDTimeLayout) + "-" + suffix
 }
 
-// gcFixtureFile 返回某 projectID 下某 id 的落盘路径。
 func gcFixtureFile(t *testing.T, s *Store, projectID, name string) string {
 	t.Helper()
 	return filepath.Join(s.root, projectID, name)
 }
 
-// mustNotExist 断言文件已被删除。
 func mustNotExist(t *testing.T, path string) {
 	t.Helper()
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
@@ -27,7 +23,6 @@ func mustNotExist(t *testing.T, path string) {
 	}
 }
 
-// mustStillExist 断言文件还在（GC 不该动它）。
 func mustStillExist(t *testing.T, path string) {
 	t.Helper()
 	if _, err := os.Lstat(path); err != nil {
@@ -35,7 +30,6 @@ func mustStillExist(t *testing.T, path string) {
 	}
 }
 
-// TestGCZeroAndNegativeOptionsAreNoop：零值 / 负值 = 不做，一件都不删（默认不启用删除）。
 func TestGCZeroAndNegativeOptionsAreNoop(t *testing.T) {
 	cases := []struct {
 		name string
@@ -63,13 +57,12 @@ func TestGCZeroAndNegativeOptionsAreNoop(t *testing.T) {
 	}
 }
 
-// TestGCTTLRemovesOnlyExpired：过期的删、没过期的留，计数正确。
 func TestGCTTLRemovesOnlyExpired(t *testing.T) {
 	s := mustDefaultStore(t)
 	old := gcID(48*time.Hour, "aaaaaaaa")
 	fresh := gcID(time.Minute, "bbbbbbbb")
 	writeListFixture(t, s, "p", old)
-	writeListFixture(t, s, "p", fresh) // 后写：project 目录 mtime 因此是"刚刚"
+	writeListFixture(t, s, "p", fresh)
 
 	removed, err := GC(GCOptions{TTL: 24 * time.Hour})
 	if err != nil {
@@ -82,13 +75,9 @@ func TestGCTTLRemovesOnlyExpired(t *testing.T) {
 	mustStillExist(t, gcFixtureFile(t, s, "p", fresh+".json"))
 }
 
-// TestGCTTLUsesArtifactCreatedTimeNotFileMtime：TTL 只看 artifact 自身的创建时间（ID 时间戳），
-// 与文件 mtime、项目目录 mtime 都无关 —— 把 mtime 反着设一遍，结论不能变。
 func TestGCTTLUsesArtifactCreatedTimeNotFileMtime(t *testing.T) {
 	s := mustDefaultStore(t)
-	// 老的 ID + 刚刚的 mtime：仍然是"过期"，要删。
 	old := gcID(48*time.Hour, "aaaaaaaa")
-	// 新的 ID + 很久以前的 mtime：仍然"没过期"，要留。
 	fresh := gcID(time.Minute, "bbbbbbbb")
 	writeListFixture(t, s, "p", old)
 	writeListFixture(t, s, "p", fresh)
@@ -110,11 +99,8 @@ func TestGCTTLUsesArtifactCreatedTimeNotFileMtime(t *testing.T) {
 	mustStillExist(t, freshPath)
 }
 
-// TestGCTTLFallsBackToFrontMatterWhenIDHasNoTime：ID 时间戳解析失败时回退 front-matter.created_at
-// （而不是直接拿 mtime 说事）。
 func TestGCTTLFallsBackToFrontMatterWhenIDHasNoTime(t *testing.T) {
 	s := mustDefaultStore(t)
-	// 名字过 idPattern，但不是合法时间戳：timeFromArtifactID 会失败。
 	const weird = "99999999-999999-aaaaaaaa"
 	if err := s.write("p", Artifact{
 		ID:        weird,
@@ -137,8 +123,6 @@ func TestGCTTLFallsBackToFrontMatterWhenIDHasNoTime(t *testing.T) {
 	mustNotExist(t, path)
 }
 
-// TestGCTTLFallsBackToFileMtimeForBrokenArtifact：坏文件（front-matter 解不开）也有时间可判 ——
-// 回退 mtime，坏文件不会因此永远赖在盘上；同时它不阻塞整轮清理。
 func TestGCTTLFallsBackToFileMtimeForBrokenArtifact(t *testing.T) {
 	s := mustDefaultStore(t)
 	healthy := gcID(48*time.Hour, "bbbbbbbb")
@@ -155,7 +139,6 @@ func TestGCTTLFallsBackToFileMtimeForBrokenArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GC: %v", err)
 	}
-	// 两份的 ID 时间戳都已过期 → 两份都删（坏文件不因"解不开"而豁免）。
 	if removed != 2 {
 		t.Errorf("removed = %d, want 2", removed)
 	}
@@ -163,7 +146,6 @@ func TestGCTTLFallsBackToFileMtimeForBrokenArtifact(t *testing.T) {
 	mustNotExist(t, filepath.Join(dir, healthy+".json"))
 }
 
-// TestGCQuotaRemovesOldest：超配额时按文件名升序（= 时间序）删最旧的，保留最新的 N 份。
 func TestGCQuotaRemovesOldest(t *testing.T) {
 	s := mustDefaultStore(t)
 	ids := []string{
@@ -194,7 +176,6 @@ func TestGCQuotaRemovesOldest(t *testing.T) {
 	}
 }
 
-// TestGCQuotaPerProjectIsIndependent：配额是"每项目"的，一个项目删满了不影响另一个项目。
 func TestGCQuotaPerProjectIsIndependent(t *testing.T) {
 	s := mustDefaultStore(t)
 	ids := []string{
@@ -227,8 +208,6 @@ func TestGCQuotaPerProjectIsIndependent(t *testing.T) {
 	}
 }
 
-// TestGCTTLAndQuotaCombined：TTL 与配额同时生效 —— TTL 先删掉过期的，
-// 剩下的再按配额收紧（这里剩 3 份、配额 1 ⇒ 再删 2，合计 3）。
 func TestGCTTLAndQuotaCombined(t *testing.T) {
 	s := mustDefaultStore(t)
 	expired := []string{
@@ -264,7 +243,6 @@ func TestGCTTLAndQuotaCombined(t *testing.T) {
 	}
 }
 
-// TestGCIdempotent：跑第二遍什么都不删，结果稳定。
 func TestGCIdempotent(t *testing.T) {
 	s := mustDefaultStore(t)
 	for _, id := range []string{
@@ -290,16 +268,12 @@ func TestGCIdempotent(t *testing.T) {
 	if second != 0 {
 		t.Errorf("第二次 removed = %d, want 0（幂等）", second)
 	}
-	// 只剩最新那一份（20h 那份被配额删掉，10h 那份留下）。
 	mustStillExist(t, gcFixtureFile(t, s, "p", gcID(10*time.Hour, "cccccccc")+".json"))
 	mustNotExist(t, gcFixtureFile(t, s, "p", gcID(20*time.Hour, "bbbbbbbb")+".json"))
 }
 
-// TestGCSkipsSymlinkFiles：symlink 一律不碰（哪怕它的名字是合法 artifact ID），
-// 也不计入配额 —— 更不会顺着链接把别处的目标文件删掉。
 func TestGCSkipsSymlinkFiles(t *testing.T) {
 	s := mustDefaultStore(t)
-	// 目标文件放在另一个目录里：如果 GC 跟随 symlink 把它删了，这条会红。
 	outside := filepath.Join(t.TempDir(), "precious.json")
 	if err := os.WriteFile(outside, []byte("do not delete me"), 0o600); err != nil {
 		t.Fatalf("write target: %v", err)
@@ -317,7 +291,6 @@ func TestGCSkipsSymlinkFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GC: %v", err)
 	}
-	// 只有 real 那一份该被删（ID 已过期）；symlink 既不删也不计数。
 	if removed != 1 {
 		t.Errorf("removed = %d, want 1", removed)
 	}
@@ -329,7 +302,6 @@ func TestGCSkipsSymlinkFiles(t *testing.T) {
 	}
 }
 
-// TestGCSkipsSymlinkedProjectDir：项目目录本身是 symlink 时整个目录不进去。
 func TestGCSkipsSymlinkedProjectDir(t *testing.T) {
 	s := mustDefaultStore(t)
 	realDir := filepath.Join(t.TempDir(), "real")
@@ -357,11 +329,10 @@ func TestGCSkipsSymlinkedProjectDir(t *testing.T) {
 	}
 }
 
-// TestGCSkipsForeignEntries：项目目录里非 artifact 的东西（非法名、目录、.tmp 残留）
-// 一件都不删，也不计入配额。
 func TestGCSkipsForeignEntries(t *testing.T) {
 	s := mustDefaultStore(t)
-	keep := gcID(time.Minute, "bbbbbbbb") // 没过期：TTL 不该碰它，配额也不该（只有它一份）
+	keep := gcID(time.Minute, "bbbbbbbb")
+
 	writeListFixture(t, s, "p", keep)
 
 	dir := gcFixtureFile(t, s, "p", "")
@@ -371,7 +342,8 @@ func TestGCSkipsForeignEntries(t *testing.T) {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
-	decoyDir := filepath.Join(dir, gcID(1000*time.Hour, "cccccccc")+".json") // 名字合法但是目录
+	decoyDir := filepath.Join(dir, gcID(1000*time.Hour, "cccccccc")+".json")
+
 	if err := os.Mkdir(decoyDir, 0o700); err != nil {
 		t.Fatalf("mkdir decoy: %v", err)
 	}
@@ -390,8 +362,6 @@ func TestGCSkipsForeignEntries(t *testing.T) {
 	mustStillExist(t, gcFixtureFile(t, s, "p", keep+".json"))
 }
 
-// TestGCSkipsInvalidProjectDirs：根目录下不合 projectID 白名单的目录（含 '_' 以外的脏字符）
-// 与前缀文件一概不动，只有合法 projectID 目录内的文件才参与清理。
 func TestGCSkipsInvalidProjectDirs(t *testing.T) {
 	s := mustDefaultStore(t)
 	old := gcID(1000*time.Hour, "aaaaaaaa")
@@ -408,12 +378,10 @@ func TestGCSkipsInvalidProjectDirs(t *testing.T) {
 		}
 		victims = append(victims, path)
 	}
-	// 根目录下的散落文件（名字合法但不是目录）：不碰也不报错。
 	stray := filepath.Join(s.root, "valid_project")
 	if err := os.WriteFile(stray, []byte("not a dir"), 0o600); err != nil {
 		t.Fatalf("write stray: %v", err)
 	}
-	// 合法项目目录里的一份过期 artifact：这才是唯一该被删的。
 	writeListFixture(t, s, "good_project", old)
 	good := gcFixtureFile(t, s, "good_project", old+".json")
 
@@ -431,7 +399,6 @@ func TestGCSkipsInvalidProjectDirs(t *testing.T) {
 	mustStillExist(t, stray)
 }
 
-// TestGCMissingRootIsNotAnError：根目录还不存在（从没落过 artifact）不算错误。
 func TestGCMissingRootIsNotAnError(t *testing.T) {
 	s := mustDefaultStore(t)
 	if err := os.RemoveAll(s.root); err != nil {
@@ -446,8 +413,6 @@ func TestGCMissingRootIsNotAnError(t *testing.T) {
 	}
 }
 
-// TestGCRootIsAFileIsAnError：根目录不是目录（配置指错）才返回 error —— 这是唯一
-// 会往外抛错的形态，由调用方 slog.Warn 掉，不阻塞启动。
 func TestGCRootIsAFileIsAnError(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "blocker")
 	if err := os.WriteFile(root, []byte("x"), 0o600); err != nil {
@@ -464,7 +429,6 @@ func TestGCRootIsAFileIsAnError(t *testing.T) {
 	}
 }
 
-// TestGCRemovedCountMatchesDisk：删除计数与磁盘实际变化一致（跨多个项目累加）。
 func TestGCRemovedCountMatchesDisk(t *testing.T) {
 	s := mustDefaultStore(t)
 	var all []string

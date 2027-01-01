@@ -1,10 +1,6 @@
 package llm
 
-// client_switch_test.go — 运行中换 provider 的线程安全。
 //
-// TUI 现在允许在任务跑着的时候切模型，于是"替换默认引擎 / 清空按 provider 缓存"
-// 与"某个工作线程正在解析引擎"会同时发生。接口值是类型字+数据字两个机器字，
-// 裸读可能读到撕裂的一半，所以这些读一律要过锁。
 
 import (
 	"context"
@@ -68,7 +64,6 @@ func TestClient_SwitchProviderWhileAgentsResolve(t *testing.T) {
 	}
 }
 
-// SetAgentProvider 与解析并发：覆盖表本身有锁，解析必须在这把锁的另一侧读。
 func TestClient_SetAgentProviderWhileResolving(t *testing.T) {
 	c := switchTestClient()
 	c.setRouter(&Router{

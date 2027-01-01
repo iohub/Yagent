@@ -1,9 +1,5 @@
 package director
 
-// planner_compress_test.go — P0-A 批次的验收测试：阈值优先级（软/硬两级）、
-// 显式关闭压缩、provider 计量 floor 与压缩诊断字段。
-// 四个用例名是批次约定，别改名。
-
 import (
 	"bytes"
 	"context"
@@ -24,13 +20,6 @@ import (
 	"yagent/internal/thinklink"
 )
 
-// loadCompressionCatalog 注入测试用模型目录：
-//   - deepseek/deepseek-v4-pro（1M 窗口）：旧口径在 configured=0 时拿目录值 750000，
-//     现场 194K 的会话因此永不触发；现在目录只是上限（soft=256000）；
-//   - acme/mid-window（128k）：目录推导值小于默认软阈值，钉住"目录是上限"；
-//   - acme/half-m（500k）：hard 被软阈值抬高的那条路径。
-//
-// 目录是包级全局状态：本包没有 t.Parallel 用例，用例结束时还原成空目录。
 func loadCompressionCatalog(t *testing.T) {
 	t.Helper()
 	const catalog = `{
@@ -46,7 +35,6 @@ func loadCompressionCatalog(t *testing.T) {
 	})
 }
 
-// namedPlannerLLM 给 fakePlannerLLM 换一个能命中测试模型目录的模型名。
 type namedPlannerLLM struct {
 	*fakePlannerLLM
 	name string
@@ -54,18 +42,12 @@ type namedPlannerLLM struct {
 
 func (n *namedPlannerLLM) Model() string { return n.name }
 
-// TestThresholdPrecedence 钉住软/硬两级阈值的优先级：
-// soft = env > configured > 默认 256000，再被目录窗口 ×0.75 封顶；
-// hard = min(180000, 窗口 ×0.90)，且不得低于 soft。
-// 关键回归：目录 750K 不再是 300K 会话被放行的理由。
 func TestThresholdPrecedence(t *testing.T) {
 	loadCompressionCatalog(t)
 	clearEnv := func(t *testing.T) { t.Setenv(compression.EnvThreshold, "") }
 
 	t.Run("env > configured > default", func(t *testing.T) {
 		clearEnv(t)
-		// 未收录模型：目录那一路不参与，阶梯是干净的。
-		// 默认软阈值 256000 已高于硬阈值兜底 180000 → hard 必须被抬到 soft（硬门不得比软门更早触发）。
 		wantHard := max(compression.DefaultContextCompressionHardThreshold, compression.DefaultContextCompressionThreshold)
 		if soft, hard := compression.ResolveThresholds("acme/unknown-model", 0); soft != compression.DefaultContextCompressionThreshold || hard != wantHard {
 			t.Errorf("默认：soft/hard = %d/%d, want %d/%d（hard 被 soft 抬高）",
@@ -74,12 +56,10 @@ func TestThresholdPrecedence(t *testing.T) {
 		if soft, _ := compression.ResolveThresholds("acme/unknown-model", 50000); soft != 50000 {
 			t.Errorf("configured=50000：soft = %d, want 50000", soft)
 		}
-		// env 压过 configured
 		t.Setenv(compression.EnvThreshold, "3000")
 		if soft, _ := compression.ResolveThresholds("acme/unknown-model", 50000); soft != 3000 {
 			t.Errorf("env=3000 + configured=50000：soft = %d, want 3000（env 必须胜出）", soft)
 		}
-		// 非法 env 不参与（回落到 configured）
 		t.Setenv(compression.EnvThreshold, "abc")
 		if soft, _ := compression.ResolveThresholds("acme/unknown-model", 50000); soft != 50000 {
 			t.Errorf("非法 env：soft = %d, want 回落到 configured 50000", soft)
@@ -100,13 +80,10 @@ func TestThresholdPrecedence(t *testing.T) {
 		if info.SoftSource != "default" {
 			t.Errorf("soft 来源 = %q, want default", info.SoftSource)
 		}
-		// ResolveThreshold（重放预算那条，语义不动）仍是纯目录值 —— 正是它放行了 300K。
 		if got := compression.ResolveThreshold(model, 0); got != int(1000000*compression.ContextWindowRatio) {
 			t.Errorf("ResolveThreshold = %d, want %d（重放预算语义不得被本批改动）",
 				got, int(1000000*compression.ContextWindowRatio))
 		}
-		// 规模 300K：大于默认软阈值 256000、小于目录推导的 750000 —— 必须判超阈，
-		// 证明生效的是 default 而非目录值。
 		msgs := []llm.Message{{Role: llm.RoleSystem, Content: "s"}, {Role: llm.RoleUser, Content: "u"}}
 		prefix := compression.Prefix{Tokens: 300000, Len: 2, LastInput: 300000}
 		if !compression.OverThreshold(msgs, prefix, info.Soft) {
@@ -126,11 +103,9 @@ func TestThresholdPrecedence(t *testing.T) {
 		if info.Hard < info.Soft {
 			t.Errorf("hard %d < soft %d：硬门不得比软门更早触发", info.Hard, info.Soft)
 		}
-		// configured 压过目录：配置 50000 < 目录 96000 → 取 configured。
 		if soft, _ := compression.ResolveThresholds("acme/mid-window", 50000); soft != 50000 {
 			t.Errorf("configured=50000：soft = %d, want 50000", soft)
 		}
-		// env 也只是 soft 的第一来源：窗口已知时一样被目录封顶（阈值不该超过容量的 75%）。
 		t.Setenv(compression.EnvThreshold, "900000")
 		if soft, _ := compression.ResolveThresholds("acme/half-m", 0); soft != int(500000*compression.ContextWindowRatio) {
 			t.Errorf("env=900000 + 500k 窗口：soft = %d, want 目录上限 %d", soft, int(500000*compression.ContextWindowRatio))
@@ -140,8 +115,6 @@ func TestThresholdPrecedence(t *testing.T) {
 
 	t.Run("hard 不得低于 soft", func(t *testing.T) {
 		clearEnv(t)
-		// configured 190000 + 500k 窗口：软阈值没被目录压住（375000 > 190000），
-		// hard 原值 180000 < soft → 必须抬到 190000。
 		if soft, hard := compression.ResolveThresholds("acme/half-m", 190000); soft != 190000 || hard != 190000 {
 			t.Errorf("500k 窗口 + configured 190000：soft/hard = %d/%d, want 190000/190000", soft, hard)
 		}
@@ -151,7 +124,6 @@ func TestThresholdPrecedence(t *testing.T) {
 	})
 }
 
-// minimalConfigBody 是 validate() 能通过的最小配置（use_provider + 一个完整 provider）。
 const minimalConfigBody = `
 [llm]
 use_provider = "main"
@@ -171,10 +143,7 @@ func writeTempConfig(t *testing.T, body string) string {
 	return path
 }
 
-// TestExplicitDisabled 钉住压缩总开关的新缺省语义（schema v2 的 [compression] level）：
-// 没写 [compression] → 缺省 full（启用）；level = "off" → 关闭且必须打 warn。
 func TestExplicitDisabled(t *testing.T) {
-	// 1) 段不存在 → 缺省 full（两个布尔都开）
 	on, err := config.LoadFromFile(writeTempConfig(t, minimalConfigBody))
 	if err != nil {
 		t.Fatalf("LoadFromFile: %v", err)
@@ -189,7 +158,6 @@ func TestExplicitDisabled(t *testing.T) {
 		t.Error("validate() 没有把缺省生效值写回字段（事后直接读字段的路径会看到 false）")
 	}
 
-	// 2) 显式 full → 启用，不算显式关闭
 	explicitOn, err := config.LoadFromFile(writeTempConfig(t, minimalConfigBody+"\n[compression]\nlevel = \"full\"\n"))
 	if err != nil {
 		t.Fatalf("LoadFromFile(显式 full): %v", err)
@@ -198,7 +166,6 @@ func TestExplicitDisabled(t *testing.T) {
 		t.Error("显式 full 应启用且不算显式关闭")
 	}
 
-	// 3) 显式 off → 关闭，并且必须留下一条 warn（否则"压缩为什么没生效"只能靠猜）
 	var buf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
@@ -222,10 +189,6 @@ func TestExplicitDisabled(t *testing.T) {
 	}
 }
 
-// TestProviderFloorReset 钉住 provider 计量 floor 的生命周期：
-//   - 增量计量不可用时，判定不得低于 provider 最近一次实测（LastInput）；
-//   - 缺 usage 的响应只作废 Tokens/Len，不清 LastInput；
-//   - 压缩重写列表后 measured = Prefix{} 必须把 floor 一起清零（否则下一步立刻误触发）。
 func TestProviderFloorReset(t *testing.T) {
 	const hard = compression.DefaultContextCompressionHardThreshold
 	msgs := []llm.Message{
@@ -236,13 +199,11 @@ func TestProviderFloorReset(t *testing.T) {
 		t.Fatalf("夹具本地估算 %d 已超过硬阈值 %d（floor 就没有区分度了）", local, hard)
 	}
 
-	// 1) 增量计量不可用（Tokens/Len=0）、只剩 LastInput → 判定仍必须是超阈。
 	floor := compression.Prefix{LastInput: 200000}
 	if !compression.OverThreshold(msgs, floor, hard) {
 		t.Error("prefix 不可用时 LastInput floor 没生效：200000 被本地估算放行了")
 	}
 
-	// 2) 缺 usage 的响应不得清掉 floor（只把 Tokens/Len 置零）。
 	afterNoUsage := compression.Prefix{Tokens: 200000, Len: 2, LastInput: 200000}.Refresh(&llm.Response{}, nil, 2)
 	if afterNoUsage.Tokens != 0 || afterNoUsage.Len != 0 {
 		t.Errorf("缺 usage 后 Tokens/Len = %d/%d, want 0/0（增量计量应作废）", afterNoUsage.Tokens, afterNoUsage.Len)
@@ -254,7 +215,6 @@ func TestProviderFloorReset(t *testing.T) {
 		t.Error("缺 usage 之后 floor 丢了：判定回落成本地估算而放行")
 	}
 
-	// 3) 端到端：紧急压缩把列表整段重写后，返回的 measured 必须是零值（floor 一起清零）。
 	journal := thinklink.NewStore(0)
 	p := NewPlanner(PlannerConfig{
 		LLM:        &fakePlannerLLM{steps: []fakeLLMStep{{resp: textResp("unused")}}},
@@ -293,9 +253,7 @@ func TestProviderFloorReset(t *testing.T) {
 	}
 }
 
-// TestCompressionDiagnostics 钉住 compacted 载荷的诊断字段：
 // Reason / Threshold / Model / ContextWindow / PrefixTokens / EstimatedTokens / Bias
-// 必须由判定时的真实口径填出来（第一档记 soft，第二档记 hard），而不是留空。
 func TestCompressionDiagnostics(t *testing.T) {
 	loadCompressionCatalog(t)
 	t.Setenv(compression.EnvThreshold, "")
@@ -333,7 +291,6 @@ func TestCompressionDiagnostics(t *testing.T) {
 		}
 	}
 
-	// ── 第一档（规则截断）：前缀 3000 超过软阈值 2000（configured 覆盖）──
 	msgs := mkMsgs()
 	estBefore := compression.EstimateMessagesTokens(msgs)
 	prefix := compression.Prefix{Tokens: 3000, Len: 2, LastInput: 3000}
@@ -368,7 +325,6 @@ func TestCompressionDiagnostics(t *testing.T) {
 		t.Errorf("Bias = %f, want %f（provider 实测 / 本地估算）", rule.Bias, wantBias)
 	}
 
-	// ── 第二档（紧急摘要）：provider floor 200000 越过硬阈值 180000 ──
 	captured = nil
 	msgs = mkMsgs()
 	estBefore = compression.EstimateMessagesTokens(msgs)
@@ -406,10 +362,6 @@ func TestCompressionDiagnostics(t *testing.T) {
 	}
 }
 
-// TestCompressionConfigSnapshotAndTokenDiagInRollout 钉住"取证必须落在 rollout 文件里"：
-// 会话启动写一条 compression_config（配置路径/模型/窗口/软硬阈值及其来源/开关/ultimate），
-// token_count 带诊断附注（provider_tokens / prefix_tokens / estimated_tokens / bias…）。
-// 没有这条记录时，"压缩为什么没触发 / 按什么阈值跑的"只能靠翻配置文件和猜。
 func TestCompressionConfigSnapshotAndTokenDiagInRollout(t *testing.T) {
 	w, path := newExitTestWriter(t, "task-p0a-config-snapshot")
 	tools := &fakePlannerTools{state: newState(false), results: map[string]string{"delegate_sub_agent": "DELEGATED_OK"}}
@@ -429,7 +381,6 @@ func TestCompressionConfigSnapshotAndTokenDiagInRollout(t *testing.T) {
 			Enabled:         true,
 			UltimateEnabled: true,
 		},
-		// 生效值（Enabled）与配置侧事实（显式关过）各记各的，快照如实记下两者。
 		ConfigPath:                    "/tmp/p0a/config.toml",
 		CompressionExplicitlyDisabled: true,
 	}, tools.state)
@@ -453,15 +404,12 @@ func TestCompressionConfigSnapshotAndTokenDiagInRollout(t *testing.T) {
 		`"context_window":0`,
 		`"soft_threshold":256000`,
 		`"soft_source":"default"`,
-		// 窗口未知（context_window=0）时 hard 兜底 180000 < soft 256000，
-		// ResolveThresholdInfo 会把 hard 抬到 soft（硬门不得比软门更早触发）。
 		`"hard_threshold":256000`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("rollout 里缺少 %s", want)
 		}
 	}
-	// token_count 的诊断附注（provider 报 5000 → provider_tokens / prefix_tokens 落盘）
 	for _, want := range []string{`"type":"token_count"`, `"diagnostics"`, `"provider_tokens":5000`, `"prefix_tokens":5000`} {
 		if !strings.Contains(s, want) {
 			t.Errorf("rollout 的 token_count 缺少 %s", want)

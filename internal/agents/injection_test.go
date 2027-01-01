@@ -12,9 +12,6 @@ import (
 	"yagent/internal/toolspec"
 )
 
-// 注入面的测试：技能目录进 system prompt 的什么位置、哪些 Agent 拿得到，
-// 以及 MCP 状态行只给 Director。
-
 type captureEngine struct {
 	systemPrompts []string
 }
@@ -63,7 +60,6 @@ func TestExecutorInjectsSkillCatalogAfterToolCatalog(t *testing.T) {
 		t.Errorf("技能目录位置 = %d、工具目录 = %d，want 技能目录在工具目录之后", skillAt, toolAt)
 	}
 
-	// 空目录不注入：一个空标题只会让模型以为"这里有东西但看不到"。
 	empty := &captureEngine{}
 	_, _ = RunAgentLoop(context.Background(), ExecutorConfig{
 		SystemPrompt: "sys", UserInput: "hi", Surface: surface, LLM: empty,
@@ -74,7 +70,6 @@ func TestExecutorInjectsSkillCatalogAfterToolCatalog(t *testing.T) {
 	}
 }
 
-// inject_into 的判据只在一处：名单外的 Agent 拿不到目录。
 func TestSkillCatalogRespectsInjectInto(t *testing.T) {
 	t.Cleanup(func() { config.SetGlobalSkills(config.DefaultSkillsConfig(), config.SkillsPresence{}) })
 	cfg := config.DefaultSkillsConfig()
@@ -88,7 +83,6 @@ func TestSkillCatalogRespectsInjectInto(t *testing.T) {
 	if got := skillCatalogFor("chat", skills); !strings.Contains(got, "## Skills") {
 		t.Errorf("chat 在名单里却没拿到目录：%q", got)
 	}
-	// nil 技能通道永远不注入（而不是 panic）。
 	if got := skillCatalogFor("chat", nil); got != "" {
 		t.Errorf("nil 技能通道 = %q, want 空", got)
 	}
@@ -101,7 +95,6 @@ func (f *fakeSkillSource) Body(string, int, int) (toolspec.SkillBody, error) {
 	return toolspec.SkillBody{}, toolspec.ErrSkillNotFound
 }
 
-// 状态行只给 Director，且 status_line=false 时整体不注入。
 func TestDirectorPromptCarriesMCPStatusLine(t *testing.T) {
 	t.Cleanup(func() { config.SetGlobalMCP(config.DefaultMCPConfig(), config.MCPPresence{}) })
 	config.SetGlobalMCP(config.DefaultMCPConfig(), config.MCPPresence{Section: true, Enable: true, StatusLine: true})
@@ -114,7 +107,6 @@ func TestDirectorPromptCarriesMCPStatusLine(t *testing.T) {
 		t.Errorf("mcpStatusLine() = %q, want 标题 + 状态账", got)
 	}
 
-	// status_line = false ⇒ 一个字都不注入（那是明确的"我嫌它吵"）。
 	cfg := config.DefaultMCPConfig()
 	cfg.StatusLine = false
 	config.SetGlobalMCP(cfg, config.MCPPresence{Section: true, Enable: true, StatusLine: true})
@@ -122,7 +114,6 @@ func TestDirectorPromptCarriesMCPStatusLine(t *testing.T) {
 		t.Errorf("status_line=false 时仍注入：%q", got)
 	}
 
-	// 没有状态来源（未装配 Manager）时安静返回空串。
 	config.SetGlobalMCP(config.DefaultMCPConfig(), config.MCPPresence{Section: true, Enable: true, StatusLine: true})
 	bare := &DirectorAgent{}
 	if got := bare.mcpStatusLine(); got != "" {
@@ -130,8 +121,6 @@ func TestDirectorPromptCarriesMCPStatusLine(t *testing.T) {
 	}
 }
 
-// 状态行有行数上限：server 再多也不能把 system prompt 撑爆。
-// 直接调 mcp 包的渲染函数 —— 上限逻辑只有一份实现（Manager.StatusLines 也走它）。
 func TestMCPStatusLineIsBounded(t *testing.T) {
 	var health []mcp.ServerHealth
 	for i := 0; i < 12; i++ {
@@ -144,7 +133,6 @@ func TestMCPStatusLineIsBounded(t *testing.T) {
 	if !strings.Contains(lines, "+4 more servers") {
 		t.Errorf("截断标记没写进正文：\n%s", lines)
 	}
-	// 不限行数时全部列出（0 = 不限），否则这条上限就成了唯一形态。
 	if got := strings.Count(mcp.RenderStatusLines(health, 0), ": ready —"); got != 12 {
 		t.Errorf("不限行数时 = %d 行, want 12", got)
 	}

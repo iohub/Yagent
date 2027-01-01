@@ -10,8 +10,6 @@ import (
 	"yagent/internal/supervise"
 )
 
-// TestRun_ParallelExecution_ConcurrencyEvidence 并发实证:
-// 3 个只读工具各 sleep 50ms,并行组内应出现 ≥2 的重叠(实际并发 >1)。
 func TestRun_ParallelExecution_ConcurrencyEvidence(t *testing.T) {
 	var cur, maxCur atomic.Int64
 
@@ -37,8 +35,6 @@ func TestRun_ParallelExecution_ConcurrencyEvidence(t *testing.T) {
 	}
 }
 
-// TestRun_OrderPreserved_OnCommit join 后按原索引序 commit,
-// 即使完成顺序故意错乱(前面的元素完成得最晚)。
 func TestRun_OrderPreserved_OnCommit(t *testing.T) {
 	seg := Segment{Parallel: true, Indices: []int{0, 1, 2, 3}}
 	var mu sync.Mutex
@@ -46,7 +42,6 @@ func TestRun_OrderPreserved_OnCommit(t *testing.T) {
 
 	Run(context.Background(), seg, 4,
 		func(ctx context.Context, i int) int {
-			// 反向 sleep:i=0 睡最久,i=3 最快 → 完成顺序故意错乱
 			time.Sleep(time.Duration(4-i) * 30 * time.Millisecond)
 			return i * 10
 		},
@@ -74,8 +69,6 @@ func TestRun_OrderPreserved_OnCommit(t *testing.T) {
 	}
 }
 
-// TestRun_PanicIsolation 组内一个元素 panic 不影响兄弟:全部照常 commit,
-// panic 槽位落到 T 零值;WaitGroup 正常 join(不死锁、不崩溃)。
 func TestRun_PanicIsolation(t *testing.T) {
 	seg := Segment{Parallel: true, Indices: []int{0, 1, 2}}
 	var committed []int
@@ -112,20 +105,19 @@ func TestRun_PanicIsolation(t *testing.T) {
 	}
 }
 
-// TestRun_CtxCancellation_AllElementsRun 父 ctx 取消后,信号量排队中
-// 尚未启动的调用也要照常启动(以已取消 ctx),每个元素都 exec+commit
-// (与串行现状一致:每个 tool_call 必有对应产物)。
 func TestRun_CtxCancellation_AllElementsRun(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	seg := Segment{Parallel: true, Indices: []int{0, 1, 2, 3, 4, 5}}
 
 	var execCalls, committed atomic.Int64
 
-	Run(ctx, seg, 2, // 限流 2:后半部分必然在取消后排队
+	Run(ctx, seg, 2,
+
 		func(cctx context.Context, i int) int {
 			execCalls.Add(1)
 			if i == 0 {
-				cancel() // 首元素启动后立即取消父 ctx
+				cancel()
+
 			}
 			time.Sleep(10 * time.Millisecond)
 			return i
@@ -141,8 +133,6 @@ func TestRun_CtxCancellation_AllElementsRun(t *testing.T) {
 	}
 }
 
-// TestRun_Throttle_MaxConcurrency 限流:6 个只读工具、并行度 2 →
-// 实际最大并发必须 == 2(不超过信号量容量)。
 func TestRun_Throttle_MaxConcurrency(t *testing.T) {
 	var cur, maxCur atomic.Int64
 	seg := Segment{Parallel: true, Indices: []int{0, 1, 2, 3, 4, 5}}
@@ -168,8 +158,6 @@ func TestRun_Throttle_MaxConcurrency(t *testing.T) {
 	}
 }
 
-// TestRun_ParallelOne_KillSwitch 并行度 1 = kill-switch:严格串行,
-// 最大并发精确为 1,执行序 = 原索引序。
 func TestRun_ParallelOne_KillSwitch(t *testing.T) {
 	var cur, maxCur atomic.Int64
 	var mu sync.Mutex
@@ -205,7 +193,6 @@ func TestRun_ParallelOne_KillSwitch(t *testing.T) {
 	}
 }
 
-// TestRun_SerialSegment 快路径:非并行段逐元素同步 exec+commit。
 func TestRun_SerialSegment(t *testing.T) {
 	seg := Segment{Parallel: false, Indices: []int{7}}
 	var order []string
@@ -225,7 +212,6 @@ func TestRun_SerialSegment(t *testing.T) {
 	}
 }
 
-// TestRun_GroupSizeOne_FastPath 组大小 1(即使 Parallel=true)走无 goroutine 快路径。
 func TestRun_GroupSizeOne_FastPath(t *testing.T) {
 	seg := Segment{Parallel: true, Indices: []int{5}}
 	done := make(chan struct{})
@@ -246,7 +232,6 @@ func TestRun_GroupSizeOne_FastPath(t *testing.T) {
 	}
 }
 
-// TestRun_WaitGroupIntegrity 并发压力:反复 Run 确认 WaitGroup/信号量无泄漏死锁。
 func TestRun_WaitGroupIntegrity(t *testing.T) {
 	for round := 0; round < 20; round++ {
 		seg := Segment{Parallel: true, Indices: []int{0, 1, 2, 3}}
@@ -264,15 +249,10 @@ func TestRun_WaitGroupIntegrity(t *testing.T) {
 	}
 }
 
-// TestRun_ExecUsesCallersContextNotDomainContext 钉住迁移时踩过的一个静默 bug：
-// 域的 ctx 是它**创建时刻**抓的那份祖先 ctx，看不见这里再派生出来的超时/取消/值
-// （取消只往下传）。若 exec 收到的是域 ctx 而不是传入的 ctx，症状不是崩溃，
-// 而是"用户取消了、工具还在跑"，以及 per-call 的 deadline 凭空消失。
 func TestRun_ExecUsesCallersContextNotDomainContext(t *testing.T) {
 	type markerKey struct{}
 
 	_, domainCtx := supervise.New(context.Background(), "task")
-	// 传入的 ctx 是域 ctx 的后代，带一个只有它才有的标记。
 	callCtx := context.WithValue(domainCtx, markerKey{}, "from-caller")
 
 	seg := Segment{Parallel: true, Indices: []int{0, 1}}
@@ -299,10 +279,6 @@ func TestRun_ExecUsesCallersContextNotDomainContext(t *testing.T) {
 	}
 }
 
-// TestParallelCommitWithoutWaitingForSlowSibling 钉住 P1-A 的核心语义：
-// 并行段的 commit 门是"每个元素自己那一格就绪信号"，不再是整组的 WaitGroup join ——
-// slot0 一算完就立刻 commit，即使 slot1 还在跑（现场事故：快的 delegate_repo 被慢的
-// delegate_devops 扣住，rollout 数分钟零新行）。
 func TestParallelCommitWithoutWaitingForSlowSibling(t *testing.T) {
 	const slowDur = 300 * time.Millisecond
 
@@ -327,7 +303,6 @@ func TestParallelCommitWithoutWaitingForSlowSibling(t *testing.T) {
 			return 1
 		},
 		Hooks[int]{
-			// OnCommit 在父线程（=本测试 goroutine）上跑，所以这里可以直接 t.Errorf。
 			OnCommit: func(i int, res int) {
 				if i == 0 && slot1ExecReturned.Load() {
 					t.Errorf("commit(0) 发生在 slot1 exec 返回之后 —— 又被慢兄弟挡住了")
@@ -353,8 +328,6 @@ func TestParallelCommitWithoutWaitingForSlowSibling(t *testing.T) {
 	}
 }
 
-// TestParallelItemDoneNotifiedImmediately 完成回调（OnItemDone）对快元素先到、慢元素后到，
-// 且不被慢兄弟阻塞：快元素的回调必须在慢元素 exec 还在飞的时候就发生（而不是等 join）。
 func TestParallelItemDoneNotifiedImmediately(t *testing.T) {
 	const slowDur = 300 * time.Millisecond
 
@@ -398,8 +371,6 @@ func TestParallelItemDoneNotifiedImmediately(t *testing.T) {
 	}
 }
 
-// TestParallelOrderKeptWhenLaterItemFinishesFirst 后序元素先完成时：它的完成回调先到，
-// 但 commit 仍按原索引序等前序 —— tool 消息必须与 tool_calls 顺序配对。
 func TestParallelOrderKeptWhenLaterItemFinishesFirst(t *testing.T) {
 	const slowDur = 300 * time.Millisecond
 
@@ -411,7 +382,8 @@ func TestParallelOrderKeptWhenLaterItemFinishesFirst(t *testing.T) {
 	RunWithHooks(context.Background(), seg, 4,
 		func(ctx context.Context, i int) int {
 			if i == 0 {
-				time.Sleep(slowDur) // slot0 慢、slot1 快：完成顺序与索引序相反
+				time.Sleep(slowDur)
+
 			}
 			return i * 10
 		},
@@ -441,9 +413,6 @@ func TestParallelOrderKeptWhenLaterItemFinishesFirst(t *testing.T) {
 	}
 }
 
-// TestOnItemDoneAlsoFiredOnSerialFastPath 串行快路径（非并行段 / 单元素 / 并行度 1）也照发
-// OnItemDone，且先于 OnCommit —— 否则落在串行段的元素（如串行工具 / kill-switch 开启时
-// 全仓只有串行）会让上层的"元素已完成"事件凭空少一条。
 func TestOnItemDoneAlsoFiredOnSerialFastPath(t *testing.T) {
 	segs := []struct {
 		name     string

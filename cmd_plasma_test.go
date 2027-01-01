@@ -12,22 +12,14 @@ import (
 	"yagent/internal/plasma"
 )
 
-// CLI 冒烟走"直接调执行体"这条路（任务 §四.4）：命令层只做 flag 映射与退出码，
-// 逻辑全在 runPlasmaXxx 里。真二进制还要单独跑一次（§五.3）—— 两条路验的
-// 不是同一件事：这里验逻辑，那里验"生产二进制里注册表真的被 populate 了"。
 //
-// 每个用例都 t.Setenv("HOME", t.TempDir())：plasma 的 store 根来自 ~/.yagent/agents，
-// 不拥有自己的目录就会读到开发机上的真实 store（坑 23）。
 
-// p7SpecJSON 是一份合法的最小 spec：只读、单工具、能收尾。
-// 走 Elaborate 的最小 spec 通道，因此也顺带覆盖"defaults 从配置派生"那条路。
 const p7SpecJSON = `{"agent_name":"P7 Smoke Auditor",` +
 	`"agent_design":"You are a smoke auditor. Use ` + "`read_file`" + ` to inspect code, ` +
 	`then call ` + "`agent_exit`" + ` with reason and a handoff conclusion.\n` +
 	`<thought>\ngoal: smoke\nreason: cli test\nplan:\n[>] inspect\n[ ] exit\n</thought>",` +
 	`"tools_used":["read_file"],"task_for_agent":"run the cli smoke test"}`
 
-// p7BadToolJSON 的 tools_used 里有一个注册表里不存在的工具 ⇒ PLS-101。
 const p7BadToolJSON = `{"agent_name":"P7 Bad Tool",` +
 	`"agent_design":"You inspect things and then call agent_exit.","tools_used":["read_filez"],` +
 	`"task_for_agent":"x"}`
@@ -47,7 +39,6 @@ func p7Isolate(t *testing.T) {
 	t.Setenv("YAGENT_PLASMA", "")
 }
 
-// 合法 bundle：编译通过、四条结构夹具全绿、grade 到 provisional。
 func TestRunPlasmaCompileSmoke(t *testing.T) {
 	p7Isolate(t)
 	bundle := p7Write(t, "bundle.json", p7SpecJSON)
@@ -71,14 +62,11 @@ func TestRunPlasmaCompileSmoke(t *testing.T) {
 	if !strings.Contains(body, "grade:  provisional") {
 		t.Errorf("grade 应为 provisional（5b 未跑）：\n%s", body)
 	}
-	// 行为夹具必须如实写成"未执行"，不许静默省略、更不许谎报通过。
 	if !strings.Contains(body, "behavioral: 未执行") {
 		t.Errorf("没有如实写出行为夹具未执行：\n%s", body)
 	}
 }
 
-// 给了 --behavioral 但 bundle 里没有 behavior fixtures：原因是"没有夹具"，
-// 不是"用户没请求"——两种"未执行"必须能区分开（否则这是另一种静默）。
 func TestRunPlasmaCompileBehavioralWithoutFixtures(t *testing.T) {
 	p7Isolate(t)
 	bundle := p7Write(t, "bundle.json", p7SpecJSON)
@@ -98,7 +86,6 @@ func TestRunPlasmaCompileBehavioralWithoutFixtures(t *testing.T) {
 		t.Errorf("行为夹具必须明确写成未执行（不许静默省略、更不许谎报通过）：\n%s", body)
 	}
 
-	// 机读侧同样要能区分：--json 里必须有 behavioral_requested=true。
 	out.Reset()
 	if err := runPlasmaCompile(bundle, true, true, &out); err != nil {
 		t.Fatalf("compile --behavioral --json 失败: %v\n%s", err, out.String())
@@ -114,7 +101,6 @@ func TestRunPlasmaCompileBehavioralWithoutFixtures(t *testing.T) {
 	}
 }
 
-// 幻觉工具名：编译必须失败，且输出里点名 PLS-101。
 func TestRunPlasmaCompileRejectsUnknownTool(t *testing.T) {
 	p7Isolate(t)
 	bundle := p7Write(t, "bad.json", p7BadToolJSON)
@@ -129,7 +115,6 @@ func TestRunPlasmaCompileRejectsUnknownTool(t *testing.T) {
 	}
 }
 
-// --json 必须是一份可被解析的结果，且字段与文本模式同源。
 func TestRunPlasmaCompileJSON(t *testing.T) {
 	p7Isolate(t)
 	bundle := p7Write(t, "bundle.json", p7SpecJSON)
@@ -162,7 +147,6 @@ func TestRunPlasmaCompileJSON(t *testing.T) {
 	}
 }
 
-// test 子命令：只跑指定那一条；未知 ID 是用法错（exit 2 的判据）。
 func TestRunPlasmaTestSelectsOneFixture(t *testing.T) {
 	p7Isolate(t)
 	bundle := p7Write(t, "bundle.json", p7SpecJSON)
@@ -184,13 +168,11 @@ func TestRunPlasmaTestSelectsOneFixture(t *testing.T) {
 	if !errors.As(err, &ue) {
 		t.Errorf("未知夹具 ID 应当是用法错（exit 2），得到 %T: %v", err, err)
 	}
-	// 提示必须列出可用夹具 —— "找不到"但不说有哪些等于让人去翻源码。
 	if !strings.Contains(err.Error(), plasma.FixtureExitContract) {
 		t.Errorf("用法错没有列出可用夹具: %v", err)
 	}
 }
 
-// manifest：不装配 Agent 也能跑，且 --json 可解析。
 func TestRunPlasmaManifest(t *testing.T) {
 	p7Isolate(t)
 	var out bytes.Buffer
@@ -210,7 +192,6 @@ func TestRunPlasmaManifest(t *testing.T) {
 	if len(m.Codes) == 0 {
 		t.Error("manifest 的码表为空")
 	}
-	// 人读模式同样要能跑（不 panic、不返回错误）。
 	out.Reset()
 	if err := runPlasmaManifest(false, &out); err != nil {
 		t.Fatalf("manifest（人读）: %v", err)
@@ -220,7 +201,6 @@ func TestRunPlasmaManifest(t *testing.T) {
 	}
 }
 
-// list：空 store 是 exit 0（"还没有"不是错误）。
 func TestRunPlasmaListEmptyStore(t *testing.T) {
 	p7Isolate(t)
 	var out bytes.Buffer

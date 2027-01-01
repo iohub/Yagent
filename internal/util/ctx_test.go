@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// 这些断言钉住的是 deepthinking/design"按了停止还在跑"的根因：
-// context.WithoutCancel 丢掉的正是 Done/Err，而 DetachDeadline 只丢 deadline。
 func TestDetachDeadlineDropsDeadlineKeepsCancel(t *testing.T) {
 	parent, cancelParent := context.WithTimeout(context.Background(), time.Hour)
 	defer cancelParent()
@@ -35,8 +33,6 @@ func TestDetachDeadlineDropsDeadlineKeepsCancel(t *testing.T) {
 	}
 }
 
-// WithTimeout 建在 DetachDeadline 之上时必须照常工作：它的 propagateCancel 依赖
-// parent.Done()/Err()，而这两个方法走的是嵌入字段的转发。
 func TestDetachDeadlineStillPropagatesIntoWithTimeout(t *testing.T) {
 	parent, cancelParent := context.WithTimeout(context.Background(), time.Hour)
 	defer cancelParent()
@@ -44,13 +40,11 @@ func TestDetachDeadlineStillPropagatesIntoWithTimeout(t *testing.T) {
 	child, cancel := context.WithTimeout(DetachDeadline(parent), 30*time.Minute)
 	defer cancel()
 
-	// 自己那一层 30 分钟的预算必须真的挂上（否则长任务没有任何上限）。
 	if d, ok := child.Deadline(); !ok {
 		t.Fatal("child 没有 deadline：WithTimeout 没生效")
 	} else if remain := time.Until(d); remain < 29*time.Minute || remain > 31*time.Minute {
 		t.Errorf("child 剩余预算 = %v, want ≈30m", remain)
 	}
-	// 而父级取消仍要能穿透进来。
 	cancelParent()
 	select {
 	case <-child.Done():
@@ -59,7 +53,6 @@ func TestDetachDeadlineStillPropagatesIntoWithTimeout(t *testing.T) {
 	}
 }
 
-// nil parent 不许 panic：装配层/测试里传 nil 是常见形状。
 func TestDetachDeadlineNilParent(t *testing.T) {
 	detached := DetachDeadline(nil)
 	if _, ok := detached.Deadline(); ok {

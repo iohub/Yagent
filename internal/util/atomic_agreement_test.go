@@ -1,14 +1,7 @@
 package util_test
 
-// I21 的聚合闸门：原子写的 tmp+rename 语义只准有一份（internal/util/atomic.go），
-// 各落盘点只准转调、不准再实现一遍。
 //
-// 这里做的是**行为一致性**断言：三条可达的导出写路径必须同时满足
-// 「内容逐字节正确」「不留中间态」「权限位符合各自声明」。
-// 光靠 Go 测试证不了"只有一份实现"，那半条由 scripts/check_no_inline_atomic_write.sh 守。
 //
-// datamanager.persistIndex 的写路径在各自包里测（index_atomic_test.go）：
-// 它是包内私有函数，跨包只能测到导出面。
 
 import (
 	"os"
@@ -22,11 +15,9 @@ import (
 )
 
 type site struct {
-	name string
-	// wantPerm 是该落盘点声明的权限位（继承类站点在下面单独测继承）。
+	name     string
 	wantPerm os.FileMode
-	// write 把数据写到 dir 下并返回被写的文件路径。
-	write func(t *testing.T, dir string) string
+	write    func(t *testing.T, dir string) string
 }
 
 func TestAtomicWritesAgree(t *testing.T) {
@@ -58,7 +49,8 @@ func TestAtomicWritesAgree(t *testing.T) {
 		},
 		{
 			name:     "config",
-			wantPerm: 0o640, // 见下面 TestAtomicWriteConfigInheritsExistingPerm：种子文件是 0640
+			wantPerm: 0o640,
+
 			write: func(t *testing.T, dir string) string {
 				t.Helper()
 				path := filepath.Join(dir, "config.toml")
@@ -89,7 +81,6 @@ func TestAtomicWritesAgree(t *testing.T) {
 			if got := st.Mode().Perm(); got != s.wantPerm {
 				t.Errorf("%s: 权限 = %o, want %o", s.name, got, s.wantPerm)
 			}
-			// 中间态不能留在盘上：它会被"只认某扩展名"的列举当垃圾长期留着。
 			if leftovers := tmpEntries(t, dir); len(leftovers) > 0 {
 				t.Errorf("%s: 临时文件残留 %v", s.name, leftovers)
 			}
@@ -97,12 +88,9 @@ func TestAtomicWritesAgree(t *testing.T) {
 	}
 }
 
-// 三条路径读回来的内容必须是**完整一份**，不是半份 —— 原子写唯一对外承诺的就是这件事。
 func TestAtomicWritesAreWholeDocuments(t *testing.T) {
 	dir := t.TempDir()
 
-	// artifact 的落盘是 v2 两段式（front-matter + 原文 body）：半份会直接解不开，
-	// 读侧统一走 artifact.Store 的解析。
 	store := artifact.NewStore(filepath.Join(dir, "artifacts"))
 	ref, err := store.Save("proj_2", "repo", "task", "summary", "body body body")
 	if err != nil {
@@ -116,7 +104,6 @@ func TestAtomicWritesAreWholeDocuments(t *testing.T) {
 		t.Errorf("artifact 内容不符: id=%q full_text=%q", art.ID, art.FullText)
 	}
 
-	// config 的写回必须保住用户注释 —— 这是它选文本级替换而不是整份重编码的全部理由。
 	cfgPath := filepath.Join(dir, "config.toml")
 	seed := "# keep me\n[global.llm]\nuse_provider = \"old\"\n"
 	if err := os.WriteFile(cfgPath, []byte(seed), 0o600); err != nil {

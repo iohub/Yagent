@@ -27,7 +27,6 @@ func TestLLMTimeoutDialog_CursorStartsOnCurrent(t *testing.T) {
 		t.Fatalf("cursor = %d, want 2 (CurrentRaw=10m)", d.cursor)
 	}
 
-	// 无匹配时游标回落到 0。
 	d2 := NewLLMTimeoutDialog(TimeoutInfo{
 		CurrentLabel: "7 minutes",
 		CurrentRaw:   "7m",
@@ -57,7 +56,8 @@ func TestLLMTimeoutDialog_SpaceSelectsAndPersists(t *testing.T) {
 
 func TestLLMTimeoutDialog_EscCancels(t *testing.T) {
 	d := NewLLMTimeoutDialog(timeoutInfo())
-	d.Update(tea.KeyPressMsg{Code: ' '}) // 先选中，再取消
+	d.Update(tea.KeyPressMsg{Code: ' '})
+
 	d.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if d.Selected != "" || d.Persist {
 		t.Errorf("Esc → Selected=%q Persist=%v, want empty/false", d.Selected, d.Persist)
@@ -81,11 +81,13 @@ func TestLLMTimeoutDialog_UpdownCycle(t *testing.T) {
 	if d.cursor != 0 {
 		t.Errorf("after k cursor = %d, want 0", d.cursor)
 	}
-	d.Update(tea.KeyPressMsg{Code: tea.KeyUp}) // 0 → 3（循环）
+	d.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+
 	if d.cursor != 3 {
 		t.Errorf("after wrap up cursor = %d, want 3", d.cursor)
 	}
-	d.Update(tea.KeyPressMsg{Code: tea.KeyDown}) // 3 → 0（循环）
+	d.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+
 	if d.cursor != 0 {
 		t.Errorf("after wrap down cursor = %d, want 0", d.cursor)
 	}
@@ -107,7 +109,6 @@ func TestLLMTimeoutDialog_NumberJump(t *testing.T) {
 	if d.cursor != 3 {
 		t.Errorf("after digits 1/3/4 cursor = %d, want 3", d.cursor)
 	}
-	// 越界数字不改变游标。
 	d.Update(tea.KeyPressMsg{Code: '9'})
 	if d.cursor != 3 {
 		t.Errorf("digit 9 (out of range) cursor = %d, want 3 (unchanged)", d.cursor)
@@ -115,7 +116,6 @@ func TestLLMTimeoutDialog_NumberJump(t *testing.T) {
 }
 
 func TestLLMTimeoutDialog_MovementIgnoredAfterSelection(t *testing.T) {
-	// 选中后移动游标不应影响已选值。
 	d := NewLLMTimeoutDialog(timeoutInfo())
 	d.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	d.Update(tea.KeyPressMsg{Code: tea.KeyDown})
@@ -162,8 +162,6 @@ func TestLLMTimeoutDialog_SizeGuard(t *testing.T) {
 	}
 }
 
-// TestLLMTimeoutDialog_WidthMatrix 确保多种宽度下折行/截断不超过宽度预算
-// （按显示宽度比对：CJK 一字两格，len([]rune) 会误判）。
 func TestLLMTimeoutDialog_WidthMatrix(t *testing.T) {
 	for _, w := range []int{40, 60, 80, 100, 120, 200} {
 		d := NewLLMTimeoutDialog(timeoutInfo())

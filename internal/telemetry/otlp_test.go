@@ -1,11 +1,6 @@
 package telemetry
 
-// otlp_test.go — 落盘格式（OTLP JSON 信封 + 独立指标文件）的 hermetic 测试。
 //
-// 钉的是**写出去的真实字节**，不是内存里的结构：agx（agx-tui）按文件内容识别格式，
-// 所以「trace 文件是单个 JSON 且顶层含 resourceSpans」本身就是对外契约。本文件的用例
-// 都不注入 session，span 走「无 session 回退 <date>.jsonl」这条路径（按 session 命名
-// 见 session_test.go）。
 
 import (
 	"context"
@@ -17,9 +12,6 @@ import (
 	"time"
 )
 
-// todayTracePath / todayMetricsPath 是当天两个落盘文件（日期口径与 store 一致：本地日期）。
-// todayTracePath 是**无 session 回退**的 trace 文件路径（注入了 session 的 span 落
-// <session_id>.jsonl）；todayMetricsPath 是当天的指标文件（指标始终按日期命名）。
 func todayTracePath(dir string) string {
 	return filepath.Join(dir, time.Now().Format("2006-01-02")+".jsonl")
 }
@@ -28,8 +20,6 @@ func todayMetricsPath(dir string) string {
 	return filepath.Join(dir, time.Now().Format("2006-01-02")+".metrics.jsonl")
 }
 
-// TestStoreWritesSingleOTLPEnvelope：无 session 的 span 回退落在 <date>.jsonl 且是**单个
-// JSON 信封**，指标另存 <date>.metrics.jsonl（NDJSON，行形状不变）。
 func TestStoreWritesSingleOTLPEnvelope(t *testing.T) {
 	dir := initTestLocal(t)
 
@@ -47,7 +37,6 @@ func TestStoreWritesSingleOTLPEnvelope(t *testing.T) {
 		t.Fatalf("Shutdown: %v", err)
 	}
 
-	// ── span 文件：单个 JSON 信封，顶层含 resourceSpans ──
 	raw, err := os.ReadFile(todayTracePath(dir))
 	if err != nil {
 		t.Fatalf("读 span 文件: %v", err)
@@ -67,7 +56,6 @@ func TestStoreWritesSingleOTLPEnvelope(t *testing.T) {
 		t.Fatalf("resourceSpans 不是数组: %v", env["resourceSpans"])
 	}
 
-	// 信封里必须带 resource.service.name=yagent 与一个固定 scope.name（查看器靠它们分源）。
 	if !strings.Contains(trimmed, `"service.name"`) || !strings.Contains(trimmed, otlpServiceNameKey) {
 		t.Errorf("resource 属性缺 %s: %s", otlpServiceNameKey, trimmed)
 	}
@@ -75,7 +63,6 @@ func TestStoreWritesSingleOTLPEnvelope(t *testing.T) {
 		t.Errorf("scopeSpans 缺固定 scope name %q", otlpScopeName)
 	}
 
-	// ── 指标文件：NDJSON，仍是 {type:"metric", metric:{…}} 行 ──
 	metricsRaw, err := os.ReadFile(todayMetricsPath(dir))
 	if err != nil {
 		t.Fatalf("读指标文件: %v", err)
@@ -100,7 +87,6 @@ func TestStoreWritesSingleOTLPEnvelope(t *testing.T) {
 		t.Errorf("指标文件里没有 test.counter: %s", metricsRaw)
 	}
 
-	// ── 解码器往返：信封还原成原来的 span 行形状 ──
 	spans, err := DecodeSpans(raw)
 	if err != nil {
 		t.Fatalf("DecodeSpans: %v", err)
@@ -138,8 +124,6 @@ func TestStoreWritesSingleOTLPEnvelope(t *testing.T) {
 	}
 }
 
-// TestStoreEnvelopeKeepsSpansAcrossFlushesAndRestarts：信封整份重写，所以「当天已落的
-// span」必须在多次 flush 之间、以及进程重启（重新 Init 同一个 dir）之后都还在。
 func TestStoreEnvelopeKeepsSpansAcrossFlushesAndRestarts(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("YAGENT_TELEMETRY", "local")
@@ -159,7 +143,6 @@ func TestStoreEnvelopeKeepsSpansAcrossFlushesAndRestarts(t *testing.T) {
 	}
 	writeOne("first_process_span")
 
-	// 重启：新 store 在当天首次写之前必须把已有信封读回来合并，否则会把上一个进程的覆盖掉。
 	writeOne("second_process_span")
 
 	raw, err := os.ReadFile(todayTracePath(dir))
@@ -183,8 +166,6 @@ func TestStoreEnvelopeKeepsSpansAcrossFlushesAndRestarts(t *testing.T) {
 	}
 }
 
-// TestStoreMigratesLegacyNDJSON：升级当天的旧 <date>.jsonl 是 NDJSON。它必须被**迁移**成
-// 信封里的 span（旧 span 不能丢），而旧 metric 行不该被塞进 span 文件。
 func TestStoreMigratesLegacyNDJSON(t *testing.T) {
 	dir := t.TempDir()
 	legacy := `{"ts":"2026-01-01T00:00:00Z","service":"yagent","type":"span","span":{"trace_id":"0123456789abcdef0123456789abcdef","span_id":"0123456789abcdef","parent_id":"","name":"legacy_span","kind":"internal","start":"2026-01-01T00:00:00Z","end":"2026-01-01T00:00:01Z","duration_ms":1000,"status":"ok","error_type":"","attrs":{"a":1},"events":[],"links":[]}}` + "\n" +
@@ -232,8 +213,6 @@ func TestStoreMigratesLegacyNDJSON(t *testing.T) {
 	}
 }
 
-// TestStoreOverwritesUnparsableTraceFile：当天文件不可解析时忽略旧内容、直接覆盖
-// （不能因为一个坏文件让当天的遥测从此写不出去）。
 func TestStoreOverwritesUnparsableTraceFile(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(todayTracePath(dir), []byte("这不是 JSON\n"), 0o644); err != nil {
@@ -267,7 +246,6 @@ func TestStoreOverwritesUnparsableTraceFile(t *testing.T) {
 	}
 }
 
-// TestDecodeSpansRejectsNonEnvelope：解码器对外导出，喂错东西必须报错而不是静默返回空。
 func TestDecodeSpansRejectsNonEnvelope(t *testing.T) {
 	if _, err := DecodeSpans([]byte(`{"ts":"x","type":"span"}`)); err == nil {
 		t.Error("非信封输入应报错")
@@ -277,8 +255,6 @@ func TestDecodeSpansRejectsNonEnvelope(t *testing.T) {
 	}
 }
 
-// TestReadTraceLinesReadsBothFiles：ReadTraceLines 把信封与指标文件还原成同一套行形状
-// （各包测试读取器都走它）。
 func TestReadTraceLinesReadsBothFiles(t *testing.T) {
 	dir := initTestLocal(t)
 

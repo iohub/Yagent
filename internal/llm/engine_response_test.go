@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// Response 侧的契约：循环拿到的每一条 turn 都要能问出"为什么停"，
-// 而拿不到 turn 时必须是错误 —— 那两处循环是直接 resp.Choices[0] 的。
-
 func TestFirstChoiceRejectsEmptyAndNil(t *testing.T) {
 	tests := []struct {
 		name string
@@ -33,7 +30,6 @@ func TestFirstChoiceRejectsEmptyAndNil(t *testing.T) {
 	}
 }
 
-// 两套词表在引擎边界归一；认不出的原样留着，既不猜成截断也不猜成说完。
 func TestNormalizeFinishReason(t *testing.T) {
 	tests := []struct {
 		raw  string
@@ -65,7 +61,6 @@ func TestNormalizeFinishReason(t *testing.T) {
 	}
 }
 
-// 标记只加在交回给模型的那一份上：provider 原字节留给日志与指纹计算。
 func TestContentWithNoticeMarksOnlyTruncatedTurns(t *testing.T) {
 	cut := Choice{Content: "半句", FinishReason: FinishLength}
 	if got := cut.ContentWithNotice(); !strings.HasPrefix(got, "半句") || !strings.Contains(got, "max_tokens") {
@@ -85,9 +80,6 @@ func TestContentWithNoticeMarksOnlyTruncatedTurns(t *testing.T) {
 	}
 }
 
-// 残缺参数的判据必须与工具层的裸字符串兜底同形（internal/tools adapter.go 的
-// Adapter.Call：JSON 解析失败不报错，回落成 {"input": 原始串}），
-// 否则"回执说明截断"会挂在一条生产永远不成立的条件上。
 func TestToolCallNoteOnlyForCutOffIncompleteArgs(t *testing.T) {
 	call := func(args string) Choice {
 		return Choice{FinishReason: FinishLength, ToolCalls: []ToolCall{{Function: FunctionCall{Arguments: args}}}}
@@ -100,7 +92,6 @@ func TestToolCallNoteOnlyForCutOffIncompleteArgs(t *testing.T) {
 	if got := complete.ToolCallNote(complete.ToolCalls[0]); got != "" {
 		t.Errorf("完整参数的回执多了噪声: %q", got)
 	}
-	// 没被截断时，同一份残缺参数轮不到截断说明（那是工具层自己的错误）。
 	broken := Choice{FinishReason: FinishStop, ToolCalls: []ToolCall{{Function: FunctionCall{Arguments: `{"text":"半条`}}}}
 	if got := broken.ToolCallNote(broken.ToolCalls[0]); got != "" {
 		t.Errorf("非截断轮不该出现截断说明: %q", got)
@@ -111,7 +102,6 @@ func TestToolCallNoteOnlyForCutOffIncompleteArgs(t *testing.T) {
 	}
 }
 
-// validateResponse 是引擎边界的闸：拒答变错误，截断留一次可见的日志。
 func TestValidateResponsePassesNormalAndFailsRefusal(t *testing.T) {
 	if err := validateResponse("m", &Response{Choices: []Choice{{Content: "ok", FinishReason: FinishStop}}}); err != nil {
 		t.Errorf("正常响应被闸住: %v", err)

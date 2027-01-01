@@ -9,23 +9,8 @@ import (
 	"time"
 )
 
-// 本文件钉 R6 的四条承重不变量：
-//   I17 提交只能覆盖本次 run 的证据集模块
-//   I18 "没更新"与"更新失败"在账目上可区分
-//   I20 fold 幂等 + 顺序可复现 + 多进程 CAS
-//   I14 散文里的路径样 token 必须属于该片
-// 外加 §7.4 的取代/配额与 §7.5 第 5 条"锚点判过期不拒收"。
-
 var foldNow = time.Date(2026, 10, 19, 9, 0, 0, 0, time.UTC)
 
-// foldFixture 造一个真能扫的小仓库 + 一个独立存储根。
-// 用真 Scan 而不是手搓 Snapshot：dirIndex、边、指纹都得是真的，
-// 否则 ModuleOf/邻居判定这些被测对象在夹具里根本不成立（坑 33 的同一条教训）。
-//
-// internal/a 放 42 个文件是**夹具的前置条件**：§4.2 在 total <= MaxFilesPerModule(40) 时
-// 把整棵树折成一片根 leaf —— 只给 2 个文件的夹具扫出来是一片 "."，
-// 于是"internal/a 与 internal/b 是两个模块"这个前提本身就不成立，
-// 邻居判据、证据集、同字段覆盖全都在测一条生产里不存在的形状。
 func foldFixture(t *testing.T) (storeRoot string, snap *Snapshot, evidence map[string]bool) {
 	t.Helper()
 	project := t.TempDir()
@@ -46,7 +31,6 @@ func foldFixture(t *testing.T) (storeRoot string, snap *Snapshot, evidence map[s
 			t.Fatalf("夹具没把 %q 扫成独立一片（§4.2 把整棵树折成了一片）: leaves=%d", want, len(snap.Leaves))
 		}
 	}
-	// b 依赖 a —— 邻居判据（I14 的放行侧）必须有真边，不然测试只是在证明"没边"。
 	if !neighborSet(snap, "internal/b")["internal/a"] {
 		t.Fatalf("夹具没造出 internal/b -> internal/a 这条边")
 	}
@@ -86,7 +70,6 @@ func moduleItem(module, field, claim, where string) FoldItem {
 	return FoldItem{Section: "modules", Module: module, Field: field, Claim: claim, Where: where}
 }
 
-// 这条测试是整件事的目的本身：**文件真的落盘**。
 func TestCommitWritesBlueprintFile(t *testing.T) {
 	root, snap, ev := foldFixture(t)
 	reqCopy := req(moduleItem("internal/a", "purpose", "A owns the thing", "internal/a/a.go:3"))
@@ -109,7 +92,6 @@ func TestCommitWritesBlueprintFile(t *testing.T) {
 			t.Errorf("文档里少了 %q:\n%s", want, body)
 		}
 	}
-	// 指纹跟着写：那是"这段散文当时是关于哪个形状的"的唯一基线（§5.2(a)）。
 	doc, err := Load(root)
 	if err != nil {
 		t.Fatalf("读回失败: %v", err)
@@ -118,13 +100,11 @@ func TestCommitWritesBlueprintFile(t *testing.T) {
 	if !ok || doc.Front.ModuleFingerprints["internal/a"] != leaf.Fingerprint {
 		t.Errorf("指纹没记或记错: %+v", doc.Front.ModuleFingerprints)
 	}
-	// 第一次 fold 之前没有整档，所以 revisions/ 不该被凭空建出来。
 	if _, err := os.Stat(RevisionsDir(root)); err == nil {
 		t.Errorf("首次 fold 就写了 revisions/（没有旧内容可归档）")
 	}
 }
 
-// I20 之一：同批原子连 fold 两次字节不变。
 func TestFoldIsIdempotent(t *testing.T) {
 	root, snap, ev := foldFixture(t)
 	first := req(moduleItem("internal/a", "purpose", "A owns the thing", "internal/a/a.go"))
@@ -155,7 +135,6 @@ func TestFoldIsIdempotent(t *testing.T) {
 	}
 }
 
-// I20 之二：乱序输入产出同一份正文（段内 (where, claim) 稳定排序）。
 func TestFoldOrderIndependent(t *testing.T) {
 	left, snap, ev := foldFixture(t)
 	right, snap2, ev2 := foldFixture(t)
@@ -181,13 +160,11 @@ func TestFoldOrderIndependent(t *testing.T) {
 	}
 }
 
-// I20 之三：CAS 重放既不丢对方的条目，也不复制自己的条目。
 func TestFoldCASReplay(t *testing.T) {
 	root, snap, ev := foldFixture(t)
 	ours := req(moduleItem("internal/a", "purpose", "our claim", "internal/a/a.go"))
 	ours.Evidence = ev
 
-	// 假装另一个 TUI tab 在我们读之后、写之前改了文档：塞进去一条完全不同的原子。
 	committed := false
 	old := commitReReadHook
 	commitReReadHook = func(attempt int) {
@@ -195,14 +172,14 @@ func TestFoldCASReplay(t *testing.T) {
 			return
 		}
 		committed = true
-		// 假装另一个 TUI tab 在我们读之后、写之前改了文档：塞进去一条完全不同的原子。
 		doc, _, err := LoadForFold(root)
 		if err != nil {
 			t.Errorf("钩子里读档失败: %v", err)
 			return
 		}
 		if doc == nil {
-			doc = EmptyDoc("proj_1234", "/somewhere") // 首次 fold：对方也是从空文档开始写
+			doc = EmptyDoc("proj_1234", "/somewhere")
+
 		}
 		doc.Body = strings.TrimSpace(doc.Body) +
 			"\n## Gotchas\n- (ffff) somebody else wrote this <!--id:ffff where:internal/a/a.go src:other@1 seen:2026-10-19T08:00:00Z state:ok-->\n"
@@ -235,7 +212,6 @@ func TestFoldCASReplay(t *testing.T) {
 	}
 }
 
-// 两次都冲突 → 放弃本次并回报，由下一次 fold 自然补上（不引入锁文件）。
 func TestFoldGivesUpAfterTwoConflicts(t *testing.T) {
 	root, snap, ev := foldFixture(t)
 	r := req(moduleItem("internal/a", "purpose", "will not land", "internal/a/a.go"))
@@ -243,7 +219,6 @@ func TestFoldGivesUpAfterTwoConflicts(t *testing.T) {
 	old := commitReReadHook
 	n := 0
 	commitReReadHook = func(int) {
-		// 每一次重读都撞车：第 0 次触发重放，第 1 次仍然冲突 → 放弃本次。
 		doc, _, err := LoadForFold(root)
 		if err != nil {
 			return
@@ -267,7 +242,6 @@ func TestFoldGivesUpAfterTwoConflicts(t *testing.T) {
 	}
 }
 
-// I17：module 不在证据集里就拒收；派生集合之外同样拒收（不许模型创建模块）。
 func TestCommitRejectsModuleNeverReadInThisRun(t *testing.T) {
 	root, snap, ev := foldFixture(t)
 	r := req(
@@ -299,11 +273,11 @@ func TestCommitRejectsModuleNeverReadInThisRun(t *testing.T) {
 	}
 }
 
-// 整轮一条证据都没有：仓库级段落也要求"真读过东西"，且**不写文件**。
 func TestCommitWithoutAnyEvidenceWritesNothing(t *testing.T) {
 	root, snap, _ := foldFixture(t)
 	r := req(FoldItem{Section: "architecture", Claim: "guessed from the readme", Where: "internal/a/a.go"})
-	r.Evidence = map[string]bool{} // 有这张表，但表是空的
+	r.Evidence = map[string]bool{}
+
 	res, err := Commit(root, snap, r)
 	if err != nil {
 		t.Fatalf("fold 失败: %v", err)
@@ -316,7 +290,6 @@ func TestCommitWithoutAnyEvidenceWritesNothing(t *testing.T) {
 	}
 }
 
-// I18：五种以上的拒收情形各有一条能读出来的账。
 func TestEveryRejectionReasonIsAccounted(t *testing.T) {
 	root, snap, ev := foldFixture(t)
 	long := strings.Repeat("x", MaxClaimRunes+1)
@@ -354,13 +327,8 @@ func TestEveryRejectionReasonIsAccounted(t *testing.T) {
 	}
 }
 
-// I14：邻居模块的路径可以出现在散文里，别的片不行。
-//
-// 这三条走 fs == nil 的老判据（纯派生集合），钉的是"没有存在性判据时不许放松"。
-// 带文件系统的两种形态（写短的路径、散文里的斜杠）在 fold_prose_test.go 里各有一条。
 func TestProsePathMustBelongToModule(t *testing.T) {
 	snap, _ := Scan(foldProjectOf(t), DefaultOptions())
-	// internal/b 依赖 internal/a：b 的散文里提 a 合法，提 other 不合法。
 	if tok, bad := foreignPath("delegates into internal/a/a.go", "internal/b", snap, nil); bad {
 		t.Errorf("邻居模块的路径被判成外来（放行侧失效）: %q", tok)
 	}
@@ -369,7 +337,6 @@ func TestProsePathMustBelongToModule(t *testing.T) {
 	} else if tok != "internal/other/o.go" {
 		t.Errorf("报出来的 token 不对: %q", tok)
 	}
-	// 本片自己的文件永远合法，即使显示列表被截断（判据走 dirIndex，不是 Files 前 24 条）。
 	if _, bad := foreignPath("see internal/a/a.go", "internal/a", snap, nil); bad {
 		t.Errorf("本片自己的文件被判成外来")
 	}
@@ -381,7 +348,6 @@ func foldProjectOf(t *testing.T) string {
 	return snap.Root
 }
 
-// §7.5 第 5 条 + I19 的 fold 侧：锚点判过期**不拒收**，写进去并立刻标 stale。
 func TestStaleAnchorIsWrittenNotRejected(t *testing.T) {
 	root, snap, ev := foldFixture(t)
 	r := req(
@@ -405,7 +371,6 @@ func TestStaleAnchorIsWrittenNotRejected(t *testing.T) {
 	}
 }
 
-// §7.4 第 4 条：同 module+field 的非空新值覆盖，空值不抹掉上一次的内容。
 func TestSameFieldOverwriteOnlyWhenNonEmpty(t *testing.T) {
 	root, snap, ev := foldFixture(t)
 	first := req(moduleItem("internal/a", "purpose", "the original statement", "internal/a/a.go"))
@@ -435,8 +400,6 @@ func TestSameFieldOverwriteOnlyWhenNonEmpty(t *testing.T) {
 	if strings.Count(doc.Body, "## Modules/internal/a") != strings.Count(before, "## Modules/internal/a") {
 		t.Errorf("同字段覆盖多出了一个段落（槽位规则破了）")
 	}
-	// 空 claim 在 validate 就被丢了，所以"空字段抹掉上一次内容"这条路径不可达 ——
-	// 反过来验一次：带空 claim 的提交之后，旧内容还在。
 	third := req(moduleItem("internal/a", "purpose", "  ", "internal/a/a.go"))
 	third.Evidence = ev
 	res, err = Commit(root, snap, third)
@@ -452,7 +415,6 @@ func TestSameFieldOverwriteOnlyWhenNonEmpty(t *testing.T) {
 	}
 }
 
-// §7.4 第 3 条：supersedes 指认错 ID 时不报错也不假装成功，新条目照写。
 func TestSupersedesUnknownIdDropsAccountingNotClaim(t *testing.T) {
 	root, snap, ev := foldFixture(t)
 	r := req(moduleItem("internal/a", "purpose", "a fresh correct statement", "internal/a/a.go"))
@@ -474,7 +436,6 @@ func TestSupersedesUnknownIdDropsAccountingNotClaim(t *testing.T) {
 	}
 }
 
-// 取代路径的正例：先提交、再用真 ID 指认，旧条目该被摘掉。
 func TestSupersedesRemovesOldAtom(t *testing.T) {
 	root, snap, ev := foldFixture(t)
 	first := req(moduleItem("internal/a", "purpose", "the old statement", "internal/a/a.go"))
@@ -503,12 +464,6 @@ func TestSupersedesRemovesOldAtom(t *testing.T) {
 	}
 }
 
-// commitBatches 按 schema 的 maxItems 分批 fold。
-//
-// 配额类断言必须**多批**驱动：一次提交最多 8 条（§7.2 的界，且由
-// TestSubmissionLimitsAreEnforced 钉住执行），所以"段里长到超过 40 条"
-// 这件事在真实世界里只能是一次次 fold 攒出来的。单批塞 45 条的夹具
-// 测的是一条生产走不到的路。
 func commitBatches(t *testing.T, root string, snap *Snapshot, ev map[string]bool, items []FoldItem) *FoldResult {
 	t.Helper()
 	var last FoldResult
@@ -528,7 +483,6 @@ func commitBatches(t *testing.T, root string, snap *Snapshot, ev map[string]bool
 	return &last
 }
 
-// §7.4 第 6 条：单段配额 + 淘汰必须写进渲染出的 Coverage 行。
 func TestSectionQuotaEvictsAndAccounts(t *testing.T) {
 	root, snap, ev := foldFixture(t)
 	var items []FoldItem
@@ -553,19 +507,15 @@ func TestSectionQuotaEvictsAndAccounts(t *testing.T) {
 			t.Errorf("段里还留着 %d 条，超过配额 %d", len(b.Atoms), MaxAtomsPerSection)
 		}
 	}
-	// Coverage 行是"淘汰过"唯一的可见处。
 	cover := strings.Join(coverageLines(snap, doc), "\n")
 	if !strings.Contains(cover, "evicted 5 atoms") {
 		t.Errorf("Coverage 没把淘汰说出来（静默少一片）:\n%s", cover)
 	}
 }
 
-// 配额淘汰的**判据**：优先保 ok、最旧的先出。
-// 上一条测试只数了条数 —— 而"排反了"的失效形态恰好是条数正确、丢的是好条目。
 func TestSectionQuotaEvictsTheRightAtoms(t *testing.T) {
 	root, snap, ev := foldFixture(t)
 	var items []FoldItem
-	// 38 条锚点成立的新原子（state ok）。
 	for i := 0; i < 38; i++ {
 		items = append(items, FoldItem{
 			Section: "gotchas",
@@ -573,7 +523,6 @@ func TestSectionQuotaEvictsTheRightAtoms(t *testing.T) {
 			Where:   "internal/a/a.go",
 		})
 	}
-	// 4 条锚点指向不存在的文件（fold 时判成 stale），再加 3 条没锚点的（unanchored）。
 	for i := 0; i < 4; i++ {
 		items = append(items, FoldItem{
 			Section: "gotchas",
@@ -602,7 +551,6 @@ func TestSectionQuotaEvictsTheRightAtoms(t *testing.T) {
 	if len(kept) != MaxAtomsPerSection {
 		t.Fatalf("段里剩 %d 条", len(kept))
 	}
-	// 淘汰顺序：38 条 ok 全留 → 剩 2 个格子给 unanchored（3 条里挤掉 1 条）→ 4 条 stale 全出。
 	var okKept, unanchoredKept, staleKept int
 	for _, a := range kept {
 		switch a.State {
@@ -640,8 +588,6 @@ func atomIDIn(body, claim string) string {
 	return ""
 }
 
-// schema 写了 maxItems=8 / supersedes 最多 4，就必须有人执行（§11 坑 25：写了≠生效）。
-// 只测"代码里有这个常数"不够 —— 要测**超限的那几条真的不落地，而且各留一条账**。
 func TestSubmissionLimitsAreEnforced(t *testing.T) {
 	root, snap, ev := foldFixture(t)
 
@@ -668,7 +614,6 @@ func TestSubmissionLimitsAreEnforced(t *testing.T) {
 			overflow++
 		}
 	}
-	// 一条"整批溢出"的账 + 每条 supersedes 超限各一条（落地的那 8 条）。
 	if overflow != 1+MaxSubmitItems {
 		t.Errorf("超限账目 = %d, 要 %d（第 9 条一条 + 落地 8 条各一条）", overflow, 1+MaxSubmitItems)
 	}

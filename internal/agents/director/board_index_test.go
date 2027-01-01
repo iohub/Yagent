@@ -13,7 +13,6 @@ func newBoardPlanner(t *testing.T, boardID string) *Planner {
 	return NewPlanner(PlannerConfig{BoardID: boardID}, &RunState{})
 }
 
-// seedNote 往临时便签板写一张可直接由 Director 侧构造的便签。
 func seedNote(t *testing.T, boardID, agent, conclusion string) {
 	t.Helper()
 	if _, err := blackboard.WriteNote(blackboard.NoteInput{
@@ -54,8 +53,6 @@ func TestMessagesForLLMCallAppendsIndex(t *testing.T) {
 	if last.Role != llm.RoleUser || !strings.Contains(last.Content, "BurntSushi") {
 		t.Errorf("last message should be the index, got %+v", last)
 	}
-	// 外层切片必须保持无索引：这是"派生态、瞬态"的不变量。
-	// 一旦索引留在 messages 里，下一步的压缩会把目录算进预算，紧急压缩还会把它当用户输入折叠掉。
 	if countIndexMessages(base) != 0 {
 		t.Error("messagesForLLMCall mutated the caller's slice")
 	}
@@ -66,7 +63,6 @@ func TestMessagesForLLMCallAppendsIndex(t *testing.T) {
 	}
 }
 
-// 同一步内 LLM 重试会多次调用本函数：目录只能有一份。
 func TestMessagesForLLMCallIsIdempotent(t *testing.T) {
 	t.Setenv("YAGENT_NOTES_ROOT", t.TempDir())
 	seedNote(t, "b1", "repo_agent", "结论")
@@ -95,20 +91,16 @@ func TestMessagesForLLMCallNoBoardNoNotes(t *testing.T) {
 	if got := newBoardPlanner(t, "").messagesForLLMCall(base); len(got) != 1 {
 		t.Errorf("empty BoardID must be a no-op, got %d messages", len(got))
 	}
-	// board 存在但一张便签都没有：不注入空块。
 	if got := newBoardPlanner(t, "empty-board").messagesForLLMCall(base); len(got) != 1 || countIndexMessages(got) != 0 {
 		t.Errorf("empty board must not inject an empty index, got %d messages", len(got))
 	}
 }
 
-// 第二/三档压缩把 tool 消息（note:/artifact 引用的唯一栖身处）整段丢掉。
-// 索引因此不能依赖会话历史 —— 它必须能在重建后的 [system, user] 形状上重新出现。
 func TestIndexSurvivesEmergencyCompressionShape(t *testing.T) {
 	t.Setenv("YAGENT_NOTES_ROOT", t.TempDir())
 	seedNote(t, "b1", "coding_agent", "空格=永久切换已实现")
 
 	p := newBoardPlanner(t, "b1")
-	// 压缩后的形状：只剩 system + 一条折叠了历史的 user 消息，[Sub-Agent Result] 全部消失。
 	compressed := []llm.Message{
 		{Role: llm.RoleSystem, Content: "system prompt"},
 		{Role: llm.RoleUser, Content: "### 执行过程总结（LLM 生成）\n之前调查过配置写回。"},

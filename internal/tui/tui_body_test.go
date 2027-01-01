@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// failOnPanic 把排版路径上的 panic 变成这条测试的失败，而不是让整个包的测试二进制中断。
-// 用法：defer failOnPanic(t) —— 崩溃现场（恢复更短的历史）原本就是这么进来的。
 func failOnPanic(t *testing.T) {
 	t.Helper()
 	if r := recover(); r != nil {
@@ -15,8 +13,6 @@ func failOnPanic(t *testing.T) {
 	}
 }
 
-// seedBodyEntries 直接摆条目进正文：虚拟化之后 viewport 只显示可见区间，
-// 一切断言都得走"条目 → 排版块 → 行索引"这条真实的路，不能再直接塞 viewport。
 func seedBodyEntries(m *model, entries ...logEntry) {
 	for _, e := range entries {
 		m.logEntries = append(m.logEntries, e)
@@ -26,8 +22,6 @@ func seedBodyEntries(m *model, entries ...logEntry) {
 	m.bodySync()
 }
 
-// mixedTranscript 覆盖排版块的所有形态：带分隔行的普通条目、多行条目、被跳过的
-// verbose 与空白条目、thinking 连成续行。
 func mixedTranscript() []logEntry {
 	return []logEntry{
 		{eventType: "ai_response", from: "director", content: "第一行\n第二行\n第三行"},
@@ -40,9 +34,6 @@ func mixedTranscript() []logEntry {
 	}
 }
 
-// TestBody_WindowIsAPlainSliceOfTheTranscript 是虚拟化的主闸门：
-// 任意游标、任意高度上，喂给 viewport 的窗口必须等于全文的连续切片。
-// 条目边界、分隔行、被跳过的条目、thinking 续行都在这条断言下现形 —— 错一行整屏错位。
 func TestBody_WindowIsAPlainSliceOfTheTranscript(t *testing.T) {
 	m := chromeTestModel(t, 100, 12)
 	seedBodyEntries(m, mixedTranscript()...)
@@ -64,9 +55,6 @@ func TestBody_WindowIsAPlainSliceOfTheTranscript(t *testing.T) {
 	}
 }
 
-// TestBody_ViewportHoldsOnlyTheWindow 钉住这一档优化的本体：
-// viewport 拿到的行数就是可见区间，历史不进 SetContent。
-// （viewport 自己的 TotalLineCount 因此只描述窗口 —— 整段历史的行号一律看 body 索引。）
 func TestBody_ViewportHoldsOnlyTheWindow(t *testing.T) {
 	m := chromeTestModel(t, 100, 6)
 	var big []logEntry
@@ -80,7 +68,8 @@ func TestBody_ViewportHoldsOnlyTheWindow(t *testing.T) {
 	if total <= 6 {
 		t.Fatalf("夹具必须溢出：total=%d", total)
 	}
-	m.bodyScrollTo(total - 6) // 贴到底部窗口
+	m.bodyScrollTo(total - 6)
+
 	if got := m.viewport.TotalLineCount(); got != 6 {
 		t.Errorf("viewport 只该拿到 6 行，实际 %d —— 虚拟化没接上", got)
 	}
@@ -96,8 +85,6 @@ func TestBody_ViewportHoldsOnlyTheWindow(t *testing.T) {
 	}
 }
 
-// TestBody_AppendRebuildsOnlyTheTail 钉住"追加一条 = O(1)"：
-// 前面的排版块必须原样留着（曾经踩过 growBodySlice 用 make 换数组、把已排好的块清零的坑）。
 func TestBody_AppendRebuildsOnlyTheTail(t *testing.T) {
 	m := chromeTestModel(t, 100, 12)
 	seedBodyEntries(m, mixedTranscript()...)
@@ -115,15 +102,12 @@ func TestBody_AppendRebuildsOnlyTheTail(t *testing.T) {
 		t.Errorf("开头的正文变了\n got=%q\nwant=%q", got, before)
 	}
 
-	// 改中间一条：只该从那条起重排，不是整段
 	m.bodyInvalidate(3)
 	if got := m.body.validFrom; got != 3 {
 		t.Errorf("validFrom=%d，期望 3（增量重建的起点）", got)
 	}
 }
 
-// TestBody_FollowTail 是贴底跟随的语义：贴着底时新内容要跟着出来，
-// 用户往上翻过之后新内容不许把视野拽走。
 func TestBody_FollowTail(t *testing.T) {
 	m := chromeTestModel(t, 100, 8)
 	seedBodyEntries(m, logEntry{eventType: "ai_response", from: "director", content: "一\n二\n三"})
@@ -157,8 +141,6 @@ func TestBody_FollowTail(t *testing.T) {
 	}
 }
 
-// TestBody_ScrollRulerReadsAbsoluteIndex 钉住状态栏与滚动条的口径：
-// 它们必须按整段历史说话，而不是按 viewport 手里那几行。
 func TestBody_ScrollRulerReadsAbsoluteIndex(t *testing.T) {
 	m := chromeTestModel(t, 100, 10)
 	var big []logEntry
@@ -185,7 +167,6 @@ func TestBody_ScrollRulerReadsAbsoluteIndex(t *testing.T) {
 	}
 }
 
-// TestBody_PageKeysClamp 覆盖 f/b/u/d/G<n> 的边界：不许滚过末尾或越过开头。
 func TestBody_PageKeysClamp(t *testing.T) {
 	m := chromeTestModel(t, 100, 10)
 	seedBodyEntries(m, mixedTranscript()...)
@@ -213,12 +194,10 @@ func TestBody_PageKeysClamp(t *testing.T) {
 	}
 }
 
-// TestBody_TabSwitchKeepsCursorAndWindow 钉住 tab 之间各自一份滚动位置：
-// 恢复之后 viewport 里必须是那个 tab 的窗口，而不是上一个 tab 留下的内容。
 func TestBody_TabSwitchKeepsCursorAndWindow(t *testing.T) {
 	m := chromeTestModel(t, 120, 12)
 	m.initSessionTabs()
-	m.View() // 让宽高先落到 View 的口径，再摆内容
+	m.View()
 
 	seedBodyEntries(m, mixedTranscript()...)
 	m.View()
@@ -236,7 +215,6 @@ func TestBody_TabSwitchKeepsCursorAndWindow(t *testing.T) {
 	if m.body.top != 3 {
 		t.Errorf("回来之后游标丢了：top=%d，期望 3", m.body.top)
 	}
-	// 窗口必须是这个 tab 自己的正文，不能留着另一个会话的行
 	restored := m.viewport.GetContent()
 	if !strings.Contains(restored, m.bodyText(m.body.top, 1)) {
 		t.Errorf("窗口内容与该 tab 的窗口不一致：\n got=%q\nwant=%q", restored, m.bodyText(m.body.top, 1))
@@ -258,10 +236,6 @@ func itoa(i int) string {
 	return string(digits)
 }
 
-// TestBody_EntriesShorterThanRenderCache 是"恢复一个条目更少的历史"崩溃的最小复现：
-// contentParts 只是 logEntries 的派生排版缓存，它可以短暂比条目长（恢复现场留下的残留），
-// 而条目数的权威必须是 logEntries —— 修前取的是 len(contentParts)，索引一作废就沿着
-// 更长的缓存走到 m.logEntries[4]，正是生产里 View 纠正视口宽度那一步的越界 panic。
 func TestBody_EntriesShorterThanRenderCache(t *testing.T) {
 	defer failOnPanic(t)
 
@@ -272,9 +246,8 @@ func TestBody_EntriesShorterThanRenderCache(t *testing.T) {
 		t.Fatalf("夹具需要 5 条以上且两切片等长：entries=%d parts=%d", len(entries), len(m.contentParts))
 	}
 
-	// 只把条目截短，排版缓存保持上一批的长度 —— 恢复历史之后就是这个形状。
 	m.logEntries = append([]logEntry(nil), entries[:4]...)
-	m.body.forget() // 作废行索引，逼出一次从第 0 条起的整体重排（清空会话/恢复/View 纠正宽度都走它）
+	m.body.forget()
 
 	total := m.bodyTotalLines()
 	if got := len(m.body.blocks); got != len(m.logEntries) {
@@ -289,9 +262,6 @@ func TestBody_EntriesShorterThanRenderCache(t *testing.T) {
 	}
 }
 
-// TestBody_RenderCacheShorterThanEntries 是反方向的失配：条目已经到位、渲染缓存还没跟上。
-// 该条目这一帧按 0 行计（不是 panic，也不是把后面的条目顶上来），等 rebuildContentCache
-// 补齐尾部时由 bodyRepaint 重新排版。
 func TestBody_RenderCacheShorterThanEntries(t *testing.T) {
 	defer failOnPanic(t)
 
@@ -311,7 +281,6 @@ func TestBody_RenderCacheShorterThanEntries(t *testing.T) {
 	}
 	m.bodySync()
 
-	// 缓存补齐之后必须重新排版，条目一条不许少。
 	m.needFullRebuild = true
 	m.rebuildContentCache()
 	if len(m.contentParts) != len(m.logEntries) {

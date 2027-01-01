@@ -1,8 +1,5 @@
 package telemetry
 
-// otlp_lifecycle_test.go — M4 生命周期（docs/otel-remote-export-design.md §7.5 / §9）：
-// 有界 shutdown、幂等、满队列 drop、重试与重试耗尽。夹具在 otlp_export_test.go。
-
 import (
 	"context"
 	"errors"
@@ -14,13 +11,10 @@ import (
 	"time"
 )
 
-// TestExporterShutdownIsBoundedWhenCollectorHangs：collector 挂住不响应时，shutdown 必须被
-// 单请求 timeout 截断（§9 M4：退出不得超过 5s、进程不悬挂）。被打断的批次计一次丢弃。
 func TestExporterShutdownIsBoundedWhenCollectorHangs(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 挂住不响应，直到客户端放弃（r.Context() 被取消）或用例收尾放行。
 		select {
 		case <-r.Context().Done():
 		case <-release:
@@ -51,8 +45,6 @@ func TestExporterShutdownIsBoundedWhenCollectorHangs(t *testing.T) {
 	}
 }
 
-// TestExporterShutdownIsIdempotent：Shutdown 只调一次、重复调用不 panic 也不阻塞；
-// 未 start 的 exporter 与 nil receiver 同样是 no-op（§附录 A 生命周期规范）。
 func TestExporterShutdownIsIdempotent(t *testing.T) {
 	rc := newExportRecorder()
 	srv := httptest.NewServer(rc)
@@ -79,10 +71,7 @@ func TestExporterShutdownIsIdempotent(t *testing.T) {
 	}
 }
 
-// TestExporterEnqueueDropsWhenQueueFull：队列（exportQueueBatches 批）灌满后多余批次被丢弃
-// 并计数，且 enqueue 永不阻塞调用方（§7.2：否则 collector 故障会拖住本地落盘）。
 func TestExporterEnqueueDropsWhenQueueFull(t *testing.T) {
-	// 不 start runner：等价于 exporter 卡死，队列只进不出。
 	exp := newExporter(otlpConfig{tracesURL: "http://127.0.0.1:9/v1/traces"})
 	payload := []byte(`{"resourceSpans":[]}`)
 
@@ -98,8 +87,6 @@ func TestExporterEnqueueDropsWhenQueueFull(t *testing.T) {
 	}
 }
 
-// TestExporterRetriesAfterServerError：首批 500、第二批 200 → 退避后重试成功，dropped 不增长
-// （§7.2：首次 + 最多 exportMaxRetries 次重试）。
 func TestExporterRetriesAfterServerError(t *testing.T) {
 	var hits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -132,9 +119,6 @@ func TestExporterRetriesAfterServerError(t *testing.T) {
 	}
 }
 
-// TestExporterGivesUpAfterMaxRetries：服务端一直 500 → 首次 + exportMaxRetries 次重试后
-// 放弃，只计一次丢弃。退避 500ms→1s→2s 是包内常量（exportBackoffBase），所以这是本包最慢
-// 的一个用例（约 3.5s）。
 func TestExporterGivesUpAfterMaxRetries(t *testing.T) {
 	var hits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

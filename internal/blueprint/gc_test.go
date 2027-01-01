@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// 本文件钉 §5.3 的第 2、3 条：老化只碰"已经没人能看见的段落"，
-// 而且**删错了必须有 Undo**（整档先落进 revisions/）。
-
 var gcNow = time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)
 
 func seenAt(age time.Duration) string {
@@ -26,7 +23,6 @@ func gcFixture(t *testing.T) (string, *Snapshot) {
 		"## Architecture",
 		"- (a0) one repo claim <!--id:a0 where:internal/a/a.go seen:" + seenAt(200*24*time.Hour) + " state:ok-->",
 		"## Modules/internal/a",
-		// 在派生集合里的片：再老也不许动 —— 老化清理的对象是孤儿，不是"旧"。
 		"- (a1) purpose: still here <!--id:a1 field:purpose where:internal/a/a.go seen:" + seenAt(200*24*time.Hour) + " state:ok-->",
 		"## Modules/internal/gone",
 		"- (g1) purpose: deleted directory <!--id:g1 field:purpose where:internal/gone/g.go seen:" + seenAt(200*24*time.Hour) + " state:ok-->",
@@ -75,11 +71,9 @@ func TestAgeOutOrphansRemovesOnlyExpiredOrphans(t *testing.T) {
 	if !strings.Contains(body, "orphan but recent") {
 		t.Errorf("未到期的孤儿被提前删了:\n%s", body)
 	}
-	// 仓库级段落与它的老原子都不该被碰 —— 它们不属于 Modules/ 前缀段。
 	if !strings.Contains(body, "one repo claim") {
 		t.Errorf("Architecture 段被连带删了:\n%s", body)
 	}
-	// 指纹表里孤儿那条一起清掉：留着等于把"这片曾经存在"写进唯一还有它痕迹的地方。
 	if _, ok := doc.Front.ModuleFingerprints["internal/gone"]; ok {
 		t.Errorf("被删段落的路径指纹留在了 front-matter 里")
 	}
@@ -87,7 +81,6 @@ func TestAgeOutOrphansRemovesOnlyExpiredOrphans(t *testing.T) {
 		t.Errorf("留下片段的指纹被误删: %+v", doc.Front.ModuleFingerprints)
 	}
 
-	// §5.3 第 3 条：摘除前整档已经在 revisions/ —— 这就是"删错了"的 Undo。
 	revs := ListRevisions(root)
 	if len(revs) != 1 {
 		t.Fatalf("老化清理前没落整档快照: %v", revs)
@@ -104,7 +97,6 @@ func TestAgeOutOrphansRemovesOnlyExpiredOrphans(t *testing.T) {
 	}
 }
 
-// 幂等：跑第二次不该再删任何东西，也不该再多写一份归档。
 func TestAgeOutOrphansIsIdempotent(t *testing.T) {
 	root, snap := gcFixture(t)
 	if _, err := AgeOutOrphans(root, snap, DefaultOrphanTTL, gcNow); err != nil {
@@ -133,7 +125,6 @@ func TestAgeOutOrphansIsIdempotent(t *testing.T) {
 	}
 }
 
-// ttl<=0 = 关掉（与 [blackboard] 那套存在性判据同形）。
 func TestAgeOutDisabledWithNonPositiveTTL(t *testing.T) {
 	root, snap := gcFixture(t)
 	removed, err := AgeOutOrphans(root, snap, 0, gcNow)
@@ -146,7 +137,6 @@ func TestAgeOutDisabledWithNonPositiveTTL(t *testing.T) {
 	}
 }
 
-// 还没有蓝图的仓库：不是错误，也不该凭空长出一个 revisions/。
 func TestAgeOutWithNoDocument(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "blueprint")
 	removed, err := AgeOutOrphans(root, testSnapshot(testLeaf("a", 1)), DefaultOrphanTTL, gcNow)
@@ -161,7 +151,6 @@ func TestAgeOutWithNoDocument(t *testing.T) {
 	}
 }
 
-// 归档滚动到最新 RevisionsKeep 份。
 func TestSaveRevisionRollsToKeep(t *testing.T) {
 	root := t.TempDir()
 	for i := 0; i < RevisionsKeep+3; i++ {
@@ -174,7 +163,6 @@ func TestSaveRevisionRollsToKeep(t *testing.T) {
 	if len(revs) != RevisionsKeep {
 		t.Fatalf("滚动没生效: %d 份, 要 %d", len(revs), RevisionsKeep)
 	}
-	// 留下的必须是最新那批（文件名是定宽 UTC，字典序即时间序）。
 	last, err := os.ReadFile(revs[len(revs)-1])
 	if err != nil {
 		t.Fatalf("读最新归档失败: %v", err)
@@ -184,8 +172,6 @@ func TestSaveRevisionRollsToKeep(t *testing.T) {
 	}
 }
 
-// 归档只删自己写的普通文件，不碰符号链接（形状照 blackboard/gc.go：Lstat 判定）。
-// 夹具让那个链接的文件名排在**最旧**的位置，于是"跳过链接"这条分支必然被走到。
 func TestPruneRevisionsSkipsSymlinks(t *testing.T) {
 	dir := RevisionsDir(t.TempDir())
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -196,12 +182,12 @@ func TestPruneRevisionsSkipsSymlinks(t *testing.T) {
 	if err := os.WriteFile(target, []byte("user data"), 0o600); err != nil {
 		t.Fatalf("夹具写入失败: %v", err)
 	}
-	linkName := "20251231T000000Z-link.md" // 字典序最早 → 滚动时第一个被处理
+	linkName := "20251231T000000Z-link.md"
+
 	link := filepath.Join(dir, linkName)
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatalf("夹具软链失败: %v", err)
 	}
-	// 再写 RevisionsKeep+2 个普通文件，让总量超过保留数。
 	var regular []string
 	for i := 0; i < RevisionsKeep+2; i++ {
 		name := filepath.Join(dir, fmt.Sprintf("20260101T0000%02dZ-a.md", i))
@@ -220,7 +206,6 @@ func TestPruneRevisionsSkipsSymlinks(t *testing.T) {
 	if _, err := os.Stat(target); err != nil {
 		t.Errorf("顺着符号链接删掉了用户的文件: %v", err)
 	}
-	// 普通文件确实被删到只剩保留数：不删任何东西的"守卫"同样是假绿。
 	alive := 0
 	for _, p := range regular {
 		if _, err := os.Stat(p); err == nil {

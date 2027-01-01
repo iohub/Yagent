@@ -1,8 +1,5 @@
 package http
 
-// task_shutdown_test.go — 信号 → 任务取消这条链唯一端到端的一钉。
-// 真的给测试进程发 SIGTERM：shutdown.Install 装了处理器，所以它不会把测试进程打死。
-
 import (
 	"context"
 	"errors"
@@ -21,7 +18,6 @@ func TestSignalCancelsTaskContext(t *testing.T) {
 	taskCtx, cancelTask := NewTaskContext(0)
 	t.Cleanup(cancelTask)
 
-	// 换根不许把闸门弄丢：Task.Gate() 仍然从同一个 ctx 上读回来。
 	if pause.From(taskCtx) == nil {
 		t.Fatal("任务 ctx 上没有暂停闸门")
 	}

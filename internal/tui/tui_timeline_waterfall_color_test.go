@@ -7,16 +7,9 @@ import (
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 全屏瀑布图条形着色：状态优先，成功再按种类，色号与左侧树列状态图标同源
-// （render.go 的 timelineStatusColor / timelineKindColor）。
 //
-// 真因回归：旧实现只看 e.IsError/e.Status 与 e.Kind，未用 EffectiveStatus，
-// 于是"合并组里有一次失败"的条形仍显示成功色；且它另用一套平行色板
-// （错误 203、Tool 42、LLM 111、Context 179），与树列状态色 167/114/75/141 漂移。
-// 下面用例把"失败必须红 167、且合并组失败也算失败、且与树列同色"全部钉死。
 // ─────────────────────────────────────────────────────────────────────────────
 
-// wfEntry 构造指定 Kind/Status 的条目，可选额外属性。
 func wfEntry(kind TimelineKind, status ToolStatus) *TimelineEntry {
 	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	return &TimelineEntry{
@@ -29,7 +22,6 @@ func wfEntry(kind TimelineKind, status ToolStatus) *TimelineEntry {
 	}
 }
 
-// 1) 状态优先：表驱动断言精确色号。
 func TestTimelineWaterfallBarColor_StatusFirst(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -55,7 +47,6 @@ func TestTimelineWaterfallBarColor_StatusFirst(t *testing.T) {
 	}
 }
 
-// 2) 合并组：父 Success 但含失败子条目 → 整体失败（旧实现返回 "42"，本用例必须能抓住）。
 func TestTimelineWaterfallBarColor_MergedGroupUsesEffectiveStatus(t *testing.T) {
 	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	parent := &TimelineEntry{
@@ -64,11 +55,11 @@ func TestTimelineWaterfallBarColor_MergedGroupUsesEffectiveStatus(t *testing.T) 
 		Name:      "read_file",
 		Timestamp: base,
 		Duration:  2 * time.Second,
-		Status:    ToolStatusSuccess, // 父自身标成功
+		Status:    ToolStatusSuccess,
 	}
 	parent.SubEntries = []*TimelineEntry{
 		waterfallTool("s0", base, time.Second, ToolStatusSuccess),
-		waterfallTool("s1", base.Add(time.Second), time.Second, ToolStatusError), // 任一子失败
+		waterfallTool("s1", base.Add(time.Second), time.Second, ToolStatusError),
 	}
 
 	if st := waterfallBarStatus(parent); st != ToolStatusError {
@@ -79,7 +70,6 @@ func TestTimelineWaterfallBarColor_MergedGroupUsesEffectiveStatus(t *testing.T) 
 	}
 }
 
-// 3) 只置 IsError、不改 Status 的条目：仍按失败处理。
 func TestTimelineWaterfallBarColor_IsErrorOnlyEntry(t *testing.T) {
 	e := wfEntry(TimelineKindTool, ToolStatusSuccess)
 	e.IsError = true
@@ -91,13 +81,11 @@ func TestTimelineWaterfallBarColor_IsErrorOnlyEntry(t *testing.T) {
 	}
 }
 
-// 4) 聚合测试：瀑布色与树列状态图标色同源，防止两份实现漂移。
 func TestTimelineStatusColorPaletteAgreesWithTreeIcons(t *testing.T) {
 	statuses := []ToolStatus{
 		ToolStatusRunning, ToolStatusSuccess, ToolStatusError,
 		ToolStatusPending, ToolStatusCanceled,
 	}
-	// 4a) 五个状态值逐一构造 Tool 条目：瀑布色 == 状态色。
 	seen := map[string]bool{}
 	for _, st := range statuses {
 		e := wfEntry(TimelineKindTool, st)
@@ -107,7 +95,6 @@ func TestTimelineStatusColorPaletteAgreesWithTreeIcons(t *testing.T) {
 		seen[timelineStatusColor(st)] = true
 	}
 
-	// 4b) LLMCall / ContextEvent 成功态：瀑布色 == 种类色（与 ◇/⊛ 同色）。
 	for _, kind := range []TimelineKind{TimelineKindLLMCall, TimelineKindContextEvent} {
 		e := wfEntry(kind, ToolStatusSuccess)
 		if got, want := waterfallBarColor(e), timelineKindColor(kind); got != want {
@@ -115,7 +102,6 @@ func TestTimelineStatusColorPaletteAgreesWithTreeIcons(t *testing.T) {
 		}
 	}
 
-	// 4c) 五个状态色互不相同（防同色塌陷）。
 	dedup := map[string]struct{}{}
 	for _, s := range []string{"114", "167", "228", "243", "245"} {
 		dedup[s] = struct{}{}
@@ -130,7 +116,6 @@ func TestTimelineStatusColorPaletteAgreesWithTreeIcons(t *testing.T) {
 	}
 }
 
-// 5) 真实渲染行携带状态色：error 行有 167 前景、success 行有 114 前景，且互不包含。
 func TestTimelineWaterfallRenderCarriesStatusColor(t *testing.T) {
 	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	entries := []*TimelineEntry{
@@ -160,13 +145,11 @@ func TestTimelineWaterfallRenderCarriesStatusColor(t *testing.T) {
 		t.Errorf("error 行不应出现成功色 114：%q", badRow)
 	}
 
-	// 两行去色后几何一致（同宽同窗口），仅颜色不同。
 	if stripANSI(okRow) != stripANSI(badRow) {
 		t.Errorf("同宽同窗口下两行几何应一致：ok=%q bad=%q", stripANSI(okRow), stripANSI(badRow))
 	}
 }
 
-// 6) 全量：失败色不得等于任何成功/运行中色。
 func TestTimelineWaterfallErrorColorDistinct(t *testing.T) {
 	errColor := waterfallBarColor(wfEntry(TimelineKindTool, ToolStatusError))
 	others := []struct {

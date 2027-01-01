@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// C1 的承重断言在这里：Drain 必须真的等到人、泄漏必须报得出名字、panic 必须死在域内。
-// 这三条任何一条漂走，"结构化并发"就退化成"多了一层包装"。
-
 func TestGoRunsAndDrainJoinsIt(t *testing.T) {
 	g, ctx := New(context.Background(), "task")
 	done := make(chan struct{})
@@ -53,8 +50,6 @@ func TestGoHandsTheDomainContextToFn(t *testing.T) {
 	}
 }
 
-// 域不制造取消，这条是 pause 语义的护栏（AGENTS.md §11 坑 17）：
-// "暂停/超时"必须由 fn 自己尊重 ctx，而不是由 supervisor 替它切断。
 func TestDrainNeverCancels(t *testing.T) {
 	base, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -131,7 +126,6 @@ func TestPendingReportsWithoutWaiting(t *testing.T) {
 		t.Errorf("Pending = %v, want one 'busy' lease", p)
 	}
 	close(block)
-	// release 是异步的，排干后 Pending 必须最终归零。
 	for i := 0; i < 200; i++ {
 		if len(g.Pending()) == 0 {
 			return
@@ -141,8 +135,6 @@ func TestPendingReportsWithoutWaiting(t *testing.T) {
 	t.Errorf("Pending never settled: %v", g.Pending())
 }
 
-// 这条测试的形状是被变异逼出来的：只断言"泄漏报告里看见了子域成员"的话，
-// 一个"报告但不等待"的实现照样绿。父域必须**真的等**子域。
 func TestParentDrainWaitsSubgroupMembers(t *testing.T) {
 	root, rootCtx := New(context.Background(), "root-task")
 	sub, _ := New(rootCtx, "delegate_repo")
@@ -183,7 +175,6 @@ func TestPendingNamesTheOwningSubgroup(t *testing.T) {
 	if !strings.Contains(leaked[0].Owner, "delegate_repo") {
 		t.Errorf("owner path = %q, want it to include the subgroup name", leaked[0].Owner)
 	}
-	// 路径从进程根域开始拼：泄漏报告要能一路答到"卡在哪次委派"。
 	if !strings.Contains(leaked[0].Owner, "root/task/delegate_repo") {
 		t.Errorf("owner path = %q, want root-prefixed domain chain", leaked[0].Owner)
 	}
@@ -192,14 +183,11 @@ func TestPendingNamesTheOwningSubgroup(t *testing.T) {
 	if leaked := sub.Drain(2 * time.Second); len(leaked) != 0 {
 		t.Fatalf("subgroup leaked: %v", leaked)
 	}
-	// 排干的子域必须从父域摘掉，否则父域永远看得见一条空域（"两份事实"）。
 	if leaked := root.Drain(2 * time.Second); len(leaked) != 0 {
 		t.Errorf("drained subgroup still attached to parent: %v", leaked)
 	}
 }
 
-// 摘除"已排干的子域"不是洁癖：release 只在 live 与 subs **同时**为空时才唤醒等待者。
-// 漏了摘除，父域就永远不 quiet，症状是每次收尾都白等一个 timeout（不是崩溃，是慢）。
 func TestParentGoesQuietAfterSubgroupIsForgotten(t *testing.T) {
 	root, rootCtx := New(context.Background(), "task")
 	sub, _ := New(rootCtx, "delegate_repo")
@@ -220,8 +208,6 @@ func TestParentGoesQuietAfterSubgroupIsForgotten(t *testing.T) {
 	}
 }
 
-// 唤醒丢了的话，正确性靠 deadline 兜住、症状只是"每次收尾都慢半分钟"。
-// 没有这条延迟断言，Close 里挂 20 条 goroutine 就会变成 20 次静默等待。
 func TestDrainWakesPromptlyWhenQuiet(t *testing.T) {
 	g, _ := New(context.Background(), "task")
 	block := make(chan struct{})
@@ -238,8 +224,6 @@ func TestDrainWakesPromptlyWhenQuiet(t *testing.T) {
 	}
 }
 
-// 并发新起成员是真实形状（工具批会在排干进行中起 goroutine），
-// 这也是本包不用 sync.WaitGroup 的理由：Add-after-Wait 在这里合法。
 func TestConcurrentGoDuringDrainIsAllCounted(t *testing.T) {
 	g, _ := New(context.Background(), "task")
 	var wg sync.WaitGroup
@@ -273,7 +257,7 @@ func TestConcurrentGoDuringDrainIsAllCounted(t *testing.T) {
 func TestNilReceiverFallsBackToRoot(t *testing.T) {
 	var g *Group
 	ran := make(chan struct{})
-	g.Go("nil-safe", func(context.Context) { close(ran) }) // 不得 panic
+	g.Go("nil-safe", func(context.Context) { close(ran) })
 
 	select {
 	case <-ran:
@@ -325,7 +309,6 @@ func TestDuplicateNamesGetDistinctKeys(t *testing.T) {
 	}
 }
 
-// 空名不允许变成 map 里的幽灵条目：它照样得有一条唯一的、可报告的记录。
 func TestEmptyNameStillTracked(t *testing.T) {
 	g, _ := New(context.Background(), "task")
 	block := make(chan struct{})

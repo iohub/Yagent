@@ -31,7 +31,6 @@ func pressCtrl(r rune) tea.KeyPressMsg {
 
 func pressF2() tea.KeyPressMsg { return tea.KeyPressMsg{Code: tea.KeyF2} }
 
-// setupConfigWith 写一份"全新机器"式的配置：模板原样，密钥还是占位符。
 func setupConfigWith(t *testing.T, mutate func(string) string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -82,7 +81,6 @@ func inputOf(w *setupWizard, key string) string {
 	return w.inputAt(key).Value()
 }
 
-// 三格之间只有三次 tab —— 折叠态的 tab 循环不走可选区，这本身就是要被钉的形状。
 func fillRequired(t *testing.T, w *setupWizard, name, url, secret, model string) {
 	t.Helper()
 	typeText(t, w, name)
@@ -103,7 +101,6 @@ func openForm(t *testing.T, w *setupWizard) {
 	}
 }
 
-// 键位构造得对，后面所有状态机测试才有意义 —— 先钉住 String() 与向导识别的字符串一致。
 func TestKeyHelpersMatchWizardVocabulary(t *testing.T) {
 	cases := map[tea.KeyPressMsg]string{
 		pressKey('a'):              "a",
@@ -120,7 +117,6 @@ func TestKeyHelpersMatchWizardVocabulary(t *testing.T) {
 	}
 }
 
-// 断言的是**写出来的文件能被下次启动正常加载**，因为那才是引导页的全部职责。
 func TestWizardHappyPathWritesUsableConfig(t *testing.T) {
 	path := setupConfigWith(t, nil)
 	w := newWizardAt(t, path)
@@ -135,7 +131,6 @@ func TestWizardHappyPathWritesUsableConfig(t *testing.T) {
 		t.Fatalf("step = %v, want providers", w.step)
 	}
 
-	// 默认档屏：列表按名字排序 → aliyun, gateway, local，把光标移到 gateway。
 	w.Update(pressKey('c'))
 	if w.step != stepDefault {
 		t.Fatalf("step = %v, want default", w.step)
@@ -146,7 +141,6 @@ func TestWizardHappyPathWritesUsableConfig(t *testing.T) {
 		t.Fatalf("step = %v, want firstRun（errMsg=%q）", w.step, w.errMsg)
 	}
 
-	// 首启项：语言从"不注入"右移两格到 English（顺序是 none → Chinese → English）。
 	w.Update(pressSpecial(tea.KeyRight))
 	w.Update(pressSpecial(tea.KeyRight))
 	w.Update(pressKey('c'))
@@ -177,9 +171,6 @@ func TestWizardHappyPathWritesUsableConfig(t *testing.T) {
 	if cfg.Agent.SpeakLang != "English" {
 		t.Errorf("lang = %q, want English", cfg.Agent.SpeakLang)
 	}
-	// 模板注释必须还在：整文件重编码是这套写回机制明令禁止的事。
-	// 断言横跨文件头、provider 块前、尾部 [agent] 前的三条注释 —— 任何"整段重写/重排"
-	// 都会至少弄丢其中一条，而只查文件头一条会被"只重写后半段"的实现骗过。
 	data, _ := os.ReadFile(path)
 	for _, comment := range []string{
 		"# Yagent configuration",
@@ -192,7 +183,6 @@ func TestWizardHappyPathWritesUsableConfig(t *testing.T) {
 	}
 }
 
-// 摘要屏之前放弃 = 文件一个字节都不该动。
 func TestWizardDiscardsUntilSummary(t *testing.T) {
 	path := setupConfigWith(t, nil)
 	before, _ := os.ReadFile(path)
@@ -200,11 +190,13 @@ func TestWizardDiscardsUntilSummary(t *testing.T) {
 
 	openForm(t, w)
 	typeText(t, w, "ghost")
-	w.Update(pressSpecial(tea.KeyEscape)) // 表单 esc = 丢弃这次填写
+	w.Update(pressSpecial(tea.KeyEscape))
+
 	if w.step != stepProviders {
 		t.Fatalf("step = %v, want providers", w.step)
 	}
-	w.Update(pressKey('q')) // 退出但不写
+	w.Update(pressKey('q'))
+
 	if !w.Done() || w.Saved() {
 		t.Fatalf("Done=%v Saved=%v, want true/false", w.Done(), w.Saved())
 	}
@@ -214,7 +206,6 @@ func TestWizardDiscardsUntilSummary(t *testing.T) {
 	}
 }
 
-// 删除还被引用的 provider 必须被拒，并把引用位置显示出来。
 func TestWizardRefusesToDeleteReferencedProvider(t *testing.T) {
 	path := setupConfigWith(t, nil)
 	w := newWizardAt(t, path)
@@ -235,7 +226,6 @@ func TestWizardRefusesToDeleteReferencedProvider(t *testing.T) {
 	}
 }
 
-// 数字字段里打字母不该静默变成 0（"8k" 是最常见的写法）；max_tokens 在可选区所以先 o 展开，这同时反证"折叠区不参与 tab 循环"。
 func TestWizardFormFieldFiltersNonDigits(t *testing.T) {
 	path := setupConfigWith(t, nil)
 	w := newWizardAt(t, path)
@@ -262,12 +252,10 @@ func TestWizardFormFieldFiltersNonDigits(t *testing.T) {
 	}
 }
 
-// 名称不可改：改名等于另一个块，旧块会留在文件里冒充生效配置。
 func TestWizardBlocksRename(t *testing.T) {
 	path := setupConfigWith(t, nil)
 	w := newWizardAt(t, path)
 	enterKey(t, w)
-	// 模板里只有一家 provider（aliyun），光标就在它上面。
 	w.Update(pressKey('e'))
 	if w.editing != "aliyun" {
 		t.Fatalf("editing = %q, want aliyun", w.editing)
@@ -278,7 +266,6 @@ func TestWizardBlocksRename(t *testing.T) {
 	}
 }
 
-// 坏配置也必须能进向导：它读的是文件文本，不是 validate() 的结果。
 func TestWizardOpensOnUnreadableConfig(t *testing.T) {
 	path := setupConfigWith(t, func(s string) string {
 		return "this is not valid toml = = =\n"
@@ -299,7 +286,6 @@ func TestWizardOpensOnUnreadableConfig(t *testing.T) {
 	}
 }
 
-// 列表屏的 KEY 单元必须说清三种情况：有可用密钥、还是模板那个 your-key、还是根本没有 —— 首启最常见的事故就是"占位密钥看起来像已经配好了"。
 func TestWizardMasksKeySources(t *testing.T) {
 	env := config.ProviderDraft{Name: "a", APIKeyEnv: "DASHSCOPE_API_KEY"}
 	if got := maskKey(env); got != "$DASHSCOPE_API_KEY" {
@@ -325,7 +311,6 @@ func TestWizardMasksKeySources(t *testing.T) {
 	}
 }
 
-// 首启项的取值必须还原成正确的配置组合。
 func TestWizardFirstRunDraftMapping(t *testing.T) {
 	path := setupConfigWith(t, nil)
 	w := newWizardAt(t, path)
@@ -339,7 +324,6 @@ func TestWizardFirstRunDraftMapping(t *testing.T) {
 		t.Errorf("默认首选项 = %+v, want auto / enabled / 10m", d)
 	}
 
-	// autonomy 推到第二档 = yolo；第三档 = full yolo（同时 yolo 为真，与 -Y 的语义一致）。
 	w.cursor = 1
 	w.cycleField(1)
 	if d := w.firstRunDraft(); !d.YoloMode || d.FullYoloMode {
@@ -357,7 +341,6 @@ func TestWizardFirstRunDraftMapping(t *testing.T) {
 	}
 }
 
-// mustReadFile 读测试夹具文件，失败即终止。
 func mustReadFile(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -367,12 +350,10 @@ func mustReadFile(t *testing.T, path string) []byte {
 	return data
 }
 
-// 阶段轨的"已完成"来自账本而不是游标（决策 DB）—— "默认档指向一个不存在的块"必须让 DEFAULT 段退回未完成，否则轨道在承诺一个写不出来的状态。
 func TestWizardRailCompletionComesFromLedger(t *testing.T) {
 	path := setupConfigWith(t, nil)
 	w := newWizardAt(t, path)
 
-	// 判据是账本，所以这两段此刻就该是 ✓（按"走到第几屏"算的版本在这里会红）。
 	if !w.stageDone(0) || !w.stageDone(1) {
 		t.Errorf("welcome 屏上账本已有 provider 与默认档，轨道却显示未完成：[0]=%v [1]=%v",
 			w.stageDone(0), w.stageDone(1))
@@ -382,7 +363,6 @@ func TestWizardRailCompletionComesFromLedger(t *testing.T) {
 	if !w.stageDone(0) {
 		t.Error("文件里已有 provider，轨道的 PROVIDER 段却显示未完成")
 	}
-	// 反过来：一家 provider 都没有时，即便游标已经停在 providers 屏也不算完成。
 	broken := setupConfigWith(t, func(string) string { return "use_provider = \"x\"\n" })
 	w0 := newWizardAt(t, broken)
 	enterKey(t, w0)
@@ -393,7 +373,6 @@ func TestWizardRailCompletionComesFromLedger(t *testing.T) {
 		t.Error("零 provider 却显示 PROVIDER 段完成 —— 判据又变回游标了")
 	}
 
-	// 停在 PROVIDER 段时按 s 设默认：段 1 立刻转 ✓，而游标一步都没往前走。
 	w.Update(pressKey('s'))
 	if w.currentDefault() != "aliyun" {
 		t.Fatalf("currentDefault = %q, want aliyun", w.currentDefault())
@@ -413,7 +392,6 @@ func TestWizardRailCompletionComesFromLedger(t *testing.T) {
 	}
 }
 
-// 折叠态的焦点永远不可能落在看不见的行上（否则用户在往一个屏幕上不存在的格子里打字）。
 func TestWizardHiddenFieldsNeverHoldFocus(t *testing.T) {
 	path := setupConfigWith(t, nil)
 	w := newWizardAt(t, path)
@@ -433,7 +411,6 @@ func TestWizardHiddenFieldsNeverHoldFocus(t *testing.T) {
 		}
 	}
 
-	// 焦点停在可选区时按 o 折叠：焦点必须被收回到可见行，而不是留在隐藏行上"盲打"。
 	w.Update(pressCtrl('o'))
 	maxIdx := formRowIndexByKey("max_tokens")
 	for w.fieldIdx != maxIdx {
@@ -452,7 +429,6 @@ func TestWizardHiddenFieldsNeverHoldFocus(t *testing.T) {
 	}
 }
 
-// 必填区的定义必须与"真正会被拒的字段"一致：少一格 = 用户以为填完了却存不下，多一格 = 表单在问不必要的问题。
 func TestWizardRequiredGroupMatchesValidator(t *testing.T) {
 	path := setupConfigWith(t, nil)
 	w := newWizardAt(t, path)
@@ -479,7 +455,6 @@ func TestWizardRequiredGroupMatchesValidator(t *testing.T) {
 		t.Errorf("表单认为填完了，config.WriteProvider 却拒收: %v", err)
 	}
 
-	// 逐个清空必填行：每一格都必须被表单自己拦住，而不是放行到写盘才炸。
 	full := map[string]string{
 		"name": "gateway", "api_base_url": "https://gateway.example/v1",
 		"api_key": "sk-real", "model": "gpt-test",
@@ -500,7 +475,6 @@ func TestWizardRequiredGroupMatchesValidator(t *testing.T) {
 	}
 }
 
-// enter 在两个区的末格都存草稿（折叠态停在 model，展开态停在 context_window）。
 func TestWizardEnterSavesAtEachGroupEnd(t *testing.T) {
 	for _, open := range []bool{false, true} {
 		path := setupConfigWith(t, nil)
@@ -531,7 +505,6 @@ func TestWizardEnterSavesAtEachGroupEnd(t *testing.T) {
 	}
 }
 
-// 预设只填空字段：用户改过的 URL 不能被一次 p 冲掉。
 func TestWizardPresetsOnlyFillEmptyFields(t *testing.T) {
 	path := setupConfigWith(t, nil)
 	w := newWizardAt(t, path)
@@ -554,11 +527,11 @@ func TestWizardPresetsOnlyFillEmptyFields(t *testing.T) {
 
 	w.setInputValue("api_base_url", "https://mine.example/v1")
 	w.Update(pressCtrl('p'))
-	w.Update(pressKey('2')) // 第二条预设
+	w.Update(pressKey('2'))
+
 	if got := inputOf(w, "api_base_url"); got != "https://mine.example/v1" {
 		t.Errorf("预设覆盖了手输的 base_url: %q", got)
 	}
-	// 任何非列表键都只是关掉它，不会把表单的输入吃掉。
 	w.Update(pressCtrl('p'))
 	w.Update(pressKey('z'))
 	if w.presetOpen {
@@ -566,7 +539,6 @@ func TestWizardPresetsOnlyFillEmptyFields(t *testing.T) {
 	}
 }
 
-// 目录回填 context_window：命中就填，手输过就绝不覆盖。
 func TestWizardCatalogPrefillDoesNotOverwriteTypedValue(t *testing.T) {
 	const modelID = "qwen3-coder-plus"
 	loadTestCatalog(t, `{"dashscope/qwen3-coder-plus": {"limit": {"context": 1000000}}}`)
@@ -599,13 +571,13 @@ func TestWizardCatalogPrefillDoesNotOverwriteTypedValue(t *testing.T) {
 	w.inputs[ctxIdx].SetValue("")
 	typeText(t, w, "123")
 	w.setField(formRowIndexByKey("model"))
-	typeText(t, w, " ") // 走的正是"敲一个字符"那条 applyCatalogPrefill 路径
+	typeText(t, w, " ")
+
 	if got := inputOf(w, "context_window"); got != "123" {
 		t.Errorf("手输的 context_window 被目录覆盖了: 期望 \"123\"，实际 %q", got)
 	}
 }
 
-// f2 换密钥来源：值搬过去、模式换掉、写出来的块只能有一种来源。
 func TestWizardKeySourceToggle(t *testing.T) {
 	path := setupConfigWith(t, nil)
 	w := newWizardAt(t, path)
@@ -621,7 +593,6 @@ func TestWizardKeySourceToggle(t *testing.T) {
 		t.Errorf("行标签 = %q, want api_key", got)
 	}
 
-	// 明文 key 切到 $ENV：那串不是变量名，必须清空并说明原因（搬过去只会写出一个坏 env 名）。
 	typeText(t, w, "sk-real-secret")
 	w.Update(pressF2())
 	if w.keyMode != keyFromEnv {
@@ -641,14 +612,12 @@ func TestWizardKeySourceToggle(t *testing.T) {
 		t.Errorf("collectDraft = %+v, want 只有 api_key_env", d)
 	}
 
-	// 反过来：合法的变量名原样搬回明文行（用户可能就是把 key 存在那个变量里）。
 	w.Update(pressF2())
 	if d := w.collectDraft(); d.APIKey != "GATEWAY_KEY" || d.APIKeyEnv != "" {
 		t.Errorf("切回明文后 draft = %+v", d)
 	}
 }
 
-// 摘要屏的每条 op 都必须带着它的 note：applyOps 失败时报的就是这条串，人话行不能替代它（AGENTS §11 坑 28）。
 func TestWizardSummaryLinesCarryTheirNote(t *testing.T) {
 	path := setupConfigWith(t, nil)
 	w := newWizardAt(t, path)
@@ -658,8 +627,10 @@ func TestWizardSummaryLinesCarryTheirNote(t *testing.T) {
 	w.Update(pressKey('c'))
 	w.Update(pressSpecial(tea.KeyDown))
 	enterKey(t, w)
-	w.Update(pressKey('c')) // 默认档屏 → 首启屏
-	w.Update(pressKey('c')) // 首启屏 → 摘要屏
+	w.Update(pressKey('c'))
+
+	w.Update(pressKey('c'))
+
 	if w.step != stepSummary {
 		t.Fatalf("step = %v, want summary", w.step)
 	}
@@ -677,16 +648,13 @@ func TestWizardSummaryLinesCarryTheirNote(t *testing.T) {
 			t.Errorf("摘要里没有 %q 这条 note:\n%s", op.note, rendered.String())
 		}
 	}
-	// firstrun 的 note 只出现一次（五行共用一条），但必须出现。
 	if n := strings.Count(rendered.String(), "write first-run choices"); n != 1 {
 		t.Errorf("firstrun 的 note 出现 %d 次, want 1:\n%s", n, rendered.String())
 	}
 }
 
-// lang 选"不注入"时 WriteFirstRun 根本不写那一行 —— 摘要必须说实话，不能显示成"已经归零"。
 func TestWizardSummaryTellsUnsetLangStays(t *testing.T) {
 	path := setupConfigWith(t, func(s string) string {
-		// 模板里 [agent] 与 lang 都是注释行（首启模板只留 essentials），所以这里整段追加。
 		return s + "\n[agent]\nlang = \"Chinese\"\n"
 	})
 	w := newWizardAt(t, path)
@@ -695,7 +663,8 @@ func TestWizardSummaryTellsUnsetLangStays(t *testing.T) {
 	}
 	w.step = stepFirstRun
 	w.cursor = 0
-	w.cycleField(-1) // Chinese → 不注入
+	w.cycleField(-1)
+
 	d := w.firstRunDraft()
 	if d.Lang != "" {
 		t.Fatalf("夹具应造出 Lang=\"\"，实际 %q", d.Lang)
@@ -714,7 +683,6 @@ func TestWizardSummaryTellsUnsetLangStays(t *testing.T) {
 	}
 }
 
-// 面板必须容得下所有动态文本：每行不超过终端宽度，整个面板不超过终端高度（高度这一维以前没测，长错误 + 满队列的摘要屏会溢出到 AltScreen 之外）。
 func TestWizardRenderWidthMatrix(t *testing.T) {
 	widths := []int{40, 50, 60, 72, 80, 100, 120, 160, 200, 240}
 	heights := []int{18, 24, 40}
@@ -735,7 +703,6 @@ func TestWizardRenderWidthMatrix(t *testing.T) {
 						strings.Repeat("detail ", 12)
 					w.note = "wrote 3 change(s)"
 					w.probeErr = "HTTP 401: invalid api key " + strings.Repeat("x", 120)
-					// 摘要屏最坏情况：8 条 op，每条两行（人话 + note）。
 					for i := 0; i < 8; i++ {
 						w.ops = append(w.ops, pendingOp{kind: "default", name: "p" + strconv.Itoa(i),
 							note: `use_provider = "p` + strconv.Itoa(i) + `"`})
@@ -765,7 +732,6 @@ func TestWizardRenderWidthMatrix(t *testing.T) {
 	}
 }
 
-// 终端太小（任一向）时给一句人话，而不是破碎的面板。
 func TestWizardNarrowTerminal(t *testing.T) {
 	path := setupConfigWith(t, nil)
 	for _, tc := range [][2]int{{20, 40}, {100, 6}} {
@@ -781,7 +747,6 @@ func TestWizardNarrowTerminal(t *testing.T) {
 	}
 }
 
-// 底栏键帽不是装饰：hints() 里写出来的每一个单键都必须真的能被该屏处理——键帽比裸串更容易被相信，"键帽上写着、按下没反应"是新的失效模式。
 func TestWizardHintsAreNotDecoration(t *testing.T) {
 	cases := []struct {
 		step setupStep
@@ -825,7 +790,6 @@ func TestWizardHintsAreNotDecoration(t *testing.T) {
 				continue
 			}
 			w.Update(msg)
-			// 比较的是"这一键到底动没动状态"，不是它把状态带去哪儿。
 			if wizardState(w) == before {
 				t.Errorf("%v: 底栏写着 %q，按下却什么都没改（键帽成了装饰）", tc.step, key)
 			}
@@ -833,7 +797,6 @@ func TestWizardHintsAreNotDecoration(t *testing.T) {
 	}
 }
 
-// hintKeys 取提示里"可以真的按下"的单键；"1-9"/"j/k" 这类复合写法跳过。
 func hintKeys(hints string) []string {
 	var out []string
 	for _, item := range strings.Split(hints, " · ") {
@@ -870,7 +833,6 @@ func keyToMsg(key string) (tea.Msg, bool) {
 	return nil, false
 }
 
-// 测试要自己喂一份最小目录：生产里 main.go:160 在任何子命令之前就把内嵌目录装好，向导的目录预填不是"只在 TUI 里才生效"的东西。
 func loadTestCatalog(t *testing.T, content string) {
 	t.Helper()
 	fsys := fstest.MapFS{models.CatalogPath: &fstest.MapFile{Data: []byte(content)}}
@@ -880,7 +842,6 @@ func loadTestCatalog(t *testing.T, content string) {
 	t.Cleanup(func() { _ = models.Load(fstest.MapFS{models.CatalogPath: &fstest.MapFile{Data: []byte("{}")}}) })
 }
 
-// wizardState 是"这一键到底动没动东西"的快照。刻意不含时间与颜色。
 func wizardState(w *setupWizard) string {
 	var b strings.Builder
 	b.WriteString(strconv.Itoa(int(w.step)))
@@ -901,14 +862,12 @@ func wizardState(w *setupWizard) string {
 	return b.String()
 }
 
-// 探测期间必须有 tick，结果一到就必须停：空转的 spinner 比没有 spinner 更像卡死，而静止的等待屏等于骗用户"没在工作"。
 func TestProbeSpinnerTicksWhileProbing(t *testing.T) {
 	path := setupConfigWith(t, nil)
 	w := newWizardAt(t, path)
 	enterKey(t, w)
 	rows := w.effectiveProviders()
 
-	// 缺 model/key 的草稿不能进入探测态（否则 tick 永动）。
 	w.step = stepProbe
 	if cmd := w.startProbeCmd(config.ProviderDraft{}); cmd != nil {
 		t.Error("校验失败却产出了 cmd —— 这一屏没有往返可等")
@@ -944,7 +903,6 @@ func TestProbeSpinnerTicksWhileProbing(t *testing.T) {
 	}
 }
 
-// 探测原文不许被"美化"成一句概括，但 401/404/timeout 要给出下一步。
 func TestProbeAdviceOnlyForKnownFailures(t *testing.T) {
 	cases := []struct {
 		errText string
@@ -964,7 +922,6 @@ func TestProbeAdviceOnlyForKnownFailures(t *testing.T) {
 		t.Errorf("认不出来的错误给出了建议: %q", got)
 	}
 
-	// 原文逐字进面板：状态码就是用户接下来要搜的东西。
 	path := setupConfigWith(t, nil)
 	w := newWizardAt(t, path)
 	w.step = stepProbe
@@ -972,13 +929,11 @@ func TestProbeAdviceOnlyForKnownFailures(t *testing.T) {
 	if view := w.View().Content; !strings.Contains(view, "HTTP 401: invalid api key") {
 		t.Errorf("探测失败原文被改写了:\n%s", view)
 	}
-	// base_url 的 path 与 token 不摊在屏幕上。
 	if got := probeHost("https://api.example.com/v1?token=secret123"); got != "api.example.com" {
 		t.Errorf("probeHost = %q, want api.example.com", got)
 	}
 }
 
-// 任务运行中不进向导：它独占键盘，而任务事件必须有消费者。
 func TestSetupRefusedWhileTaskRunning(t *testing.T) {
 	m := newTestModel()
 	m.taskRunning = true
@@ -990,10 +945,7 @@ func TestSetupRefusedWhileTaskRunning(t *testing.T) {
 	}
 }
 
-// 向导打开期间 taskCompleteMsg 必须透传 —— 它是 taskRunning 唯一的清零点，吞掉的表现是界面永久卡在"运行中"（AGENTS.md §11 坑 6）。
 func TestSetupModePassesTaskCompleteThrough(t *testing.T) {
-	// 必须用 chromeTestModel：透传之后 handleTaskCompleteMsg 会渲染状态栏、推对话框，
-	// 最小 fixture 缺的那几件会让这条测试测到 fixture 而不是这段透传。
 	m := chromeTestModel(t, 100, 30)
 	path := setupConfigWith(t, nil)
 	w := newWizardAt(t, path)
@@ -1017,7 +969,6 @@ func cmdPtr(c tea.Cmd) uintptr {
 	return reflect.ValueOf(c).Pointer()
 }
 
-// 独立跑 `yagent setup` 时 q / ctrl+c / 写盘成功都必须真的发 tea.Quit：handleKey 只置 done=true 的话，bubbletea 不认，进程停在最后一屏——用户看到的是"按 q 没反应"。
 func TestStandaloneWizardQuitsTheProgram(t *testing.T) {
 	path := setupConfigWith(t, nil)
 
@@ -1043,7 +994,6 @@ func TestStandaloneWizardQuitsTheProgram(t *testing.T) {
 		}
 	}
 
-	// 写盘成功那条路径同样必须退：停在摘要屏等 enter 的人是"配完了要走"。
 	w := newWizardAt(t, path)
 	w.standalone = true
 	openForm(t, w)
@@ -1051,8 +1001,10 @@ func TestStandaloneWizardQuitsTheProgram(t *testing.T) {
 	w.Update(pressCtrl('s'))
 	w.Update(pressKey('c'))
 	enterKey(t, w)
-	w.Update(pressKey('c')) // 默认档屏 → 首启屏
-	w.Update(pressKey('c')) // 首启屏 → 摘要屏
+	w.Update(pressKey('c'))
+
+	w.Update(pressKey('c'))
+
 	_, cmd := w.Update(pressSpecial(tea.KeyEnter))
 	if cmdPtr(cmd) != cmdPtr(tea.Quit) {
 		t.Errorf("落盘后没产出 tea.Quit —— 摘要屏会卡住进程: %v", cmdPtr(cmd))
@@ -1062,7 +1014,6 @@ func TestStandaloneWizardQuitsTheProgram(t *testing.T) {
 	}
 }
 
-// 嵌在主 TUI 里时正相反：done 只意味着交还键盘，把 quit 漏进这条路径 = /setup 里按 q 直接把 yagent 退掉。
 func TestEmbeddedWizardNeverQuitsTheHost(t *testing.T) {
 	path := setupConfigWith(t, nil)
 	m := newTestModel()
@@ -1082,11 +1033,9 @@ func TestEmbeddedWizardNeverQuitsTheHost(t *testing.T) {
 	}
 }
 
-// 欢迎屏上按 a 是最常见的一种来意（再来加一个 provider），只认 enter 会让人以为界面死了。
 func TestWizardWelcomeAcceptsAdd(t *testing.T) {
 	path := setupConfigWith(t, nil)
 	w := newWizardAt(t, path)
-	// 提示行必须把这条路写出来，否则键帽上的承诺还是只有 enter。
 	if !strings.Contains(w.hints(), "a add provider") {
 		t.Errorf("欢迎屏没把 a 列进底栏: %q", w.hints())
 	}
@@ -1099,7 +1048,6 @@ func TestWizardWelcomeAcceptsAdd(t *testing.T) {
 	}
 }
 
-// 端到端跑一次真程序：上面的单元测试只断 cmd 形状，这条断"进程真的会结束"——用户报的就是按 q 和 ctrl+c 都不能退出。
 func TestRunSetupProgramActuallyExits(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -1150,7 +1098,6 @@ func TestRunSetupProgramActuallyExits(t *testing.T) {
 	}
 }
 
-// 退出向导后必须重新武装事件监听：listenForEvents 是一次性 cmd，没有重放队列。
 func TestSetupExitReArmsEventListener(t *testing.T) {
 	m := newTestModel()
 	if m.eventCh == nil {

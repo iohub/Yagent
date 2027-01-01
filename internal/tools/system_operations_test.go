@@ -33,7 +33,6 @@ func TestExecuteRunBash(t *testing.T) {
 			name:    "foreground failure",
 			command: "echo boom >&2; exit 3",
 			check: func(t *testing.T, res map[string]interface{}) {
-				// 失败不是 error 返回值，而是 success=false + 保留的 stderr 输出
 				if res["success"] != false {
 					t.Fatalf("expected success=false for a non-zero exit, got %v", res["success"])
 				}
@@ -60,7 +59,6 @@ func TestExecuteRunBash(t *testing.T) {
 				if !ok {
 					t.Fatalf("Expected pid to be an int, got %T", res["pid"])
 				}
-				// 后台进程不归本测试管，那就由本测试收尾：绝不允许它活过测试二进制。
 				t.Cleanup(func() { terminateProcess(t, pid) })
 			},
 		},
@@ -85,7 +83,6 @@ func TestExecuteRunBash(t *testing.T) {
 	}
 }
 
-// terminateProcess 杀掉后台进程并等到它从进程表里消失（生产代码的 Wait goroutine 负责回收）。
 func terminateProcess(t *testing.T, pid int) {
 	t.Helper()
 	p, err := os.FindProcess(pid)
@@ -100,7 +97,8 @@ func terminateProcess(t *testing.T, pid int) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if p.Signal(syscall.Signal(0)) != nil {
-			return // ESRCH：已经不在进程表里
+			return
+
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

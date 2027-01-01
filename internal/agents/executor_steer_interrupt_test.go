@@ -1,12 +1,6 @@
 package agents
 
-// executor_steer_interrupt_test.go — "生成途中收到 steering 就中断本次生成"的子 Agent 侧闸门。
 //
-// 上一批的注入点在 step 边界：子 Agent 一次生成可能几十秒（长回答 / 长思考），而委派期间
-// Director 正卡在 delegate_* 那次工具调用里，它的 step 边界不会到来 —— 用户插的转向指令
-// 要等这一整段说完才生效。这里钉住新的行为：流式回调看到邮箱里有游标之后的新指令就返回
-// steering.ErrInterrupt，引擎据此放弃本次生成；循环不重试、不记 stopKind / checkpoint，
-// 回到外层顶部先注入再重调。
 
 import (
 	"context"
@@ -18,16 +12,12 @@ import (
 	"yagent/internal/steering"
 )
 
-// streamInterruptExecutorLLM 在指定的那次 GenerateContent 里照引擎的样子把 chunk 交给
-// opts.StreamHandler，中途往邮箱投一条指令，再看下一个 chunk 的回调是不是拿到
-// steering.ErrInterrupt；回调一报错就 return nil, err（放弃本次生成，没有半截 Response）。
-//
-// 它也顺手钉住"StreamHandler 无条件赋值"：publisher 为 nil 时回调同样必须在。
 type streamInterruptExecutorLLM struct {
-	responses  []*llm.Response
-	calls      [][]llm.Message
-	mb         *steering.Mailbox
-	postAt     map[int]string // 调用序号（1-indexed）→ 投进去的 steering 文案
+	responses []*llm.Response
+	calls     [][]llm.Message
+	mb        *steering.Mailbox
+	postAt    map[int]string
+
 	respIdx    int
 	handlerErr error
 	sawHandler bool
@@ -74,9 +64,6 @@ func countSpyEvents(pub *spyPublisher, evType string) int {
 	return n
 }
 
-// TestRunAgentLoopInterruptsGenerationOnSteering 主路径：第 1 次生成途中被 steering 打断 →
-// 不重试（StepRetries=2 也不许用掉）、不记 stopKind、发 ai_stream_discard（不发
-// ai_stream_end）→ 回到外层顶部注入后重调，第 2 次调用正常收尾。
 func TestRunAgentLoopInterruptsGenerationOnSteering(t *testing.T) {
 	mb := steering.NewMailbox()
 	ctx := steering.WithMailbox(context.Background(), mb)
@@ -94,9 +81,10 @@ func TestRunAgentLoopInterruptsGenerationOnSteering(t *testing.T) {
 		UserInput:    "先做第一步",
 		LLM:          mock,
 		MaxSteps:     4,
-		StepRetries:  2, // 被打断不许重试：重试一次这里就会多出第 2 次调用的内容错位
-		AgentName:    "steer-interrupt-test",
-		Publisher:    publisher,
+		StepRetries:  2,
+
+		AgentName: "steer-interrupt-test",
+		Publisher: publisher,
 	}
 	res, err := RunAgentLoop(ctx, cfg)
 	if err != nil {
@@ -111,12 +99,10 @@ func TestRunAgentLoopInterruptsGenerationOnSteering(t *testing.T) {
 	if res.Text != "FINAL_ANSWER" {
 		t.Errorf("Text = %q, want FINAL_ANSWER", res.Text)
 	}
-	// 中断不是终止：stopKind 必须是正常的纯文本收尾，而不是 error/cancel。
 	if res.StopKind != StopKindPlainTextReply {
 		t.Errorf("StopKind = %q, want %q（中断不是终止）", res.StopKind, StopKindPlainTextReply)
 	}
 
-	// 2 次调用 = 被打断的那次 + 注入后重调。多出来就是"被打断还重试了"。
 	if len(mock.calls) != 2 {
 		t.Fatalf("LLM 调用次数 = %d, want 2（被打断那次不许重试）", len(mock.calls))
 	}
@@ -131,7 +117,6 @@ func TestRunAgentLoopInterruptsGenerationOnSteering(t *testing.T) {
 		t.Errorf("history 里 steering 消息数 = %d, want 1（history 是交付与 handoff 的取值来源）",
 			len(steeringMessages(res.History)))
 	}
-	// 被放弃的那半段生成绝不能进上下文（刻意留下的可辨认 chunk，见 streamInterruptExecutorLLM）。
 	for _, call := range mock.calls {
 		for _, m := range call {
 			if strings.Contains(m.Content, "PARTIAL") {
@@ -140,7 +125,6 @@ func TestRunAgentLoopInterruptsGenerationOnSteering(t *testing.T) {
 		}
 	}
 
-	// 事件：被打断的那次发 discard、不发 end；start/end/discard 的数要对得上。
 	if n := countSpyEvents(publisher, "ai_stream_discard"); n != 1 {
 		t.Errorf("ai_stream_discard 事件数 = %d, want 1", n)
 	}
@@ -150,14 +134,11 @@ func TestRunAgentLoopInterruptsGenerationOnSteering(t *testing.T) {
 	if n := countSpyEvents(publisher, "ai_stream_end"); n != 1 {
 		t.Errorf("ai_stream_end 事件数 = %d, want 1（被打断那次不许发 end）", n)
 	}
-	// llm_call_start 那行靠 llm_call_end 收尾：漏一条就是 TUI 里永远转圈。
 	if n := countSpyEvents(publisher, "llm_call_end"); n != 2 {
 		t.Errorf("llm_call_end 事件数 = %d, want 2", n)
 	}
 }
 
-// TestRunAgentLoopSteerInterruptWithoutPublisher 钉住"StreamHandler 无条件赋值"：
-// publisher 为 nil 时中断判据同样要生效（它看的是邮箱，不是事件发布）。
 func TestRunAgentLoopSteerInterruptWithoutPublisher(t *testing.T) {
 	mb := steering.NewMailbox()
 	ctx := steering.WithMailbox(context.Background(), mb)
@@ -193,8 +174,6 @@ func TestRunAgentLoopSteerInterruptWithoutPublisher(t *testing.T) {
 	}
 }
 
-// TestAgentSteeringStreamHandlerNilMailbox 钉住"没有邮箱时退化成原样行为"：
-// 流式回调照旧返回 nil（不中断），nil 邮箱不会 panic。
 func TestAgentSteeringStreamHandlerNilMailbox(t *testing.T) {
 	var messages, history []llm.Message
 	s := newAgentSteering(context.Background(), &ExecutorConfig{AgentName: "a"}, &messages, &history, nil)

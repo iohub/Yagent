@@ -1,10 +1,6 @@
 package tui
 
-// tui_model_switch_test.go — 任务运行中换模型（TUI 侧接线）。
 //
-// 换模型改的是 llm.Client 的运行时状态，正在飞的那次调用不受影响，所以"运行中
-// 不许换"这条硬拒绝没有必要；反过来，弹窗打开时如果吞掉 taskCompleteMsg，
-// taskRunning 就永久卡在 true —— 那才是真会锁死界面的地方。
 
 import (
 	"strings"
@@ -17,9 +13,6 @@ import (
 	"yagent/internal/tui/components"
 )
 
-// pickerTestModel 只给一个装着配置的 llm.Client：选择器读的是 Config 与覆盖表，
-// 不需要走 app.Init 的完整装配。默认 provider 是 beta，可选列表首项是 alpha，
-// 于是"换成 alpha"是一条真的换了模型的断言。
 func pickerTestModel(t *testing.T) *model {
 	t.Helper()
 	cfg := &config.Config{Global: config.TopLevelConfig{LLM: &config.GlobalLLMConfig{
@@ -74,8 +67,6 @@ func TestModelDialogOpensWhileTaskRunning(t *testing.T) {
 	}
 }
 
-// 运行中换全局模型：确认后 Client 的默认引擎必须立刻换掉（任务线程下一刻就会经
-// DefaultEngine 读到它），并且各目标的当前 provider 要跟着改口径。
 func TestGlobalProviderSwitchWhileTaskRunning(t *testing.T) {
 	m := pickerTestModel(t)
 	m.taskRunning = true
@@ -97,7 +88,6 @@ func TestGlobalProviderSwitchWhileTaskRunning(t *testing.T) {
 	if m.currentProvider != "alpha" {
 		t.Errorf("currentProvider = %q, want alpha", m.currentProvider)
 	}
-	// 页眉与回显里的模型名要说当前真正生效的那一个。
 	if m.currentModel != "alpha-model" {
 		t.Errorf("currentModel = %q, want alpha-model", m.currentModel)
 	}
@@ -112,14 +102,11 @@ func TestGlobalProviderSwitchWhileTaskRunning(t *testing.T) {
 	}
 }
 
-// 运行中换某个 Agent 的模型：写的是 Client 的运行时覆盖表（有锁保护），
-// 下一次委派/下一步解析引擎时生效。
 func TestAgentProviderOverrideWhileTaskRunning(t *testing.T) {
 	m := pickerTestModel(t)
 	m.taskRunning = true
 	m.processCommand(":model")
 
-	// 条目顺序是 global 之后紧跟 showModelSelectionDialog 里的 validAgents，首项 director。
 	if _, _, handled := m.handleDialogStackKey(tea.KeyPressMsg{Code: 'j', Text: "j"}); !handled {
 		t.Fatal("目标选择器的 j 没被对话框层消费")
 	}
@@ -132,7 +119,6 @@ func TestAgentProviderOverrideWhileTaskRunning(t *testing.T) {
 	if _, ok := m.dialogStack.Top().(*components.ModelSelectDialog); !ok {
 		t.Fatalf("没有打开 provider 选择器，栈顶 = %T", m.dialogStack.Top())
 	}
-	// provider 列表按名字排序，游标初始停在当前生效的 beta 上，所以用数字键直选 alpha。
 	if _, _, handled := m.handleDialogStackKey(tea.KeyPressMsg{Code: '1', Text: "1"}); !handled {
 		t.Fatal("provider 选择器的数字键没被对话框层消费")
 	}
@@ -141,7 +127,6 @@ func TestAgentProviderOverrideWhileTaskRunning(t *testing.T) {
 	if prov != "alpha" || modelName != "alpha-model" {
 		t.Errorf("GetAgentProvider(director) = %q/%q, want alpha/alpha-model", prov, modelName)
 	}
-	// global 那条路才动 currentProvider；按 agent 覆盖不能顺手改全局。
 	if m.currentProvider != "" {
 		t.Errorf("按 agent 覆盖把全局 provider 也改了: %q", m.currentProvider)
 	}
@@ -150,8 +135,6 @@ func TestAgentProviderOverrideWhileTaskRunning(t *testing.T) {
 	}
 }
 
-// 弹窗打开时任务完成：taskCompleteMsg 是 taskRunning 唯一的清零点，被弹窗守卫
-// 吞掉的表现是界面永久卡在"运行中"，且最终答案不落地。
 func TestTaskCompleteMsgNotSwallowedBehindDialog(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true

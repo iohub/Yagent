@@ -1,9 +1,5 @@
 package datamanager
 
-// persistIndex 的原子写走 util.AtomicWrite（I21）。这里钉三件它对外承诺的事：
-// 内容完整、权限 0644、不留中间态 —— 最后一条尤其重要，因为同目录下的
-// *.jsonl 才是任务文件，残留的 tmp 会被下一次索引重建当成垃圾反复发现。
-
 import (
 	"encoding/json"
 	"os"
@@ -14,8 +10,6 @@ import (
 
 func TestPersistIndexIsAtomicAndLeavesNoTmp(t *testing.T) {
 	root := t.TempDir()
-	// indexPath() = dataDir 的父目录 / indexFileName，所以 dataDir 必须是 root 的子目录。
-	// 生产里这个目录由 NewDataManager 建（index.go 不负责建目录，这是它原有的失败语义）。
 	dm := &DataManager{dataDir: filepath.Join(root, "data", "tasks")}
 	if err := os.MkdirAll(dm.dataDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
@@ -54,7 +48,6 @@ func TestPersistIndexIsAtomicAndLeavesNoTmp(t *testing.T) {
 	}
 }
 
-// 索引文件被第二次写回时不能因为随机 tmp 名而互相截断 —— 逐字节覆盖即可。
 func TestPersistIndexRewriteIsWholeDocument(t *testing.T) {
 	root := t.TempDir()
 	dm := &DataManager{dataDir: filepath.Join(root, "data", "tasks")}

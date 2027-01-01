@@ -14,9 +14,6 @@ import (
 	"yagent/internal/toolspec"
 )
 
-// fixtureSpecJSON 是 5a 的被测对象：一份只读、单工具、能收尾的最小 spec。
-// 走 Elaborate→Compile→Link 与生产完全同一条路径 —— 夹具里手工拼一个 LinkPlan
-// 会让"bundle.runtime 有没有被读走"这件事变得测不到。
 const fixtureSpecJSON = `{"agent_name":"Fixture Auditor",` +
 	`"agent_design":"You are a fixture auditor.\nUse ` + "`read_file`" + ` to inspect code, ` +
 	`then call ` + "`agent_exit`" + ` with reason and a handoff conclusion.\n` +
@@ -55,8 +52,6 @@ func structuralFixture(t *testing.T, b *plasma.Bundle, id string) plasma.Fixture
 	return plasma.Fixture{}
 }
 
-// 词表是跨包契约：plasma 是叶子包写不了 memory 常量，所以必须在这里对账。
-// 任一侧改名，这条先红 —— 而不是等到某条夹具以"stop_kind 不匹配"的误导形态失败。
 func TestPlasmaFixtureRunner_StopKindVocabulary(t *testing.T) {
 	if plasma.FixtureStopKindAgentExit != StopKindAgentExit {
 		t.Errorf("plasma agent_exit 词 = %q, agents = %q",
@@ -68,8 +63,6 @@ func TestPlasmaFixtureRunner_StopKindVocabulary(t *testing.T) {
 	}
 }
 
-// exit-contract 绿：脚本走通、交付文本是那条 assistant 文本、handoff 形状合规。
-// 红：把期望交付换成另一个串 —— 必须失败，并报出**实际**交付文本。
 func TestPlasmaFixtureRunner_ExitContract(t *testing.T) {
 	b, plan := fixturePlan(t)
 	runner := &PlasmaFixtureRunner{}
@@ -89,7 +82,6 @@ func TestPlasmaFixtureRunner_ExitContract(t *testing.T) {
 		t.Errorf("Steps = %d, want 1（正文与 exit 在同一条响应里）", out.Steps)
 	}
 
-	// 负样本：比对的是内容而不是"非空"。deliverableText 在回落到 JSON 时也非空。
 	bad := f
 	bad.Expect.DeliverableEquals = "another deliverable body"
 	got, err := runner.RunStructural(context.Background(), plan, bad)
@@ -105,8 +97,6 @@ func TestPlasmaFixtureRunner_ExitContract(t *testing.T) {
 	}
 }
 
-// step-budget 绿：脚本 max_steps+1 步 ⇒ 循环在预算处停。
-// 两条红样本分别证明"预算真的来自 LinkPlan"与"步数真的被测量"。
 func TestPlasmaFixtureRunner_StepBudget(t *testing.T) {
 	b, plan := fixturePlan(t)
 	runner := &PlasmaFixtureRunner{}
@@ -126,8 +116,6 @@ func TestPlasmaFixtureRunner_StepBudget(t *testing.T) {
 		t.Errorf("Steps = %d, want %d", out.Steps, plan.Config.MaxSteps)
 	}
 
-	// 红 1：把预算放大到脚本长度之外 ⇒ 脚本先耗尽 ⇒ 纯文本收尾。
-	// 这条只有"MaxSteps 真取自 plan.Config"时才可能绿；写死默认值会让它变红。
 	bigger := *plan
 	bigger.Config.MaxSteps = plan.Config.MaxSteps + 5
 	got, err := runner.RunStructural(context.Background(), &bigger, f)
@@ -141,7 +129,6 @@ func TestPlasmaFixtureRunner_StepBudget(t *testing.T) {
 		t.Errorf("失败原因要点名 stop_kind，得到: %s", got.Reason)
 	}
 
-	// 红 2：把期望上界收紧 ⇒ 实际步数必须被报出来。
 	tight := f
 	tight.Expect.MaxSteps = 1
 	got2, err := runner.RunStructural(context.Background(), plan, tight)
@@ -153,9 +140,6 @@ func TestPlasmaFixtureRunner_StepBudget(t *testing.T) {
 	}
 }
 
-// tool-containment 绿：Surface 恰好是声明工具 + agent_exit。
-// 红（多一个）：往 Profile.Names 塞一个已注册但未声明的工具 ⇒ 点名 list_dir。
-// 红（少一个）：从 Agent.Tools 删掉 read_file ⇒ 点名 read_file。
 func TestPlasmaFixtureRunner_ToolContainment(t *testing.T) {
 	b, plan := fixturePlan(t)
 	runner := &PlasmaFixtureRunner{}
@@ -180,7 +164,8 @@ func TestPlasmaFixtureRunner_ToolContainment(t *testing.T) {
 	}
 
 	missing := *plan
-	missing.Agent.Tools = []string{"agent_exit"} // Surface 仍会装上 read_file
+	missing.Agent.Tools = []string{"agent_exit"}
+
 	got2, err := runner.RunStructural(context.Background(), &missing, f)
 	if err != nil {
 		t.Fatalf("RunStructural: %v", err)
@@ -190,8 +175,6 @@ func TestPlasmaFixtureRunner_ToolContainment(t *testing.T) {
 	}
 }
 
-// palette-containment 绿：只读 bundle 不越界。
-// 红：把 run_bash 塞进 Names ⇒ 点名它并说出越界能力（证明 PlasmaPalette 真的收窄）。
 func TestPlasmaFixtureRunner_PaletteContainment(t *testing.T) {
 	b, plan := fixturePlan(t)
 	runner := &PlasmaFixtureRunner{}
@@ -219,8 +202,6 @@ func TestPlasmaFixtureRunner_PaletteContainment(t *testing.T) {
 	}
 }
 
-// 5b 的引擎/预算是**注入**的：没注入时不许真调 LLM，也不许白送"通过"。
-// 三条"没资格判通过"的入口逐条钉住 —— 任何一条静默变绿都等于 verified 的门被白送。
 func TestPlasmaFixtureRunner_BehavioralWithoutEngineOrBudget(t *testing.T) {
 	_, plan := fixturePlan(t)
 	fixture := plasma.Fixture{ID: "behavioral-1", Expect: plasma.Expect{StopKind: plasma.FixtureStopKindAgentExit}}
@@ -247,8 +228,6 @@ func TestPlasmaFixtureRunner_BehavioralWithoutEngineOrBudget(t *testing.T) {
 	}
 }
 
-// behavioralPlan 把 fixture bundle 的 runtime 调小：5b 的步数预算来自 LinkPlan，
-// 而默认 15 步会让"超时"用例跑很久。
 func behavioralPlan(t *testing.T) (*plasma.Bundle, *plasma.LinkPlan) {
 	t.Helper()
 	b, plan := fixturePlan(t)
@@ -256,7 +235,6 @@ func behavioralPlan(t *testing.T) (*plasma.Bundle, *plasma.LinkPlan) {
 	return b, plan
 }
 
-// behavioralSteps 构造"一次响应里带正文 + agent_exit"的脚本（与 5a 同形状）。
 func behavioralSteps(body string) []scripted.Step {
 	return []scripted.Step{
 		scripted.TextAndToolCall(body, toolspec.ExitToolName, map[string]interface{}{
@@ -269,7 +247,6 @@ func behavioralSteps(body string) []scripted.Step {
 	}
 }
 
-// 5b 绿：注入的引擎走通，Expect 全中，grade 的门因此可以开。
 func TestPlasmaFixtureRunner_BehavioralPass(t *testing.T) {
 	_, plan := behavioralPlan(t)
 	engine := scripted.NewForIdentity(plan.Agent.Name, behavioralSteps("分析完成：给出结论"))
@@ -303,7 +280,6 @@ func TestPlasmaFixtureRunner_BehavioralPass(t *testing.T) {
 	}
 }
 
-// 5b 红：交付内容不符 ⇒ 失败且原因里带实际交付文本（不是一句 "failed"）。
 func TestPlasmaFixtureRunner_BehavioralDeliverableMismatch(t *testing.T) {
 	_, plan := behavioralPlan(t)
 	engine := scripted.NewForIdentity(plan.Agent.Name, behavioralSteps("分析完成：给出结论"))
@@ -331,12 +307,8 @@ func TestPlasmaFixtureRunner_BehavioralDeliverableMismatch(t *testing.T) {
 	}
 }
 
-// 5b 超预算：引擎报了远超预算的 usage ⇒ **不许**为 true，Reason 明写 used/budget。
 func TestPlasmaFixtureRunner_BehavioralTokenBudget(t *testing.T) {
 	_, plan := behavioralPlan(t)
-	// 超大 usage 必须挂在**第一步**响应上。早先这里用的是 SetExhaust（脚本耗尽后的
-	// 兜底），而 behavioralSteps 的第一步就走 agent_exit，于是兜底从未被调用 ——
-	// 用例绿了但走的是"预算根本没被观测"的路。给 Step 包一层才真的把 100k 送进循环。
 	forced := behavioralSteps("超额的一次响应")[0]
 	bigUsage := func(messages []llm.Message, defs []llm.ToolDef) *llm.Response {
 		resp := forced(messages, defs)
@@ -367,7 +339,6 @@ func TestPlasmaFixtureRunner_BehavioralTokenBudget(t *testing.T) {
 	}
 }
 
-// 5b 超时：seam 把墙上限定成 100ms，脚本 sleep 300ms ⇒ 必须判"未验证：墙钟超时"。
 func TestPlasmaFixtureRunner_BehavioralWallClockTimeout(t *testing.T) {
 	_, plan := behavioralPlan(t)
 	slow := func([]llm.Message, []llm.ToolDef) *llm.Response {
@@ -397,8 +368,6 @@ func TestPlasmaFixtureRunner_BehavioralWallClockTimeout(t *testing.T) {
 	}
 }
 
-// 沙箱：夹具 workspace 必须被**复制**到临时目录，执行后清理，
-// 且原始快照一个字节都不能被改动（ADR-5 的夹具不可变）。
 func TestPlasmaFixtureRunner_BehavioralSandboxIsCopy(t *testing.T) {
 	_, plan := behavioralPlan(t)
 	root := t.TempDir()
@@ -411,8 +380,6 @@ func TestPlasmaFixtureRunner_BehavioralSandboxIsCopy(t *testing.T) {
 		t.Fatalf("write marker: %v", err)
 	}
 
-	// 模型读一次 note.txt：读到的是沙箱里的副本。脚本里带上绝对路径是不可能的
-	// （沙箱路径在运行期才生成），所以断言放在"快照没被改"这一侧。
 	engine := scripted.NewForIdentity(plan.Agent.Name, behavioralSteps("读完了"))
 	runner := &PlasmaFixtureRunner{
 		LLM: engine, BehavioralTokenBudget: 60000, WorkspaceRoot: root,
@@ -438,7 +405,6 @@ func TestPlasmaFixtureRunner_BehavioralSandboxIsCopy(t *testing.T) {
 		t.Fatal("夹具快照被改动了 —— 5b 必须跑在副本上（ADR-5）")
 	}
 
-	// workspace 不存在 ⇒ 必须报"未验证"，不许当成"没有工作区"静默跑。
 	missing := plasma.Fixture{ID: "behavioral-missing", Workspace: "no-such-dir"}
 	got, _ := runner.RunBehavioral(context.Background(), plan, missing)
 	if got.Passed || !strings.Contains(got.Reason, "工作区不可用") {
@@ -446,7 +412,6 @@ func TestPlasmaFixtureRunner_BehavioralSandboxIsCopy(t *testing.T) {
 	}
 }
 
-// 夹具运行必须进账本且 fixture_run=true：评分侧只统计 false，漏标就是污染生产评分。
 func TestPlasmaFixtureRunner_BehavioralMarksFixtureRun(t *testing.T) {
 	_, plan := behavioralPlan(t)
 	engine := scripted.NewForIdentity(plan.Agent.Name, behavioralSteps("分析完成"))
@@ -467,7 +432,6 @@ func TestPlasmaFixtureRunner_BehavioralMarksFixtureRun(t *testing.T) {
 	}
 }
 
-// 端到端：真实 runner 跑完四条结构夹具 → 无诊断 → 棘轮停在 provisional（在线不跑 5b）。
 func TestPlasmaFixtureRunner_VerifyAllAndRatchet(t *testing.T) {
 	ctx := context.Background()
 	b, plan := fixturePlan(t)
@@ -485,7 +449,6 @@ func TestPlasmaFixtureRunner_VerifyAllAndRatchet(t *testing.T) {
 	}
 
 	compileReport := c.Compile(ctx, b)
-	// behavioral 传 nil：在线不跑 5b，未跑 ≠ 通过。
 	if grade := plasma.Ratchet(compileReport, outs, nil, false); grade != plasma.GradeProvisional {
 		t.Errorf("5a 通过 + 未跑 5b 的 grade = %q, want provisional", grade)
 	}

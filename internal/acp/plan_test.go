@@ -12,8 +12,6 @@ import (
 	"yagent/internal/messaging"
 )
 
-// testPlanBlock 是一份合规的 <thought> 块内容。形状与 planner_llm.go 发出来的
-// thinklink_entry.content 一致：**不带** <thought> 定界标签（抽块的时候已经剥掉了）。
 const testPlanBlock = `goal: 把计划发给 IDE
 step: 读完 SDK 类型
 reason: 需要确认 plan_update 的确切字段
@@ -23,9 +21,6 @@ plan:
 - [ ] 补测试
 `
 
-// thoughtPlanEvent 造一条 Director 的 thinklink_entry（kind=thought_plan）事件，形状与
-// internal/agents/director/planner_llm.go:275 的 Publish 一致：payload 里的 agent 是
-// 首字母大写的 "Director"（给 TUI 显示用），真正的来源判据是 Source 字段。
 func thoughtPlanEvent(source, content string) *messaging.MessageEvent {
 	return messaging.NewMessageEvent("thinklink_entry", map[string]interface{}{
 		"id":        "tl_1",
@@ -37,8 +32,6 @@ func thoughtPlanEvent(source, content string) *messaging.MessageEvent {
 	}, source)
 }
 
-// planTestSession 造一个只带计划状态的裸 Session：planNotification 除 s.mu 之外不碰
-// 任何东西（发送在 HandleEvent 里走 agent.sessionUpdate），所以不需要 conn / Agent。
 func planTestSession(capable bool) *Session {
 	return &Session{id: "sess_plan", planCapable: capable, planID: sessionPlanID}
 }
@@ -83,7 +76,6 @@ func TestPlanEntriesMapping(t *testing.T) {
 				t.Fatalf("entries 数 = %d，期望 %d（%+v）", len(got), len(tc.want), got)
 			}
 			for i := range tc.want {
-				// PlanEntry 带 Meta（map），结构体不可比较 —— 逐字段比。
 				if got[i].Content != tc.want[i].Content ||
 					got[i].Status != tc.want[i].Status ||
 					got[i].Priority != tc.want[i].Priority {
@@ -164,7 +156,6 @@ func TestPlanNotificationDedup(t *testing.T) {
 		if _, ok := s.planNotification(evt); ok {
 			t.Errorf("capable=%v: 同一份计划重复到达应当被去重", capable)
 		}
-		// 计划变了（一条从进行中变成已完成）→ 必须重新发
 		changed := strings.Replace(testPlanBlock, "- [>] 写 plan.go", "- [x] 写 plan.go", 1)
 		update, ok := s.planNotification(thoughtPlanEvent(directorAgentName, changed))
 		if !ok {
@@ -185,7 +176,6 @@ func TestPlanNotificationPlanRemoved(t *testing.T) {
 	if _, ok := s.planNotification(thoughtPlanEvent(directorAgentName, testPlanBlock)); !ok {
 		t.Fatalf("先要发出去一份非空计划")
 	}
-	// 旧自由 markdown 块 / 只有 goal 的块：解析不出 plan 条目 → 客户端上那份要清掉
 	update, ok := s.planNotification(thoughtPlanEvent(directorAgentName, "goal: g\nstep: s\nreason: r"))
 	if !ok {
 		t.Fatalf("计划消失时应当发 plan_removed")
@@ -196,11 +186,9 @@ func TestPlanNotificationPlanRemoved(t *testing.T) {
 	if update.PlanRemoved == nil || update.PlanRemoved.PlanId != acpsdk.PlanId(sessionPlanID) {
 		t.Fatalf("plan_removed 的 planId = %+v，期望 %q", update.PlanRemoved, sessionPlanID)
 	}
-	// 已经清过了：再来一条空计划不该重复发
 	if _, ok := s.planNotification(thoughtPlanEvent(directorAgentName, "goal: g")); ok {
 		t.Errorf("同一个计划 emptied 第二次不该再发 plan_removed")
 	}
-	// 清空之后 planSent 复位：下一份新计划照发
 	if _, ok := s.planNotification(thoughtPlanEvent(directorAgentName, testPlanBlock)); !ok {
 		t.Errorf("plan_removed 之后应当能再发一份新计划")
 	}
@@ -213,8 +201,6 @@ func TestPlanNotificationEmptyPlanWithoutPriorPlan(t *testing.T) {
 	}
 }
 
-// TestPlanNotificationStableVariantClearsPlan：不支持 plan_removed 的 client 只能用
-// 稳定 plan 变体的"全量替换"语义清空 —— 空 entries 数组，不是 null。
 func TestPlanNotificationStableVariantClearsPlan(t *testing.T) {
 	s := planTestSession(false)
 	if _, ok := s.planNotification(thoughtPlanEvent(directorAgentName, testPlanBlock)); !ok {
@@ -283,7 +269,6 @@ func TestPlanNotificationIgnoresNonDirectorAndNonPlan(t *testing.T) {
 			if _, ok := s.planNotification(tc.evt); ok {
 				t.Errorf("这条事件不该产生任何 plan 更新")
 			}
-			// 被忽略的事件不能污染状态：之后一份正常计划要能发出来
 			if _, ok := s.planNotification(thoughtPlanEvent(directorAgentName, testPlanBlock)); !ok {
 				t.Errorf("被忽略的事件不该影响随后的正常计划")
 			}
@@ -301,7 +286,6 @@ func TestPlanNotificationSerialization(t *testing.T) {
 		return string(b)
 	}
 
-	// plan_update：discriminator + planId + items 三样都要落到 JSON 上
 	s := planTestSession(true)
 	update, ok := s.planNotification(thoughtPlanEvent(directorAgentName, testPlanBlock))
 	if !ok {
@@ -332,7 +316,6 @@ func TestPlanNotificationSerialization(t *testing.T) {
 		}
 	}
 
-	// 稳定的 plan 变体
 	s2 := planTestSession(false)
 	stable, ok := s2.planNotification(thoughtPlanEvent(directorAgentName, testPlanBlock))
 	if !ok {
@@ -346,9 +329,6 @@ func TestPlanNotificationSerialization(t *testing.T) {
 	}
 }
 
-// TestHandleEventThinklinkEntryOverProtocol 走完整协议：Initialize（带/不带 plan 能力）
-// → session/new → Session.HandleEvent(thinklink_entry) → client 收到对应的 plan 变体，
-// 重复事件被去重、子 Agent 的计划被丢。这是"分流点接上了 + 能力传播到会话"的端到端证据。
 func TestHandleEventThinklinkEntryOverProtocol(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -368,14 +348,13 @@ func TestHandleEventThinklinkEntryOverProtocol(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// 事件在 runner 里喂进去：session/update 是 JSON-RPC 通知，client 的读循环
-			// 异步处理，只有 Prompt 的往返才能当同步点（响应回来时，先写的通知已经
-			// 按序落地）。直接调 HandleEvent 之后立刻读 client.updates 会读到 0 条。
 			evt := thoughtPlanEvent(directorAgentName, testPlanBlock)
 			h := newTestHarness(t, fakeRunner{fn: func(_ context.Context, s *Session, _ string) (string, error) {
 				s.HandleEvent(evt)
-				s.HandleEvent(evt)                                       // 同一份计划：去重
-				s.HandleEvent(thoughtPlanEvent("Coding", testPlanBlock)) // 子 Agent：忽略
+				s.HandleEvent(evt)
+
+				s.HandleEvent(thoughtPlanEvent("Coding", testPlanBlock))
+
 				return "", nil
 			}})
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

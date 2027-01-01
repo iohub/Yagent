@@ -11,7 +11,6 @@ import (
 	"yagent/internal/toolspec"
 )
 
-// fakeRunner 实现 browserctl.Runner：记录 argv 并按命令回放预设输出。
 type fakeRunner struct {
 	dir      string
 	calls    [][]string
@@ -30,7 +29,6 @@ func (f *fakeRunner) Run(_ context.Context, command string, args ...string) (*br
 func (f *fakeRunner) Dir() string { return f.dir }
 func (f *fakeRunner) Release()    {}
 
-// fakeController 实现 browserctl.Controller：只发一次同一个 Runner。
 type fakeController struct {
 	ok     bool
 	reason string
@@ -62,9 +60,6 @@ func containsName(xs []string, v string) bool {
 	return false
 }
 
-// browserSurface 用真实注册表路径装配浏览器工具面：
-// Spec 提供能力标签与 schema，argv/render 仍来自 browserToolSpecs。
-// 取代原来的 BuildAdapters —— 那是第二条注册路径，与 Surface 平行存在时迟早漂移。
 func browserSurface(t *testing.T, set *tools.BrowserOperationsTool) *tools.Surface {
 	t.Helper()
 	deps := toolspec.ProfileBrowser.ProbeDeps()
@@ -72,7 +67,6 @@ func browserSurface(t *testing.T, set *tools.BrowserOperationsTool) *tools.Surfa
 	return tools.NewSurface(toolspec.ProfileBrowser, deps, tools.SurfaceOptions{})
 }
 
-// adapterByName 用同一套 fake Controller/Runner 构建适配器并返回，保证断言能看到真实调用。
 func adapterByName(t *testing.T, name string) (*tools.Adapter, *fakeController, *fakeRunner) {
 	t.Helper()
 	set, ctrl, runner := newToolSet(t)
@@ -85,9 +79,6 @@ func adapterByName(t *testing.T, name string) (*tools.Adapter, *fakeController, 
 	return nil, nil, nil
 }
 
-// TestBrowserSpecsMatchRegistry 是"声明了但没注册"这类静默失效的闸门：
-// browserToolSpecs 里的每个 argv 实现都必须有对应的注册表 Spec，
-// 且该 Spec 必须能把执行器解析出来。
 func TestBrowserSpecsMatchRegistry(t *testing.T) {
 	set, _, _ := newToolSet(t)
 	surface := browserSurface(t, set)
@@ -104,8 +95,6 @@ func TestBrowserSpecsMatchRegistry(t *testing.T) {
 			t.Errorf("%s 没有被装配进浏览器工具面", name)
 		}
 	}
-	// 不比对总数：浏览器画像还含流程控制与便签回读族，数量断言只会制造无意义脆弱性。
-	// 逐个名字的存在性检查已在上面的循环里完成。
 	for name := range built {
 		if !strings.HasPrefix(name, "browser_") {
 			continue
@@ -116,8 +105,6 @@ func TestBrowserSpecsMatchRegistry(t *testing.T) {
 	}
 }
 
-// TestBrowserToolsAreNeverReadOnly：current-tab 与 ref 是磁盘共享状态，
-// 并行观察会读到错页，所以任何 browser 工具都不得标记为只读。
 func TestBrowserToolsAreNeverReadOnly(t *testing.T) {
 	set, _, _ := newToolSet(t)
 
@@ -137,7 +124,6 @@ func TestBrowserClick_BuildsArgvWithDefaults(t *testing.T) {
 		t.Fatalf("expected one CLI call, got %v", runner.calls)
 	}
 	got := strings.Join(runner.calls[0], " ")
-	// 默认注入 --wait 3：晚渲染元素不至于立刻失败
 	if !strings.Contains(got, "click @e3") || !strings.Contains(got, "--wait 3") {
 		t.Errorf("argv = %q", got)
 	}
@@ -324,7 +310,6 @@ func TestBrowserTool_UsesDelegationIDFromContext(t *testing.T) {
 	}
 }
 
-// probeAndRun 调用工具并断言成功，返回渲染后的 output 文本。
 func probeAndRun(t *testing.T, adapter *tools.Adapter, input string) string {
 	t.Helper()
 	raw, err := adapter.Call(context.Background(), input)

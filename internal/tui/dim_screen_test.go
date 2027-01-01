@@ -9,13 +9,6 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// 压暗接入整屏后的闸门：判据、范围、以及"不许多占一行一列"。
-// 行宽与总行数的矩阵已经在 TestScreen_NeverExceedsTermHeight / TestAskPanel_WidthIsExact 里，
-// 那两条跑的就是带压暗的 View —— 压暗若改变单元格，它们会直接红。
-
-// TestDim_PreservesCellsOnRealScreen 钉住 dim.go 前提 ⑤：压暗只替换序列，
-// 不增删可见字符 —— 行数与每一行的显示宽度、剥掉 ANSI 之后的文本都必须逐行相等。
-// 样本一律取真实渲染产物：自己拼的字符串测不到家族骨架。
 func TestDim_PreservesCellsOnRealScreen(t *testing.T) {
 	m, _ := askTestModel(t, 120, 40)
 	seedLog(m, "第一步：读 internal/tui/ask_panel.go")
@@ -60,8 +53,6 @@ func TestDim_PreservesCellsOnRealScreen(t *testing.T) {
 	}
 }
 
-// TestDim_GateFollowsPanel 判据只有一个：面板在场才压暗。
-// 无面板时 dimBehindAsk 必须逐字节原样返回 —— 否则每一帧都在白扫一遍全屏 ANSI。
 func TestDim_GateFollowsPanel(t *testing.T) {
 	m, _ := askTestModel(t, 120, 40)
 	seedLog(m, "transcript 里的一行")
@@ -84,9 +75,6 @@ func TestDim_GateFollowsPanel(t *testing.T) {
 	}
 }
 
-// TestDim_AskFamilyStaysBright 整屏拼接后：面板自身与答题区必须逐字节不变，背景那一侧
-// 必须出现被压暗的行。按**整行相等**判断而不是子串 —— 被压暗的行里仍然含有原行，
-// 子串断言看不见那种漂移。
 func TestDim_AskFamilyStaysBright(t *testing.T) {
 	m, _ := askTestModel(t, 120, 40)
 	seedLog(m, "transcript 里的一行")
@@ -124,8 +112,6 @@ func TestDim_AskFamilyStaysBright(t *testing.T) {
 	}
 }
 
-// TestDim_CardBgSharedWithAnswerField 钉住"待答面板与答题输入框是同一块卡片"：
-// 两处必须渲染出同一个底色。只改一边不会报错，只会读成两个不相干的框。
 func TestDim_CardBgSharedWithAnswerField(t *testing.T) {
 	m, _ := askTestModel(t, 120, 40)
 	feedHelpAsk(m, "选哪个？", "两个候选实现", longList(3), protocol.InteractionSelect)
@@ -143,8 +129,6 @@ func TestDim_CardBgSharedWithAnswerField(t *testing.T) {
 	}
 }
 
-// TestDim_OffInReaderMode ctrl+o 全屏阅读器自己就是前景，没有"背景"可压：
-// 阅读器输出里不该出现任何压暗行，关掉之后判据要立刻恢复。
 func TestDim_OffInReaderMode(t *testing.T) {
 	m, _ := askTestModel(t, 120, 40)
 	seedLog(m, "transcript 里的一行")

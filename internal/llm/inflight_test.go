@@ -17,14 +17,7 @@ import (
 	"yagent/internal/config"
 )
 
-// 在飞闸门（inflight.go）的测试。判据一律取自**假服务端实际同时接到的请求数**，
-// 不是 InFlightBusy() 的读数 —— 后者只证明计数器动过，前者才是"provider 那一侧
-// 真的少了一截并发"这件事。
 //
-// "必须串行"与"必须重叠"两臂共用同一个 handler：进来先计数，然后等一个同行者
-// （最多 overlapWindow）。闸门放行时第二发进得来，两臂都在几毫秒内结束；闸门把
-// 第二发挡住时，第一个 handler 等满窗口才回 —— 于是失败表现成"峰值 = 1"这样一个
-// 明确读数，而不是把测试挂住。
 
 const overlapWindow = 150 * time.Millisecond
 
@@ -61,7 +54,6 @@ func (p *overlapTracker) maxInFlight() int {
 	return p.peak
 }
 
-// newOverlapServer 按路径分辨协议，好让两个引擎共用一个服务端、一个计数器。
 func newOverlapServer(t *testing.T) (*httptest.Server, *overlapTracker) {
 	t.Helper()
 	tr := &overlapTracker{peer: make(chan struct{})}
@@ -84,7 +76,6 @@ func newOverlapServer(t *testing.T) (*httptest.Server, *overlapTracker) {
 	return srv, tr
 }
 
-// withLimit 把进程级闸门设成 n，用例结束后还原。
 func withLimit(t *testing.T, n int) {
 	t.Helper()
 	prev := InFlightLimit()
@@ -96,8 +87,6 @@ func oneMessage() []Message {
 	return []Message{{Role: RoleUser, Content: "hi"}}
 }
 
-// 键改了值，测试必须跟着改 —— 这是 AGENTS.md §11 坑 25 对新配置键的承诺。
-// 第三臂（0 = 不限）是对照臂：没有它，"峰值 1"可能只是假服务端自己连不上两发。
 func TestInFlightLimitCapsRequestsSeenByProvider(t *testing.T) {
 	for _, arm := range []struct {
 		name     string
@@ -138,9 +127,6 @@ func TestInFlightLimitCapsRequestsSeenByProvider(t *testing.T) {
 	}
 }
 
-// 一个闸门而不是每引擎一个：真实形状是 Director 与 Coding 各走一个 provider、
-// 但打在同一个账号上。每引擎各放 n 格的话 provider 看到的是"引擎数 × n"。
-// 不限那一臂同样是对照臂 —— 它证明两个引擎本来会重叠，峰值 1 是闸门挡的。
 func TestInFlightGateIsSharedByBothEngines(t *testing.T) {
 	for _, arm := range []struct {
 		name     string
@@ -180,7 +166,6 @@ func TestInFlightGateIsSharedByBothEngines(t *testing.T) {
 	}
 }
 
-// heldServer 的 handler 收到请求后不返回，直到测试放行。
 type heldServer struct {
 	srv       *httptest.Server
 	arrived   chan struct{}
@@ -212,9 +197,6 @@ func newHeldServer(t *testing.T) *heldServer {
 
 func (h *heldServer) releaseNow() { h.closeCall() }
 
-// 排在闸门上的那一发必须响应 ctx，而且响应的是**排队**而不是请求 ——
-// 两者的区别就在这条错误文本上：少了 "in-flight"，说明它是发出去之后才被打断的，
-// 那 provider 那边已经收到了一次真实请求。
 func TestQueuedRequestHonoursContextWithoutTakingSlot(t *testing.T) {
 	h := newHeldServer(t)
 	e := openAIEngine(h.srv.URL, config.LLMConfig{Timeout: 30 * time.Second})
@@ -259,8 +241,6 @@ func TestQueuedRequestHonoursContextWithoutTakingSlot(t *testing.T) {
 	}
 }
 
-// 运行中换 provider 会重建引擎，而装配点会再调一次 SetInFlightLimit（同一个值）。
-// 若每次都新建 sem，那一瞬间在飞的请求就不在旧闸门上了，第二发能直接挤出去。
 func TestSetInFlightLimitSameValueDoesNotResetGate(t *testing.T) {
 	h := newHeldServer(t)
 	e := openAIEngine(h.srv.URL, config.LLMConfig{Timeout: 30 * time.Second})
@@ -277,7 +257,7 @@ func TestSetInFlightLimitSameValueDoesNotResetGate(t *testing.T) {
 		t.Fatalf("第一发没能到达假服务端")
 	}
 
-	SetInFlightLimit(1) // 第二次装配，值没变
+	SetInFlightLimit(1)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
@@ -296,8 +276,6 @@ func TestSetInFlightLimitSameValueDoesNotResetGate(t *testing.T) {
 	}
 }
 
-// 键写了要有地方读它：配置 → 进程级闸门这一条链由这里钉住（LoadConfig 与
-// NewClient 两个装配点共用同一句 SetInFlightLimit(cfg.LLM.MaxInFlightRequests)）。
 func TestLoadConfigAppliesInFlightLimit(t *testing.T) {
 	for _, arm := range []struct {
 		name string

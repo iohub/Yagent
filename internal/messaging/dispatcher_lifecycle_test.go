@@ -11,11 +11,6 @@ import (
 	"time"
 )
 
-// dispatcher_test.go 钉住了路由过滤、保序、满载不阻塞、关键旁路 FIFO 与 Shutdown 幂等。
-// 这里补的是另外三类"坏了不报错、只是界面冻结"的路径：
-// 消费者异常（panic/error）、Publisher 与 dispatcher 的重新绑定、以及默认值归一。
-
-// panicConsumer 在第一件事上 panic，之后正常记录。
 type panicConsumer struct {
 	id      string
 	mu      sync.Mutex
@@ -40,8 +35,6 @@ func (c *panicConsumer) count() int {
 	return len(c.got)
 }
 
-// signalGateConsumer 与 gateConsumer 一样卡在 gate 上，但会额外广播"我进来了"，
-// 让依赖"消费 goroutine 已被卡住"的用例变成确定性的。
 type signalGateConsumer struct {
 	id      string
 	gate    chan struct{}
@@ -62,7 +55,6 @@ func (c *signalGateConsumer) Consume(_ context.Context, e *Event) error {
 	return nil
 }
 
-// errConsumer 每条都返回错误。
 type errConsumer struct {
 	mu     sync.Mutex
 	got    int
@@ -83,7 +75,6 @@ func (c *errConsumer) count() int {
 	return c.got
 }
 
-// legacyConsumer 走旧版 MessageConsumer 接口（广播，无 Types 过滤）。
 type legacyConsumer struct {
 	mu       sync.Mutex
 	got      []*MessageEvent
@@ -104,10 +95,6 @@ func (c *legacyConsumer) count() int {
 	return len(c.got)
 }
 
-// ---------- 消费者异常：不能让某个消费者把整条订阅打死 ----------
-
-// deliver() 里的 recover 是刻意的：一次 panic 若杀死消费 goroutine，该消费者
-// 从此静默 —— TUI 表现为"事件不再刷新"，而发布方一切正常。
 func TestDispatcherConsumerPanicIsRecoveredAndLoopSurvives(t *testing.T) {
 	d := NewMessageDispatcher(64)
 	defer d.Shutdown()
@@ -118,7 +105,6 @@ func TestDispatcherConsumerPanicIsRecoveredAndLoopSurvives(t *testing.T) {
 	if err := d.Publish(newEvt(EventType("boom"), 1)); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
-	// panic 之后同一订阅必须还能收到后续事件。
 	if err := d.Publish(newEvt(EventType("info"), 2)); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -135,7 +121,6 @@ func (c *panicConsumer) snapshotLike() []*Event {
 	return append([]*Event(nil), c.got...)
 }
 
-// 消费者返回 error 同样不能中断后续投递（当前实现只记 warn，不重试）。
 func TestDispatcherConsumerErrorDoesNotStopDelivery(t *testing.T) {
 	d := NewMessageDispatcher(64)
 	defer d.Shutdown()
@@ -151,7 +136,6 @@ func TestDispatcherConsumerErrorDoesNotStopDelivery(t *testing.T) {
 		t.Errorf("收到 %d 条, want 5（返回 error 之后仍要继续投递）", got)
 	}
 
-	// 旧接口同样如此：Consume 返回 error 只记日志。
 	leg := &legacyConsumer{err: errors.New("legacy 拒绝")}
 	d.RegisterConsumer(leg)
 	_ = d.Publish(newEvt(EventType("info"), "x"))
@@ -159,18 +143,11 @@ func TestDispatcherConsumerErrorDoesNotStopDelivery(t *testing.T) {
 	if got := leg.count(); got != 1 {
 		t.Errorf("旧接口收到 %d 条, want 1", got)
 	}
-	// error 既不重试也不吞事件：每条只被投递一次（重试机制若被启用，这里会变成 >1）。
 	if n := atomic.LoadInt32(&leg.attempts); n != 1 {
 		t.Errorf("Consume 被调用 %d 次, want 1（当前实现不重试）", n)
 	}
 }
 
-// ---------- 旧接口的适配形状 ----------
-
-// MessageEvent 是 Event 的类型别名，所以 toMessageEvent 实际是**造一份裁剪过的副本**：
-// Source 被搬到 From，而 ID/Target/Priority/TraceID/MaxRetries 不随副本走。
-// 这条现状必须写死：任何"直接传原指针"或"少拷 Metadata"的改动都会改变旧消费者
-// 看到的内容，而旧消费者（HTTP WS 广播）就靠 Metadata 里的 request_id 配对。
 func TestLegacyConsumerReceivesAdaptedCopy(t *testing.T) {
 	d := NewMessageDispatcher(8)
 	defer d.Shutdown()
@@ -207,13 +184,10 @@ func TestLegacyConsumerReceivesAdaptedCopy(t *testing.T) {
 	if got.ID != "" {
 		t.Errorf("ID = %q, want 旧接口副本不带 ID（现状：toMessageEvent 只搬 5 个字段）", got.ID)
 	}
-	// 副本语义正是"并发只读"约定的边界：旧消费者拿到的对象与原始事件不同，
-	// 改动它不会污染其它消费者。
 	if got == original {
 		t.Error("旧接口拿到了原始指针, want toMessageEvent 造的副本")
 	}
 
-	// 新式消费者拿到的是同一个指针（不拷贝）——两种接口的隔离性不同，必须钉住。
 	rec := &recConsumer{id: "new"}
 	d.Subscribe(rec)
 	_ = d.Publish(original)
@@ -223,10 +197,6 @@ func TestLegacyConsumerReceivesAdaptedCopy(t *testing.T) {
 	}
 }
 
-// ---------- 默认值归一 ----------
-
-// Publish 会补齐 ID/Timestamp/Priority/MaxRetries。ID 是 user_help 请求-响应配对的
-// 依据之一，MaxRetries 影响 ShouldRetry；补齐必须只针对零值。
 func TestPublishFillsDefaultsAndPreservesExplicit(t *testing.T) {
 	d := NewDispatcher(DispatcherOptions{BufferSize: 8, MaxRetries: 7})
 	defer d.Shutdown()
@@ -276,14 +246,11 @@ func TestPublishFillsDefaultsAndPreservesExplicit(t *testing.T) {
 		t.Errorf("显式 MaxRetries = %d, want 保留 1", second.MaxRetries)
 	}
 
-	// nil 事件必须是错误而不是 panic。
 	if err := d.Publish(nil); err == nil {
 		t.Error("Publish(nil) = nil error, want 报错")
 	}
 }
 
-// 零值 DispatcherOptions 必须落到可用默认：BufferSize=0 会让每个消费者的队列
-// 容量为 0，于是每一条普通事件都被丢弃 —— 界面彻底冻结而不报任何错。
 func TestDispatcherOptionsNormalizeZeroValues(t *testing.T) {
 	d := NewDispatcher(DispatcherOptions{})
 	defer d.Shutdown()
@@ -301,7 +268,6 @@ func TestDispatcherOptionsNormalizeZeroValues(t *testing.T) {
 	if got := d.perConsumerBuf; got != 1000 {
 		t.Errorf("perConsumerBuf = %d, want 1000", got)
 	}
-	// 负数同样按"没写"处理。
 	neg := NewDispatcher(DispatcherOptions{BufferSize: -5, MaxRetries: -1})
 	defer neg.Shutdown()
 	if neg.perConsumerBuf != 1000 || neg.defaultMaxRetries != 3 {
@@ -309,10 +275,6 @@ func TestDispatcherOptionsNormalizeZeroValues(t *testing.T) {
 	}
 }
 
-// ---------- 订阅者之间的隔离 ----------
-
-// bufferSize 是**每消费者**容量（与旧版共享主 channel 的语义不同）。
-// 一个卡住的订阅者不能把别人的队列也占满 —— 否则一个慢 WS 连接会冻结 TUI。
 func TestDispatcherBuffersArePerConsumer(t *testing.T) {
 	d := NewMessageDispatcher(8)
 	defer d.Shutdown()
@@ -340,7 +302,6 @@ func TestDispatcherBuffersArePerConsumer(t *testing.T) {
 	}
 }
 
-// 普通队列满载时，关键事件仍然必须送达（它根本不走那条 channel）。
 func TestCriticalEventSurvivesFullNormalQueue(t *testing.T) {
 	d := NewMessageDispatcher(1)
 	defer d.Shutdown()
@@ -348,7 +309,6 @@ func TestCriticalEventSurvivesFullNormalQueue(t *testing.T) {
 	blocked := &gateConsumer{id: "blocked", gate: make(chan struct{})}
 	d.Subscribe(blocked)
 
-	// 普通队列容量 1：消费 goroutine 卡在第一条上，其余全部被丢弃。
 	for i := 0; i < 200; i++ {
 		_ = d.Publish(newEvt(EventType("info"), i))
 	}
@@ -377,9 +337,6 @@ func TestCriticalEventSurvivesFullNormalQueue(t *testing.T) {
 	}
 }
 
-// 旁路有 4096 的防御上限，超限 drop-oldest（保新弃旧）。
-// 用户交互回路一次最多一问一答，走到这里说明有消费者彻底停了 ——
-// 但即便如此也不能无界吃内存。
 func TestCriticalBypassDropsOldestOverLimit(t *testing.T) {
 	d := NewMessageDispatcher(1)
 	defer d.Shutdown()
@@ -387,8 +344,6 @@ func TestCriticalBypassDropsOldestOverLimit(t *testing.T) {
 	blocked := &signalGateConsumer{id: "blocked", gate: make(chan struct{}), started: make(chan struct{})}
 	d.Subscribe(blocked)
 
-	// 第一条被消费 goroutine 取走并卡在 gate 上，其余全留在旁路。
-	// 必须等到它真的进去了再灌洪峰，否则"哪几条被丢掉"取决于调度。
 	_ = d.Publish(newEvt(EventType("user_help_needed"), 0))
 	select {
 	case <-blocked.started:
@@ -413,16 +368,11 @@ func TestCriticalBypassDropsOldestOverLimit(t *testing.T) {
 		t.Fatalf("收到 %d 条, want %d（在途 1 条 + 旁路保住的 %d 条）",
 			len(blocked.got), criticalBypassLimit+1, criticalBypassLimit)
 	}
-	// drop-oldest：最先被丢掉的是旁路里的 1 号，所以第一条旁路事件是 50 号之后。
 	if first, _ := blocked.got[1].Content.(int); first != total-criticalBypassLimit {
 		t.Errorf("旁路首条 = %d, want %d（drop-oldest 保新弃旧）", first, total-criticalBypassLimit)
 	}
 }
 
-// ---------- 生命周期 ----------
-
-// Shutdown 之后注册必须被拒绝：entryLoop 已经不再启动，
-// 静默收下只会让调用方以为订阅成功、然后永远收不到事件。
 func TestRegistrationAfterShutdownIsIgnored(t *testing.T) {
 	d := NewMessageDispatcher(8)
 	d.Shutdown()
@@ -445,8 +395,6 @@ func TestRegistrationAfterShutdownIsIgnored(t *testing.T) {
 	}
 }
 
-// Shutdown 时旁路里还压着的关键事件必须被排空交付 —— 否则用户已经答完的问题
-// 会在任务结束的那一刻凭空消失。
 func TestShutdownDrainsCriticalBypass(t *testing.T) {
 	d := NewMessageDispatcher(4)
 	c := &recConsumer{id: "drain-crit"}
@@ -455,7 +403,7 @@ func TestShutdownDrainsCriticalBypass(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		_ = d.Publish(newEvt(EventType("user_help_response"), i))
 	}
-	d.Shutdown() // 不 sleep，直接关：drainRemaining 负责收尾
+	d.Shutdown()
 
 	if got := c.count(); got != 30 {
 		t.Fatalf("Shutdown 后排空只交付了 %d/30 条关键事件", got)
@@ -468,10 +416,6 @@ func TestShutdownDrainsCriticalBypass(t *testing.T) {
 	}
 }
 
-// ---------- 丢弃日志限频 ----------
-
-// 满载丢弃的 warn 是每消费者 ≤1 条/秒：一个卡死的 WS 连接每秒能制造上万次丢弃，
-// 不限频就等于用日志把进程打死。
 func TestDropWarningIsRateLimited(t *testing.T) {
 	h := &countHandler{}
 	prev := slog.Default()
@@ -521,8 +465,6 @@ func (h *countHandler) WithGroup(string) slog.Handler      { return h }
 
 // ---------- Publisher ----------
 
-// app.go:531 每个任务都 SetDispatcher 重指全局 publisher。若赋值没生效，
-// 事件继续流向已死的旧 dispatcher —— 表现为界面永久停在上一轮。
 func TestPublisherSetDispatcherTakesEffect(t *testing.T) {
 	first := NewMessageDispatcher(8)
 	second := NewMessageDispatcher(8)
@@ -555,7 +497,6 @@ func TestPublisherSetDispatcherTakesEffect(t *testing.T) {
 	second.Shutdown()
 }
 
-// 带元数据的发布是授权回路（request_id）的载体：Metadata 必须原样传下去。
 func TestPublisherWithMetadata(t *testing.T) {
 	d := NewMessageDispatcher(8)
 	defer d.Shutdown()
@@ -579,7 +520,6 @@ func TestPublisherWithMetadata(t *testing.T) {
 	}
 }
 
-// dispatcher 为 nil 时发布必须是 no-op：Agent 在未装配事件总线时仍然要能跑完。
 func TestPublisherNilDispatcherIsNoOp(t *testing.T) {
 	p := NewMessagePublisher(nil)
 	if err := p.Publish("info", "x", "src"); err != nil {
@@ -588,7 +528,6 @@ func TestPublisherNilDispatcherIsNoOp(t *testing.T) {
 	if err := p.PublishWithMetadata("info", "x", "src", nil); err != nil {
 		t.Errorf("PublishWithMetadata with nil dispatcher = %v, want nil", err)
 	}
-	// PublishCompat 的忽略错误语义：nil 事件不 panic。
 	d := NewMessageDispatcher(4)
 	defer d.Shutdown()
 	d.PublishCompat(nil)

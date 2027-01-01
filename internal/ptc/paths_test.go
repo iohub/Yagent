@@ -49,7 +49,6 @@ func TestResolveCreatesHardenedTree(t *testing.T) {
 	if p.RealDir == "" {
 		t.Errorf("RealDir 应当非空")
 	}
-	// 逐级目录都必须是 0700 的真实目录。
 	for _, dir := range []string{
 		root,
 		filepath.Join(root, "u"+strconv.Itoa(os.Geteuid())),
@@ -147,7 +146,6 @@ func TestOpenNoFollowRejectsSymlinkAndHardlink(t *testing.T) {
 	}
 	_ = f.Close()
 
-	// 硬链接：Nlink 变 2 → 拒。
 	link := filepath.Join(p.Dir, "inventory_link.py")
 	if linkErr := os.Link(p.Script, link); linkErr != nil {
 		t.Fatalf("造硬链接：%v", linkErr)
@@ -157,7 +155,6 @@ func TestOpenNoFollowRejectsSymlinkAndHardlink(t *testing.T) {
 	}
 	_ = os.Remove(link)
 
-	// symlink 指向敏感文件 → 拒。
 	symlink := filepath.Join(p.Dir, "sneaky.py")
 	if symErr := os.Symlink(p.Script, symlink); symErr != nil {
 		t.Fatalf("造 symlink：%v", symErr)
@@ -206,7 +203,6 @@ func TestWriteFileAtomicCreates0600AndOverwrites(t *testing.T) {
 	if err != nil || string(got) != "b = 2\n" {
 		t.Errorf("覆盖后内容=%q err=%v", got, err)
 	}
-	// 临时文件不应残留。
 	entries, _ := os.ReadDir(p.Dir)
 	for _, ent := range entries {
 		if strings.Contains(ent.Name(), ".ptctmp") {

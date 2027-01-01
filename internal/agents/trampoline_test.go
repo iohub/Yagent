@@ -14,20 +14,8 @@ import (
 	"yagent/internal/plasma"
 )
 
-// 这组用例用**真 /bin/sh + 假 Python 脚本**打通 trampoline（设计稿 §8.1 的 T8/T9
-// 与 ADR-14 的补偿控制）：不依赖真 zipapp（P10 之前没有；真件的往返见
-// trampoline_python_test.go），也不需要 PATH 上有 python3。
 //
-// 每个用例都能死在一条具体契约上：
-//   - 序号对齐（llm_req_000 ↔ llm_resp_000）；
-//   - 编译失败 → diagnostics.json → --fix 重生成；
-//   - kill 之后超时生效且 workdir 被清理；
-//   - max_llm_calls 到上限就停（不是无限采样）；
-//   - ai_chunk 来自 Go 侧（StreamHandler 在驱动器的 LLM 调用里构造）。
 
-// shellWorkdirPreamble 按契约取 `--workdir` 的右值。
-// 位置无关（不写死第几个参数）：argv 顺序是 `generate [--resume] [--fix] --workdir W`，
-// 而假脚本要能在三种模式下复用同一段解析。
 const shellWorkdirPreamble = `
 WD=""
 prev=""
@@ -51,7 +39,6 @@ func writeFakePython(t *testing.T, body string) string {
 	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
 		t.Fatalf("写假 Python: %v", err)
 	}
-	// 0700：ExecSpawner 直接 exec 它，没有可执行位就是"启动失败"分支。
 	if err := os.Chmod(path, 0o700); err != nil {
 		t.Fatalf("chmod 假 Python: %v", err)
 	}
@@ -71,8 +58,6 @@ func assertNoWorkdirs(t *testing.T, base string) {
 	}
 }
 
-// fakeTrampolineEngine 是测试内的 llm.Engine：**主动**调用 StreamHandler，
-// 用来证明 ai_chunk 由 Go 侧产生（真 provider 的行为，scripted.Engine 不调 handler）。
 type fakeTrampolineEngine struct {
 	mu    sync.Mutex
 	calls int
@@ -111,7 +96,6 @@ func (e *fakeTrampolineEngine) callCount() int {
 	return e.calls
 }
 
-// recordingBus 记录事件类型与 payload，用来断言流式来自 Go 侧。
 type recordingBus struct {
 	mu       sync.Mutex
 	types    []string
@@ -160,8 +144,6 @@ func newTestTrampoline(t *testing.T, script string, engine llm.Engine, bus Event
 	return tr, base
 }
 
-// TestTrampoline_SamplingThenRespawnSequence 覆盖 ADR-14 的主路径：
-// exit 4 → Go 采样 → 写 llm_resp_000.json → respawn（--resume）→ exit 0 → 编译通过。
 func TestTrampoline_SamplingThenRespawnSequence(t *testing.T) {
 	script := writeFakePython(t, `
 if [ -f "$WD/llm_resp_000.json" ]; then
@@ -201,8 +183,6 @@ exit 4
 	assertNoWorkdirs(t, base)
 }
 
-// TestTrampoline_CompileFailureWritesDiagnosticsAndFixes 覆盖 ADR-11：
-// 一轮幻觉工具名 → diagnostics.json（含 PLS-101）→ --fix 重生成 → 合法 bundle。
 func TestTrampoline_CompileFailureWritesDiagnosticsAndFixes(t *testing.T) {
 	script := writeFakePython(t, `
 if [ -f "$WD/diagnostics.json" ]; then
@@ -243,15 +223,12 @@ exit 0
 	if res.Report.HasErrors() {
 		t.Fatalf("最终报告不该有 error: %v", res.Report.Text())
 	}
-	// 这条用例不请求 LLM：diagnostics → --fix 是"编译期反馈"，不是采样。
 	if engine.callCount() != 0 {
 		t.Fatalf("LLM 被调 %d 次，期望 0", engine.callCount())
 	}
 	assertNoWorkdirs(t, base)
 }
 
-// TestTrampoline_TimeoutKillsAndCleansWorkdir 是 ADR-14 的补偿控制原文：
-// "kill Python 后 Go 超时生效且 workdir 被清理"（§1.3 第 10 条）。
 func TestTrampoline_TimeoutKillsAndCleansWorkdir(t *testing.T) {
 	script := writeFakePython(t, "exec sleep 30\n")
 	tr, base := newTestTrampoline(t, script, &fakeTrampolineEngine{}, &recordingBus{})
@@ -274,7 +251,6 @@ func TestTrampoline_TimeoutKillsAndCleansWorkdir(t *testing.T) {
 	assertNoWorkdirs(t, base)
 }
 
-// TestTrampoline_MaxLLMCallsStopsRunaway 是 T9：Python 永远 exit 4 时必须停在上限。
 func TestTrampoline_MaxLLMCallsStopsRunaway(t *testing.T) {
 	script := writeFakePython(t, `
 N=$(cat "$WD/calls" 2>/dev/null || echo 0)
@@ -309,8 +285,6 @@ exit 4
 	assertNoWorkdirs(t, base)
 }
 
-// TestTrampoline_StreamingComesFromGoSide 是 ADR-14 断言④：
-// StreamHandler 在 Go 侧构造，所以 ai_chunk 进的是父进程 dispatcher。
 func TestTrampoline_StreamingComesFromGoSide(t *testing.T) {
 	script := writeFakePython(t, `
 if [ -f "$WD/llm_resp_000.json" ]; then
@@ -360,7 +334,6 @@ exit 4
 			t.Fatalf("事件 %d（%s）的 from = %q，期望 %q", i, types[i], from, metaTrampolineAgent)
 		}
 	}
-	// 逐块内容拼起来就是引擎写进去的那三块（证明 chunk 没被截断/改写）。
 	var joined strings.Builder
 	for i, typ := range types {
 		if typ != "ai_chunk" {
@@ -377,7 +350,6 @@ exit 4
 	}
 }
 
-// TestTrampoline_MissingDependencyNamesIt 覆盖装配错误：缺哪一件必须点名。
 func TestTrampoline_MissingDependencyNamesIt(t *testing.T) {
 	base := t.TempDir()
 	compiler := &plasma.Compiler{Palette: plasma.PlasmaPalette}
@@ -415,8 +387,6 @@ func TestTrampoline_MissingDependencyNamesIt(t *testing.T) {
 	}
 }
 
-// TestTrampoline_ElaborateDiagBecomesDiagnosticsFile：形态错误也要写成一份
-// Python 能读的诊断，而不是直接终止（否则 --fix 永远看不到原因）。
 func TestTrampoline_ElaborateDiagBecomesDiagnosticsFile(t *testing.T) {
 	script := writeFakePython(t, `
 if [ -f "$WD/diagnostics.json" ]; then
@@ -440,8 +410,6 @@ exit 0
 	}
 	assertNoWorkdirs(t, base)
 }
-
-// ── ExecSpawner（真实子进程）──
 
 func TestExecSpawner_ExitCodeAndStderr(t *testing.T) {
 	script := writeFakePython(t, "echo boom >&2\nexit 7\n")
@@ -519,7 +487,6 @@ func TestExecSpawner_MissingPkgFailsFast(t *testing.T) {
 }
 
 func TestExecSpawner_ArgvShape(t *testing.T) {
-	// 脚本把 argv 原样输出到 stderr；exit 7 让 ExecSpawner 把它带回 error。
 	script := writeFakePython(t, "echo \"ARGS:$*\" >&2\nexit 7\n")
 	dir := t.TempDir()
 	s := &ExecSpawner{Python: "/bin/sh", Pkg: script, KillGrace: 200 * time.Millisecond}
@@ -553,7 +520,6 @@ func TestTailBuffer_KeepsTailAndMarksTruncation(t *testing.T) {
 }
 
 func TestTailBuffer_WriteCountIsAlwaysFullLength(t *testing.T) {
-	// io.Writer 契约：返回的 n 必须是 len(p)，否则 os/exec 的 copy 会报短写。
 	b := newTailBuffer(4)
 	p := []byte("0123456789")
 	n, err := b.Write(p)

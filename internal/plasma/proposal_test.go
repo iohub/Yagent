@@ -14,16 +14,10 @@ import (
 	"yagent/internal/plasma"
 )
 
-// 提案的落盘契约（plasma/propose.py 写、Go 读并判决）。
 //
-// 最重要的一条在 TestSetProposalStatusLeavesPromptFilesUntouched：审批**只**改提案
-// JSON 的 status 字段，绝不改写任何 `*.prompt.md`。内建 Agent 的 prompt 与 Go 代码是
-// "改行为要同时改两处"的耦合（根 AGENTS.md §4），auto-apply 会把两者改成不一致 ——
-// 那种不一致编译得过、测试也绿，只在行为上慢慢漂。
 
 const proposalPromptBody = "你是一个什么都不做的 agent。\n"
 
-// writeProposal 造一份与 propose.py 同形的提案，返回它的路径。
 func writeProposal(t *testing.T, dir, id, status string, extra map[string]any) string {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -88,7 +82,6 @@ func TestListProposalsSortsAndMarksBroken(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "coding-broken.json"), []byte("{ 坏"), 0o600); err != nil {
 		t.Fatalf("write broken: %v", err)
 	}
-	// 非 .json 文件必须被忽略（propose.py 同时写一份 .md）。
 	if err := os.WriteFile(filepath.Join(dir, "coding-20261110T010000Z.md"), []byte("# x\n"), 0o600); err != nil {
 		t.Fatalf("write md: %v", err)
 	}
@@ -100,7 +93,6 @@ func TestListProposalsSortsAndMarksBroken(t *testing.T) {
 	if len(entries) != 3 {
 		t.Fatalf("条目数 = %d, want 3（两份好的一份坏的；.md 不算）: %+v", len(entries), entries)
 	}
-	// created_at 降序：新的在前。
 	if entries[0].ID != "repo-20261110T020000Z" {
 		t.Errorf("首条 = %q，want 最新的 repo 提案（按 created_at 降序）", entries[0].ID)
 	}
@@ -113,7 +105,6 @@ func TestListProposalsSortsAndMarksBroken(t *testing.T) {
 	}
 }
 
-// 目录不存在不是错误：还没跑过 propose 的机器上"还没有提案"是正确答案。
 func TestListProposalsMissingDir(t *testing.T) {
 	entries, err := plasma.ListProposals(filepath.Join(t.TempDir(), "nope"))
 	if err != nil {
@@ -124,8 +115,6 @@ func TestListProposalsMissingDir(t *testing.T) {
 	}
 }
 
-// 审批只改 status：其余字段（包括 Python 侧将来新加的未知字段）必须原样带过去。
-// 按 struct 回写会把未知字段全丢掉，而丢掉的字段没有任何报错。
 func TestSetProposalStatusOnlyChangesStatus(t *testing.T) {
 	dir := t.TempDir()
 	path := writeProposal(t, dir, "coding-20261110T010000Z", plasma.ProposalStatusPending,
@@ -144,7 +133,6 @@ func TestSetProposalStatusOnlyChangesStatus(t *testing.T) {
 	if got := string(after["status"]); got != `"approved"` {
 		t.Errorf("落盘的 status = %s, want \"approved\"", got)
 	}
-	// 除 status 外逐字段相同（键序无所谓，比的是值）。
 	delete(before, "status")
 	delete(after, "status")
 	if !reflect.DeepEqual(before, after) {
@@ -154,7 +142,6 @@ func TestSetProposalStatusOnlyChangesStatus(t *testing.T) {
 		t.Error("未知字段 future_field 被丢掉了")
 	}
 
-	// 落盘形态仍是 propose.py 的 2 空格缩进 + 结尾换行（人看 diff 时不抖）。
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read: %v", err)
@@ -164,7 +151,6 @@ func TestSetProposalStatusOnlyChangesStatus(t *testing.T) {
 	}
 }
 
-// 判决是终态：再判一次必须报错且**不改文件**（否则审计上无法回答"当初批的是什么"）。
 func TestSetProposalStatusRejectsNonPending(t *testing.T) {
 	dir := t.TempDir()
 	path := writeProposal(t, dir, "coding-20261110T010000Z", plasma.ProposalStatusApproved, nil)
@@ -190,8 +176,6 @@ func TestSetProposalStatusRejectsBadTarget(t *testing.T) {
 	}
 }
 
-// 最核心的一条：审批前后，任何 `*.prompt.md` 的字节都不许变。
-// 变异：让 SetProposalStatus 顺手写一次 prompt_path ⇒ 本用例立刻红。
 func TestSetProposalStatusLeavesPromptFilesUntouched(t *testing.T) {
 	dir := t.TempDir()
 	work := t.TempDir()
@@ -226,12 +210,10 @@ func TestSetProposalStatusLeavesPromptFilesUntouched(t *testing.T) {
 	}
 }
 
-// id 来自用户输入（`/proposals show <id>`）：必须挡住目录穿越。
 func TestProposalIDRejectsTraversal(t *testing.T) {
 	outside := t.TempDir()
 	dir := filepath.Join(outside, "proposals")
 	writeProposal(t, dir, "coding-20261110T010000Z", plasma.ProposalStatusPending, nil)
-	// 在提案目录之外放一份同名文件，穿越成功就能读到/改到它。
 	secret := filepath.Join(outside, "secret.json")
 	if err := os.WriteFile(secret, []byte(`{"status":"pending"}`), 0o600); err != nil {
 		t.Fatalf("write secret: %v", err)
@@ -250,7 +232,6 @@ func TestProposalIDRejectsTraversal(t *testing.T) {
 	}
 }
 
-// 符号链接一律拒：approve 会**写**这个文件，跟随链接等于让一次审批写到别处去。
 func TestSetProposalStatusRejectsSymlink(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(t.TempDir(), "real.json")

@@ -1,12 +1,6 @@
 package agents
 
-// resume_degrade_test.go — §10 G6：降级绝不静默。
 //
-// 这是整套恢复机制最容易被"测了个寂寞"的部分：只测"生产路径没降级"等于没测 ——
-// 删掉任何一条判据都不会有人发现，而后果是拿一个对不上号的上下文去重放，
-// 表现成"恢复之后 Agent 行为怪怪的"，比不能恢复难查一个数量级。
-// 所以这里给每条判据都配一个**能触发它**的夹具，并要求理由同时出现在
-// 返回值与报告正文里。
 
 import (
 	"context"
@@ -26,8 +20,6 @@ import (
 	"yagent/internal/pause"
 )
 
-// childFixture 写一份子 Agent 的 rollout：若干消息 + 一条检查点（指纹由读侧算）。
-// tamper 在检查点落盘之后改文件，用来造"损坏"的夹具。
 func childFixture(t *testing.T, delegationID string, msgs []llm.Message, mutate func(*memory.AgentCheckpoint), tamper func(path string)) string {
 	t.Helper()
 	w, err := memory.NewRolloutWriter("coding", "task-degrade-"+strings.ReplaceAll(t.Name(), "/", "_"), "degrade-test")
@@ -50,11 +42,6 @@ func childFixture(t *testing.T, delegationID string, msgs []llm.Message, mutate 
 		StopKind: memory.StopKindCancelled, AgentName: "coding",
 		Step: 3, MaxSteps: 10,
 	}
-	// 先补齐派生字段（消息数、指纹），**再**让夹具改坏它 —— 反过来的话
-	// FinalizeCheckpoint 会把 mutate 的改动原样盖回去，这个 fixture 就再也触发不了
-	// 判据 3 了（第一次跑就是这么发现的）。
-	// 用 writer 版本而不是 FinalizeCheckpoint(w.FilePath(), …)：它会先排干落盘队列，
-	// 少那一步算出来的就是"少几条记录"的指纹，判据 2 会抢在目标判据之前响。
 	filled, _ := w.FinalizeCheckpoint(cp)
 	if mutate != nil {
 		mutate(&filled)
@@ -72,9 +59,6 @@ func childFixture(t *testing.T, delegationID string, msgs []llm.Message, mutate 
 	return path
 }
 
-// degradeMessages 是"做完两步、第三步停在半路"的子会话账本。
-// 里面特意含一条成功的工具输出、一条错误输出、以及一个没有 output 的悬空调用，
-// 让报告的三段各有东西可抠。
 func degradeMessages() []llm.Message {
 	return []llm.Message{
 		{Role: llm.RoleSystem, Content: "Autonomous software engineering agent."},
@@ -87,20 +71,16 @@ func degradeMessages() []llm.Message {
 		{Role: llm.RoleTool, ToolCallID: "k2", ToolName: "search_replace_in_file", Content: "Error: match not unique"},
 		{Role: llm.RoleAssistant, Content: "retrying", ToolCalls: []llm.ToolCall{
 			{ID: "k3", Function: llm.FunctionCall{Name: "run_bash", Arguments: `{"command":"go test ./..."}`}}}},
-		// k3 没有 output：这就是"进行到一半"。
 	}
 }
 
-// 每条判据一个夹具。删掉实现里的任何一条，对应的子用例就会红。
 func TestDegradationIsNeverSilent(t *testing.T) {
 	healthy := childFixture(t, "call_ok", degradeMessages(), nil, nil)
 
 	cases := []struct {
-		name    string
-		stop    func(t *testing.T) DelegationStop
-		wantTag string
-		// wantReplayable 断言"可不可重放"这一半：只有理由没有结论，
-		// 判据 5 的 warn 分支就会被写成 block 也测不出来。
+		name           string
+		stop           func(t *testing.T) DelegationStop
+		wantTag        string
 		wantReplayable bool
 	}{
 		{
@@ -113,7 +93,6 @@ func TestDegradationIsNeverSilent(t *testing.T) {
 		{
 			name: "criterion2_digest_mismatch",
 			stop: func(t *testing.T) DelegationStop {
-				// 往文件尾部再补一条记录：消息序列变了，检查点里的指纹没变。
 				path := childFixture(t, "call_d", degradeMessages(), nil, func(p string) {
 					f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o644)
 					if err != nil {
@@ -220,7 +199,6 @@ func TestDegradationIsNeverSilent(t *testing.T) {
 			if !containsTag(reasons, tc.wantTag) {
 				t.Fatalf("reasons = %v, want one carrying %q", reasons, tc.wantTag)
 			}
-			// 理由必须能出现在交回 Director 的那份报告里，而不只是日志里。
 			report := degradedReport(stop, reasons)
 			if !strings.Contains(report, tc.wantTag) {
 				t.Errorf("报告里没有把降级理由带出来：%s\nreasons=%v", truncRunes(report, 400), reasons)
@@ -232,8 +210,6 @@ func TestDegradationIsNeverSilent(t *testing.T) {
 	}
 }
 
-// 健康夹具必须判成可重放，并且一条降级理由都没有。
-// 反向的一半同样要测：如果任何会话都会带上 degraded 标记，那这个标记就没有信息量。
 func TestHealthyStopReplaysWithoutDegradation(t *testing.T) {
 	repo := gitRepoWithCommit(t)
 	path := childFixture(t, "call_healthy", degradeMessages(), func(cp *memory.AgentCheckpoint) {
@@ -250,8 +226,6 @@ func TestHealthyStopReplaysWithoutDegradation(t *testing.T) {
 	}
 }
 
-// 报告的三段必须各自都从账本里抠到东西：已完成只认成功的输出、
-// 悬空的那步要单独列出、剩余计划原文照抄。
 func TestDegradedReportSectionsComeFromTheLedger(t *testing.T) {
 	path := childFixture(t, "call_sections", degradeMessages(), nil, nil)
 	stop := stopForChild(path)
@@ -277,13 +251,10 @@ func TestDegradedReportSectionsComeFromTheLedger(t *testing.T) {
 	}
 }
 
-// 判据 8：重放过程中委派失败 → 交回报告并说清原因，而不是把错误原样抛给 Director
-// （那会被它当成"委派失败"从而重做整段 —— §2 R1 就是这个形状）。
 func TestReplayFailureDegradesInsteadOfErroring(t *testing.T) {
 	a := newResumeTestDirector(t)
 	stop := stopForChild(childFixture(t, "call_fail", degradeMessages(), nil, nil))
 
-	// 让子 Agent 的模型直接失败：mockLLM 没配响应就报错。
 	a.CodingAgent.LLM = &mockLLM{responses: nil}
 
 	text, degraded := a.resumeDelegation(t.Context(), stop)
@@ -295,9 +266,6 @@ func TestReplayFailureDegradesInsteadOfErroring(t *testing.T) {
 	}
 }
 
-// C 层的落盘一半：降级报告必须同时是一张 status=degraded 的便签，
-// 并且 ref 要出现在交回 Director 的文本里 —— 没有 ref，下一次委派的 Agent
-// 只能重新调查，那份报告就成了一次性文本。
 func TestDegradedHandoffWritesDegradedNote(t *testing.T) {
 	a := newResumeTestDirector(t)
 	a.SetBoardScope("resume-note-board", "resume-note-task")
@@ -322,7 +290,6 @@ func TestDegradedHandoffWritesDegradedNote(t *testing.T) {
 	if !strings.Contains(note.Handoff.Degraded, "1:") {
 		t.Errorf("note 的 degraded 字段没有带上判据：%q", note.Handoff.Degraded)
 	}
-	// 正文是报告全文，不是摘要：便签存在的意义就是让下一个 Agent 不用重查。
 	if !strings.Contains(note.Body, "精确重放不可用") {
 		t.Errorf("便签正文不是报告全文：\n%s", truncRunes(note.Body, 200))
 	}
@@ -337,7 +304,6 @@ func noteRefFromText(text string) string {
 	return ""
 }
 
-// stopForChild 造一个指向某份子文件、其它字段都"正常"的落点。
 func stopForChild(path string) DelegationStop {
 	return DelegationStop{
 		ChildRolloutPath:    path,
@@ -351,8 +317,6 @@ func stopForChild(path string) DelegationStop {
 	}
 }
 
-// containsTag 判断是否有理由带着这个前缀。前缀而不是全文：
-// 全文会随措辞变化而红，前缀才是"这条判据有没有生效"的判据。
 func containsTag(reasons []string, tag string) bool {
 	for _, r := range reasons {
 		if strings.Contains(r, tag) {
@@ -362,8 +326,6 @@ func containsTag(reasons []string, tag string) bool {
 	return false
 }
 
-// gitRepoWithCommit 造一个有一次提交的小仓库并把工作目录切进去，
-// 这样 currentGitSHA() 才有确定答案（判据 5 要的是"当时 vs 现在"的对比）。
 func gitRepoWithCommit(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -404,7 +366,6 @@ func headSHA(t *testing.T, dir string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// dropRecordType 从文件里删掉某种类型的所有记录，用来模拟"这份文件没有检查点"。
 func dropRecordType(path, recordType string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -425,8 +386,6 @@ func dropRecordType(path, recordType string) {
 	}
 }
 
-// newResumeTestDirector 只要一个能跑 resumeDelegation 的门面：
-// 委派机器（delegateTo + createRolloutWriter）必须是真实的，所以走全链装配。
 func newResumeTestDirector(t *testing.T) *DirectorAgent {
 	t.Helper()
 	engine := newScripted(map[string][]scriptStep{"coding": {fixed(textResponse("resumed and done"))}})
@@ -436,15 +395,7 @@ func newResumeTestDirector(t *testing.T) *DirectorAgent {
 	return director
 }
 
-// 停住的委派**什么都不写**，所以 handoff.status 词表里没有 paused（§7.3）。
-//
-// 闸门 abandon 出来的是零值 result，落上去就是一张空正文的便签，而索引每轮从磁盘重扫，
-// 下一次委派的任务前缀里就会多出一条"什么结论都没有"的记录 —— 那正是便签存在目的的反面。
-// 反过来，真失败的委派必须留痕，所以两头都要断：只断前者，删掉整段 writeDelegateNote 都能通过。
 func TestAbandonedDelegationWritesNoNote(t *testing.T) {
-	// 便签根必须归这个 run 所有：下面那句"板上 0 张便签"是计数断言，而 board 目录
-	// 按名字复用 —— 上一次 run（-count=2/-count=3）留下的那张"真失败"便签会让它
-	// 恒不成立（根 AGENTS.md §11 坑 23）。
 	t.Setenv("YAGENT_NOTES_ROOT", t.TempDir())
 
 	a := newResumeTestDirector(t)

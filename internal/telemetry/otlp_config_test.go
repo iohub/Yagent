@@ -1,11 +1,6 @@
 package telemetry
 
-// otlp_config_test.go — M1 配置面（docs/otel-remote-export-design.md §6.1/§6.2/§6.3/§9）：
-// endpoint 优先级与路径归一、INSECURE 补 scheme、headers 解析与 signal 级覆盖、timeout、
-// compression、resource 属性优先级，以及 mode=otlp 的装配判定（无 endpoint → 退化为 local）。
 //
-// 夹具（clearOTelEnv 等）在 otlp_export_test.go：宿主上残留的 OTEL_* 会经 resolveConfig
-// 漏进断言，所以每个用例开头都先置空那 18 个变量。
 
 import (
 	"context"
@@ -14,8 +9,6 @@ import (
 	"time"
 )
 
-// TestResolveOTLPConfigEndpoint：通用 base 自动拼 /v1/traces|/v1/metrics；signal-specific
-// 原样使用且优先于通用 base；Config 显式字段优先于 env（§6.2/§6.3）。
 func TestResolveOTLPConfigEndpoint(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -87,8 +80,6 @@ func TestResolveOTLPConfigEndpoint(t *testing.T) {
 	}
 }
 
-// TestResolveOTLPConfigInsecureScheme：无 scheme 的 endpoint 按 INSECURE 补 http/https；
-// 已带 scheme 时 INSECURE 不生效（OTLP/HTTP 以 endpoint 的 scheme 为准，§6.1）。
 func TestResolveOTLPConfigInsecureScheme(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -116,8 +107,6 @@ func TestResolveOTLPConfigInsecureScheme(t *testing.T) {
 	}
 }
 
-// TestResolveOTLPConfigHeaders：..._HEADERS 的 k=v,k=v 解析（含值里带 '='）；signal 级
-// 变量非空时整组取代通用变量，否则沿用通用（§6.1）。
 func TestResolveOTLPConfigHeaders(t *testing.T) {
 	t.Run("通用 headers 解析出两个头并同时给两种信号", func(t *testing.T) {
 		clearOTelEnv(t)
@@ -166,7 +155,6 @@ func TestResolveOTLPConfigHeaders(t *testing.T) {
 	})
 }
 
-// TestParseKeyValues：k=v,k=v 的边界（空串、无 '=' 项、空键、值里带 '='、多余逗号）。
 func TestParseKeyValues(t *testing.T) {
 	cases := []struct {
 		name string
@@ -195,8 +183,6 @@ func TestParseKeyValues(t *testing.T) {
 	}
 }
 
-// TestResolveOTLPConfigTimeout 覆盖 §6.1 的 timeout：OTEL_EXPORTER_OTLP_TIMEOUT 是毫秒，
-// 默认 10000ms（exportTimeout），Config.Timeout 优先于 env，非法值回落默认。
 func TestResolveOTLPConfigTimeout(t *testing.T) {
 	clearOTelEnv(t)
 
@@ -216,7 +202,6 @@ func TestResolveOTLPConfigTimeout(t *testing.T) {
 	}
 }
 
-// TestResolveOTLPConfigCompression：只有显式 gzip 才压缩，其余（none/空/未知）一律不压缩。
 func TestResolveOTLPConfigCompression(t *testing.T) {
 	cases := []struct {
 		name string
@@ -242,9 +227,6 @@ func TestResolveOTLPConfigCompression(t *testing.T) {
 	}
 }
 
-// TestResolveResourceAttrsPriority：service.name 的生效顺序是
-// Config.ResourceAttrs > OTEL_SERVICE_NAME > OTEL_RESOURCE_ATTRIBUTES 的 service.name >
-// 默认 yagent；OTEL_RESOURCE_ATTRIBUTES 的其它键一律进 resource。
 func TestResolveResourceAttrsPriority(t *testing.T) {
 	t.Run("默认 service.name=yagent", func(t *testing.T) {
 		clearOTelEnv(t)
@@ -294,8 +276,6 @@ func TestResolveResourceAttrsPriority(t *testing.T) {
 	})
 }
 
-// TestResolveConfigModeAndOTLP：mode 取自 Config > env；未知 mode 静默降级 local；
-// otlp 分支才填 otlpConfig（local/off 时保持零值）。
 func TestResolveConfigModeAndOTLP(t *testing.T) {
 	clearOTelEnv(t)
 
@@ -324,11 +304,10 @@ func TestResolveConfigModeAndOTLP(t *testing.T) {
 	}
 }
 
-// TestInitOTLPWithoutEndpointFallsBackToLocal：YAGENT_TELEMETRY=otlp 但一个 endpoint 都没配 →
-// 不装配 exporter（§6.4：不报错、不 panic），本地落盘照旧，Enabled() 仍为 true。
 func TestInitOTLPWithoutEndpointFallsBackToLocal(t *testing.T) {
 	clearOTelEnv(t)
-	t.Setenv(envMode, "otlp") // 走 env 这条路（YAGENT_TELEMETRY=otlp），不是 Config.Mode
+	t.Setenv(envMode, "otlp")
+
 	dir := t.TempDir()
 	if err := Init(Config{Dir: dir}); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -362,8 +341,6 @@ func TestInitOTLPWithoutEndpointFallsBackToLocal(t *testing.T) {
 	}
 }
 
-// TestInitOTLPAttachesExporter：mode=otlp + 至少一个 endpoint → runtimeState 与 store 都挂上
-// 同一个 exporter，URL 从通用 base 拼出来。
 func TestInitOTLPAttachesExporter(t *testing.T) {
 	clearOTelEnv(t)
 	if err := Init(Config{Mode: "otlp", Dir: t.TempDir(), TraceEndpoint: "http://127.0.0.1:9/custom/traces"}); err != nil {

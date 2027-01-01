@@ -21,16 +21,8 @@ import (
 	"yagent/internal/toolspec"
 )
 
-// 本文件守的是"工具结果写入侧预算闸门"（[agent] tool_result_max_tokens）在子 Agent 循环里的
-// 表现：超预算要截断并带回 artifact 引用、0 要退回旧行为、落盘失败要保全文。
-// Director 侧的同名用例在 internal/agents/director/planner_tool_budget_test.go。
-
-// toolBudgetTestTokens 是这些用例共用的预算：小到逼得出截断，又大得装得下引用行。
 const toolBudgetTestTokens = 200
 
-// toolBudgetBigOutput 造一条"明显超预算"的工具输出。逐行带行号，比同字符重复更接近真实
-// 工具结果，也让 token 估算不至于因同字符压缩而失真。尾行的 "line 199:" 用来断言
-// "整段没进 messages"。
 func toolBudgetBigOutput(lines int) string {
 	var b strings.Builder
 	for i := 0; i < lines; i++ {
@@ -39,9 +31,6 @@ func toolBudgetBigOutput(lines int) string {
 	return b.String()
 }
 
-// requireArtifactID 取引用行里的 artifact id（复用 e2e_handoff_test.go 的 mustArtifactID
-// 与同一份 id 正则：引用行里的形态与 [Sub-Agent Result] 头部那条是同一种 ID）。
-// 取不到就直接判失败 —— 一句"被截断了"而没有取回路径的文本等于静默丢信息，这正是本批要堵的。
 func requireArtifactID(t *testing.T, text string) string {
 	t.Helper()
 	if !strings.Contains(text, "全文见 artifact: ") {
@@ -52,17 +41,10 @@ func requireArtifactID(t *testing.T, text string) string {
 
 func truncateForLog(s string) string { return truncateForFailure(s) }
 
-// readArtifactContinuedRe 匹配 read_artifact 对长单行给出的续读提示。
 var readArtifactContinuedRe = regexp.MustCompile(`\[continue with start_line=(\d+) start_col=(\d+)\]`)
 
-// readArtifactMoreRe 匹配 read_artifact 末行的翻页提示（还有 N 行没读）。
 var readArtifactMoreRe = regexp.MustCompile(`\[more: \d+ lines left; continue with start_line=(\d+)\]`)
 
-// readArtifactNextParams 从一页 read_artifact 输出里取下一页坐标；末页返回 nil。
-//
-// 优先 [continue with start_line=X start_col=Y]（本页第一行被截断、这一行还没读完），
-// 其次 [more: ... start_line=X]（下一行）。两者同时出现时先续完当前行 —— [more:]
-// 指的是本页最后一行之后的行号，跳过当前行的剩余部分就再也取不回来了。
 func readArtifactNextParams(id, page string) map[string]interface{} {
 	if m := readArtifactContinuedRe.FindStringSubmatch(page); m != nil {
 		line, _ := strconv.Atoi(m[1])
@@ -83,12 +65,6 @@ func readArtifactNextParams(id, page string) map[string]interface{} {
 	return nil
 }
 
-// readArtifactAll 照 read_artifact 自己给的续读提示翻页（start_line / start_col / [more:]），
-// 把各页输出拼起来 —— 这就是模型取回被截断工具输出全文的路径。
-//
-// 单行 JSON 工具输出（list_dir 正是这种）一行几万 rune，read_artifact 一次最多展示
-// 4000 rune；没有 start_col 续读的话尾部永远取不回来，截断文本里那句"全文见 artifact"
-// 就成了一句取不回的承诺。token 预算生效后，多行正文也会被 [more:] 分页，同样照它翻。
 func readArtifactAll(t *testing.T, id string) string {
 	t.Helper()
 	var b strings.Builder
@@ -105,7 +81,6 @@ func readArtifactAll(t *testing.T, id string) string {
 	}
 }
 
-// toolMessageContent 取该工具在 history 里的那条 tool 消息正文。
 func toolMessageContent(t *testing.T, history []llm.Message, toolName string) string {
 	t.Helper()
 	for _, m := range history {
@@ -123,7 +98,6 @@ func TestToolOutputBudget(t *testing.T) {
 		t.Fatalf("夹具失效：EstimateTokens(大输出) = %d，要远超预算 %d 才测得出截断", got, toolBudgetTestTokens)
 	}
 
-	// newBudgetCfg 造一条"一步工具调用 + 一步收尾"的运行配置。
 	newBudgetCfg := func(adapter *tools.Adapter, toolName string, budget int) ExecutorConfig {
 		return ExecutorConfig{
 			SystemPrompt: "test",
@@ -161,7 +135,6 @@ func TestToolOutputBudget(t *testing.T) {
 		if got := tokenutil.EstimateTokens(content); got > toolBudgetTestTokens*3/2 {
 			t.Errorf("截断后 tokens = %d, want ≤ %d（预算 %d）", got, toolBudgetTestTokens*3/2, toolBudgetTestTokens)
 		}
-		// 全文确实落了盘：不是只写了个取不回来的 id。
 		full, err := artifact.DefaultStore().LoadFullText(director.ComputeProjectID(currentProjectPath()), id)
 		if err != nil {
 			t.Fatalf("按引用取回 artifact 全文失败: %v", err)
@@ -195,7 +168,6 @@ func TestToolOutputBudget(t *testing.T) {
 	})
 
 	t.Run("artifact落盘失败时保留全文", func(t *testing.T) {
-		// 让根目录压根建不出来（父路径是个普通文件）→ MkdirAll 失败 → Save 返回 error。
 		blocker := filepath.Join(t.TempDir(), "not-a-dir")
 		if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
 			t.Fatalf("写阻断文件: %v", err)
@@ -257,10 +229,6 @@ func TestToolOutputBudget(t *testing.T) {
 	})
 }
 
-// TestArtifactRoundTrip 截断文本里的引用必须能用**现有读取路径**找回全文：落盘与读取两侧的
-// projectID 算法只要差一个字符，模型拿到的就是 "artifact not found" —— 一份写了取回路径却取
-// 不回来的输出比不写更糟。所以这里走真正的 read_artifact handler（它自己算 projectID），
-// 而不是照着落盘时的 projectID 再读一遍（那样等于把同一份错算抄两遍，永远发现不了）。
 func TestArtifactRoundTrip(t *testing.T) {
 	t.Setenv("YAGENT_ARTIFACT_ROOT", t.TempDir())
 	t.Setenv("YAGENT_ARTIFACT_DISABLE", "")
@@ -295,8 +263,6 @@ func TestArtifactRoundTrip(t *testing.T) {
 		t.Errorf("read_artifact 翻页取回的正文不含尾行（截断把信息丢了？）：%s", truncateForLog(out))
 	}
 
-	// 全文一致性：artifact 里存的就是工具当时返回的那一整段，而不是被截断版。
-	// 工具结果经 Adapter.Call 的 json.Marshal 落到文本，所以比对的是转义后的形态。
 	full, err := artifact.DefaultStore().LoadFullText(director.ComputeProjectID(currentProjectPath()), id)
 	if err != nil {
 		t.Fatalf("LoadFullText: %v", err)
@@ -310,9 +276,6 @@ func TestArtifactRoundTrip(t *testing.T) {
 	}
 }
 
-// TestToolResultBudgetDefaultAgrees 钉住"缺省 4000"只有一个值在两个包之间漂不动：
-// config 的 [agent] 缺省值与 toolresult 包的构造默认值必须同值（与 exit_payload.go 的
-// 两份常量同一套做法 —— 两边各自演化时两边单测都是绿的）。
 func TestToolResultBudgetDefaultAgrees(t *testing.T) {
 	if config.DefaultToolResultMaxTokens != toolresult.DefaultMaxTokens {
 		t.Errorf("config.DefaultToolResultMaxTokens = %d, toolresult.DefaultMaxTokens = %d —— 必须同值",
@@ -324,11 +287,6 @@ func TestToolResultBudgetDefaultAgrees(t *testing.T) {
 	}
 }
 
-// TestToolResultBudgetExemptDeclaredOnSpec 钉住"哪些工具的结果不进闸门"是 Spec 声明驱动的：
-// read_artifact / read_note（分页读取器）在 specs.go 的 registerContextSpecs 里声明
-// ResultBudgetExempt，闸门只查 toolspec.ResultBudgetExempt —— 不是 toolresult 包里一份
-// 按名字硬编码的名单（那正是 check_no_manual_lookup.sh 要堵的口子）。
-// agent_exit 的豁免另有理由（结构化交接载荷要被 JSON 解析），仍按名字判定，这里一并钉住。
 func TestToolResultBudgetExemptDeclaredOnSpec(t *testing.T) {
 	for _, name := range []string{"read_artifact", "read_note"} {
 		if !toolspec.ResultBudgetExempt(name) {
@@ -344,7 +302,6 @@ func TestToolResultBudgetExemptDeclaredOnSpec(t *testing.T) {
 		t.Error("未注册的名字必须返回 false（fail-safe：照常走闸门）")
 	}
 
-	// 声明必须真的驱动闸门：同样超预算的文本，分页读取器原样通过，list_notes 被截断。
 	gate := toolresult.Gate{MaxTokens: toolBudgetTestTokens, Agent: "coding", ProjectID: "p"}
 	big := toolBudgetBigOutput(200)
 	for _, name := range []string{"read_artifact", "read_note", "agent_exit"} {
@@ -357,13 +314,6 @@ func TestToolResultBudgetExemptDeclaredOnSpec(t *testing.T) {
 	}
 }
 
-// TestTruncationNotePtcHint 钉住截断标记末尾那行 ptc_run 建议的三件事：
-//
-//  1. 只有 Spec.Callers 含 CallerProgrammatic 的工具（5 个只读证据）才提示 —— 对 run_bash /
-//     写类工具 / delegate_* 说"去写脚本"是许一个脚本做不到的做法，比不说更糟；
-//  2. 出现时**恰好一行**、紧贴末尾（排在引用行之后），并且算进了 keep 预算（提交总长不越界）；
-//  3. Gate.PtcHint 为 false（零值）时标记文本与改动前**逐字节相同** —— 不开 PTC 的世界里
-//     一次截断的输出不该多出一个字节。
 func TestTruncationNotePtcHint(t *testing.T) {
 	big := toolBudgetBigOutput(200)
 	plain := toolresult.Gate{MaxTokens: toolBudgetTestTokens, Agent: "coding", ProjectID: "p"}
@@ -387,7 +337,6 @@ func TestTruncationNotePtcHint(t *testing.T) {
 		}
 	}
 
-	// 脚本调不到的工具（含未注册名字：fail-safe 一律不说）一个字节都不加。
 	for _, name := range []string{
 		"run_bash", "create_file", "search_replace_in_file", "delete_file",
 		"delegate_coding", "load_tool", "browser_navigate", "never_registered_tool",
@@ -397,12 +346,10 @@ func TestTruncationNotePtcHint(t *testing.T) {
 		}
 	}
 
-	// 默认零值 = 既有行为：标记文本就是 TruncationNote 的输出，一个字不多。
 	res := plain.Apply("read_file", "c3", big)
 	if strings.Contains(res.Text, "ptc_run") {
 		t.Errorf("PtcHint=false 时仍出现 ptc_run 字样：%q", tail(res.Text, 260))
 	}
-	// 这个 Gate 没有 Store → 走"artifact 存储不可用"那一支，标记文本可以逐字算出。
 	wantNote := toolresult.TruncationNote("", tokenutil.EstimateTokens(big), toolBudgetTestTokens)
 	if !strings.HasSuffix(res.Text, wantNote) {
 		t.Errorf("PtcHint=false 的标记文本变了（必须与改动前逐字节相同）\n got 结尾: %q\nwant 结尾: %q",
@@ -410,10 +357,6 @@ func TestTruncationNotePtcHint(t *testing.T) {
 	}
 }
 
-// TestToolResultGatePtcHintFollowsGuidanceGate 钉住 Gate.PtcHint 的**来源**：它不是配置
-// 开关，而是与 system prompt 里 PTC 指导段同一个闸门（ptcGuidanceApplies —— 画像 ∈
-// {coding,repo} 且此刻工具面上真有 ptc_run）。用同一张"确实暴露 ptc_run"的工具面只换
-// 画像名：判据一旦分家，就会出现"prompt 教了但截断不提示"或"提示了但模型没有 ptc_run"。
 func TestToolResultGatePtcHintFollowsGuidanceGate(t *testing.T) {
 	requirePtcRuntime(t)
 	usePTCConfig(t, true, true)
@@ -441,7 +384,6 @@ func TestToolResultGatePtcHintFollowsGuidanceGate(t *testing.T) {
 		}
 	}
 
-	// 画像对、但工具面上没有 ptc_run（PTC 关了 / python3 缺失）→ 不置位。
 	usePTCConfig(t, false, true)
 	disabled := guidanceSurface(t, toolspec.ProfileCoding, true)
 	if surfaceHas(disabled, "ptc_run") {
@@ -450,16 +392,11 @@ func TestToolResultGatePtcHintFollowsGuidanceGate(t *testing.T) {
 	if gateFor("coding", disabled).PtcHint {
 		t.Error("工具面上没有 ptc_run 时 PtcHint 必须为 false")
 	}
-	// 零值 ExecutorConfig（没有工具面）→ 不置位。
 	if gateFor("coding", nil).PtcHint {
 		t.Error("Surface 为 nil 时 PtcHint 必须为 false")
 	}
 }
 
-// TestTruncatedReadFileCarriesPtcHintInLoop 是这条提示的端到端版本：真工具面（ProfileCoding、
-// 暴露 ptc_run、装配真的 Files）+ 真 read_file + 真 OpenAI 循环。模型读一个超预算的大文件，
-// 落账进 messages 的那条 tool 消息里必须**恰好一次**出现那行 ptc_run 建议 —— 断言看的是
-// 模型真的收到的文本，不是 Gate 的中间变量。
 func TestTruncatedReadFileCarriesPtcHintInLoop(t *testing.T) {
 	requirePtcRuntime(t)
 	usePTCConfig(t, true, true)

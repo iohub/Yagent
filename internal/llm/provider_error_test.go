@@ -11,23 +11,17 @@ import (
 	"github.com/openai/openai-go/v3"
 )
 
-// anthropicSampleErr 走引擎真实入口（parseErrorResponse）解析一份真实的 Anthropic 错误响应，
-// 而不是手搓错误类型 —— 判定要覆盖"响应体 → 结构化错误"这一段。
 func anthropicSampleErr(t *testing.T, status int, body string) error {
 	t.Helper()
 	resp := &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}
 	return (&AnthropicEngine{}).parseErrorResponse(resp)
 }
 
-// TestIsContextLengthExceeded 钉住"上下文超长"的判定口径：状态码 + 特征两者都要命中。
-// 普通 400（鉴权失败、参数错误）与 429/5xx 一律不许判成超长 —— 误判会让 Director
-// 白白做一次 90 秒的紧急摘要压缩，还把上下文压掉。
 func TestIsContextLengthExceeded(t *testing.T) {
 	anthTooLong := `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 213456 tokens > 200000 maximum"}}`
 	anthAuth := `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`
 	anthPlain := `<html><body>413 Request Entity Too Large</body></html>`
 
-	// OpenAI SDK 的 Error() 会解引用 Request/Response，这些样例只喂给判定函数（不调 Error()）。
 	openaiTooLong := &openai.Error{
 		StatusCode: 400, Code: "context_length_exceeded", Type: "invalid_request_error",
 		Message: "This model's maximum context length is 128000 tokens. However, your messages resulted in 130500 tokens.",
@@ -66,8 +60,6 @@ func TestIsContextLengthExceeded(t *testing.T) {
 	}
 }
 
-// TestAnthropicParseErrorResponseKeepsWording 钉住结构化改造没有改文案：
-// ProviderHTTPError.Error() 必须与改动前的 fmt.Errorf 逐字一致（日志与取证都读它）。
 func TestAnthropicParseErrorResponseKeepsWording(t *testing.T) {
 	body := `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 213456 tokens > 200000 maximum"}}`
 	err := anthropicSampleErr(t, 400, body)

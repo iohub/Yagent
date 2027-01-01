@@ -1,4 +1,3 @@
-// Package director 的 Planner.Run 单测：注入 fake LLM/ToolRunner/Publisher 与真实 thinklink.Store，不依赖 DirectorAgent。
 package director
 
 import (
@@ -13,7 +12,6 @@ import (
 	"yagent/internal/thinklink"
 )
 
-// fakePlannerLLM 按序返回预设响应，序列耗尽后重复最后一个（max_steps 场景需持续工具调用）。
 type fakePlannerLLM struct {
 	steps    []fakeLLMStep
 	idx      int
@@ -63,8 +61,6 @@ func toolCallResp(id, name, args string) *llm.Response {
 	}}}
 }
 
-// fakePlannerTools 的 state 非 nil 时模拟门面 Tools 包装闭包的委派检测语义
-// （提醒控制流只读 state，它在 planner_delegate.go）：delegate_* 调用更新 HasDelegated/DelegationAttempts/PendingSubAgentMemory。
 type fakePlannerTools struct {
 	state   *RunState
 	calls   []fakeToolCall
@@ -73,10 +69,8 @@ type fakePlannerTools struct {
 }
 
 type fakeToolCall struct {
-	Name string
-	Args string
-	// CallID 是 planner 递过来的 tool_call_id。恢复侧全靠它（delegation_id 的源头），
-	// 所以假实现必须把它原样记下来，测试才可能发现"传了个空串"这种回归。
+	Name   string
+	Args   string
 	CallID string
 }
 
@@ -124,16 +118,10 @@ func (p *fakePlannerPublisher) hasEvent(name string) bool {
 	return false
 }
 
-// newState 构造 per-run 状态（HasDelegated 模拟门面 Tools 包装闭包更新后的值）。
 func newState(hasDelegated bool) *RunState {
 	return &RunState{HasDelegated: hasDelegated}
 }
 
-// newTestPlanner 用真实 thinklink.Store 作 Journal、固定 system prompt。
-// pub/journal 取接口类型而不是具体指针：传 nil 字面量时接口才是真 nil
-// （具体类型指针装箱后产生 typed-nil，使 p.cfg.Publisher != nil 误判为 true）。
-// eng 同理取 LLMClient 接口：包内另有一批按调用序号投递 steering 的 fake 要接进来
-// （planner_steer_test.go 的 steeringPlannerLLM 包装了 fakePlannerLLM）。
 func newTestPlanner(maxSteps int, state *RunState, eng LLMClient, tools *fakePlannerTools, pub EventPublisher, journal ThinklinkStore) *Planner {
 	return NewPlanner(PlannerConfig{
 		LLM:        eng,
@@ -146,7 +134,6 @@ func newTestPlanner(maxSteps int, state *RunState, eng LLMClient, tools *fakePla
 	}, state)
 }
 
-// userContentsAt 返回第 k 次请求（1-indexed）中 user 角色消息内容列表。
 func userContentsAt(t *testing.T, reqs [][]llm.Message, k int) []string {
 	t.Helper()
 	var out []string
@@ -158,7 +145,6 @@ func userContentsAt(t *testing.T, reqs [][]llm.Message, k int) []string {
 	return out
 }
 
-// toolMessagesAt 返回第 k 次请求（1-indexed）中 tool 角色消息（无则 Fatal）。
 func toolMessagesAt(t *testing.T, reqs [][]llm.Message, k int) []llm.Message {
 	t.Helper()
 	var out []llm.Message
@@ -178,8 +164,6 @@ func TestPlannerRunPlainTextExit(t *testing.T) {
 		{resp: toolCallResp("call-1", "delegate_sub_agent", `{"agent":"coder","task":"do it"}`)},
 		{resp: textResp("FINAL_ANSWER")},
 	}}
-	// tools 与 planner 共享同一 state：Run 开始会重置 HasDelegated=false，
-	// 须由 fake Tools 的 delegate_* 调用模拟门面包装闭包更新 HasDelegated=true。
 	tools := &fakePlannerTools{state: newState(false), results: map[string]string{"delegate_sub_agent": "DELEGATED_OK"}}
 	state := tools.state
 	pub := &fakePlannerPublisher{}
@@ -226,7 +210,6 @@ func TestPlannerRunPlainTextExit(t *testing.T) {
 	}
 }
 
-// TestPlannerRunAgentExit agent_exit 收尾返回固定文本 "Task completed successfully"，不提取 exit reason 参数。
 func TestPlannerRunAgentExit(t *testing.T) {
 	eng := &fakePlannerLLM{steps: []fakeLLMStep{{resp: toolCallResp("call-1", "agent_exit", `{"reason":"task done"}`)}}}
 	tools := &fakePlannerTools{}
@@ -305,7 +288,6 @@ func TestPlannerRunLLMError(t *testing.T) {
 	}
 }
 
-// TestPlannerRunForceDelegationReminder 未委派纯文本时前 3 次各注入一条 user 角色提醒，上限 3 后放行；提醒不写进 ConversationMemory。
 func TestPlannerRunForceDelegationReminder(t *testing.T) {
 	const (
 		forceMsg1 = "You must delegate an agent to complete the task. Do not reply with plain text — call a delegate_* tool now."
@@ -338,7 +320,6 @@ func TestPlannerRunForceDelegationReminder(t *testing.T) {
 	if len(eng.requests) != 4 {
 		t.Fatalf("LLM calls = %d, want 4", len(eng.requests))
 	}
-	// 第 2 次调用注入第 1 种文案；第 3/4 次注入第 2 种文案（末条 user 消息）
 	wantLast := map[int]string{2: forceMsg1, 3: forceMsg2, 4: forceMsg2}
 	for k, want := range wantLast {
 		uc := userContentsAt(t, eng.requests, k)
@@ -349,7 +330,6 @@ func TestPlannerRunForceDelegationReminder(t *testing.T) {
 	if uc := userContentsAt(t, eng.requests, 1); len(uc) != 1 || uc[0] != "DELEGATE_TASK" {
 		t.Errorf("request #1 user messages = %v, want only original input", uc)
 	}
-	// 提醒不写入 mem：mem 仅 1 条 human + 4 条 assistant
 	msgs := mem.GetMessages()
 	if len(msgs) != 5 {
 		t.Fatalf("mem messages = %d, want 5", len(msgs))
@@ -361,7 +341,6 @@ func TestPlannerRunForceDelegationReminder(t *testing.T) {
 	}
 }
 
-// TestPlannerRunToolResultBackfill 工具结果以 RoleTool 消息（含 ToolCallID/ToolName）回填进下一次 LLM 请求。
 func TestPlannerRunToolResultBackfill(t *testing.T) {
 	eng := &fakePlannerLLM{steps: []fakeLLMStep{
 		{resp: toolCallResp("call-7", "echo_tool", `{"input":"hello"}`)},
@@ -436,8 +415,6 @@ func TestPlannerRunPromptBuilderError(t *testing.T) {
 	}
 }
 
-// TestPlannerRunZeroMaxSteps MaxSteps=0 时不调用 LLM 直接返回 max_steps，
-// Steps 与 state.Step 均为 0。
 func TestPlannerRunZeroMaxSteps(t *testing.T) {
 	eng := &fakePlannerLLM{}
 	state := newState(false)
@@ -456,10 +433,6 @@ func TestPlannerRunZeroMaxSteps(t *testing.T) {
 	}
 }
 
-// ─── 终止事件落盘断点状态（B1）───────────────────────────────────────────────
-
-// 恢复侧 RolloutInfo.FinishState() 以 stop_reason 为主判据，缺字段就会把中断会话误判为已完成，
-// TUI 因此不再提示断点续跑——所以这里按真实 writer/reader 往返断言，而非只查 PlanResult。
 func TestPlannerRunPersistsRunState(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -519,7 +492,6 @@ func TestPlannerRunPersistsRunState(t *testing.T) {
 				t.Errorf("StopReason = %q, want %q", res.StopReason, tt.wantStopReason)
 			}
 
-			// Run 内的 defer 已 Close；此处直接读回文件。
 			_, info, err := memory.ReadRolloutMemory(path, memory.RolloutReadOptions{})
 			if err != nil {
 				t.Fatalf("ReadRolloutMemory() error = %v", err)
@@ -546,8 +518,6 @@ func TestPlannerRunPersistsRunState(t *testing.T) {
 	}
 }
 
-// TestPlannerRunAbortedPersistsReason llm_error 走 writeAborted：中止原因原样落盘，
-// 恢复侧 AbortReason 用于 TUI 的中断摘要展示。
 func TestPlannerRunAbortedPersistsReason(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	w, err := memory.NewRolloutWriter("director", "task-planner-abort", "planner-test")
@@ -582,14 +552,8 @@ func TestPlannerRunAbortedPersistsReason(t *testing.T) {
 	}
 }
 
-// TestPlannerRunSeedsHumanInputBeforeRebuildingMessages 本轮输入的落库与它的顺序：
-// Run 必须先 seedHumanInput、再构造 PromptInput 并从 memory 重建 messages，于是同一条输入
-// 只经 memory 进入模型视野一次；追问轮的输入同样要落库（两次 Run → 两条 human）。
-// 变异闸门：删掉 planner_run.go 的 seedHumanInput 调用 → 两轮之后的 memory 断言立刻红；
-// 把它挪到"从 memory 重建 messages"之后 → userContentsAt 那条红（模型看不到本轮输入）。
 func TestPlannerRunSeedsHumanInputBeforeRebuildingMessages(t *testing.T) {
 	var captured []PromptInput
-	// agent_exit 收尾：每轮只调一次 LLM，不触发强制委派重试，也不碰真实 provider。
 	newPlanner := func() (*Planner, *fakePlannerLLM) {
 		eng := &fakePlannerLLM{steps: []fakeLLMStep{
 			{resp: toolCallResp("call-exit", "agent_exit", `{"reason":"done"}`)},
@@ -606,7 +570,6 @@ func TestPlannerRunSeedsHumanInputBeforeRebuildingMessages(t *testing.T) {
 		}, newState(false)), eng
 	}
 
-	// 首轮：TUI 新任务用的就是这样一份空 memory（internal/tui/tui_tasks.go:87）。
 	mem := memory.NewConversationMemory(300)
 	p, eng := newPlanner()
 	if _, err := p.Run(context.Background(), PlanInput{Input: "FIRST_TURN", Mem: mem}); err != nil {
@@ -615,16 +578,13 @@ func TestPlannerRunSeedsHumanInputBeforeRebuildingMessages(t *testing.T) {
 	if len(captured) != 1 {
 		t.Fatalf("PromptInput 捕获 = %d 次, want 1", len(captured))
 	}
-	// PromptInput 只剩 Input：它是门面层构造 system prompt 时唯一能问到的本轮事实。
 	if captured[0].Input != "FIRST_TURN" {
 		t.Errorf("PromptInput.Input = %q, want FIRST_TURN", captured[0].Input)
 	}
-	// 落库不许顺手改掉送模型的 messages：本轮输入仍要在 message 里送到模型。
 	if uc := userContentsAt(t, eng.requests, 1); len(uc) != 1 || uc[0] != "FIRST_TURN" {
 		t.Errorf("request #1 user messages = %v, want only FIRST_TURN", uc)
 	}
 
-	// 次轮（同一任务追问）：输入照样要落库，上一轮的输入不许丢。
 	if _, err := p.Run(context.Background(), PlanInput{Input: "FOLLOW_UP", Mem: mem}); err != nil {
 		t.Fatalf("Run() follow-up error = %v", err)
 	}
@@ -644,7 +604,6 @@ func TestPlannerRunSeedsHumanInputBeforeRebuildingMessages(t *testing.T) {
 		t.Errorf("memory 里的 human 消息 = %v, want [FIRST_TURN FOLLOW_UP]（两轮输入都要落库）", humans)
 	}
 
-	// 没有 memory 时（老调用方，PlanInput.Mem == nil）不许 panic，本轮输入仍要单独送到模型。
 	captured = captured[:0]
 	p2, eng2 := newPlanner()
 	if _, err := p2.Run(context.Background(), PlanInput{Input: "NO_MEMORY"}); err != nil {
@@ -658,12 +617,6 @@ func TestPlannerRunSeedsHumanInputBeforeRebuildingMessages(t *testing.T) {
 	}
 }
 
-// TestPlannerRunDoesNotDuplicatePrewrittenHumanInput 钉住 http/WebUI 那条入口：它在提交任务
-// **之前**就把用户消息写进 memory 并立即落盘（internal/http/websocket.go:169，为了让断线/崩溃
-// 能从这份记忆恢复，那个预写不许动），于是 Run 里的 seedHumanInput 必须去重 —— 同一条输入落两遍
-// 的表现是模型看到重复提问，而压缩预算按两条算。
-// 变异闸门：去掉 seedHumanInput 的去重条件（无条件 AddHumanMessage）→ 第一个断言红；
-// 反过来把它整个删掉 → 追问轮那条断言红（本轮输入没落库）。
 func TestPlannerRunDoesNotDuplicatePrewrittenHumanInput(t *testing.T) {
 	var captured []PromptInput
 	eng := &fakePlannerLLM{steps: []fakeLLMStep{
@@ -680,7 +633,6 @@ func TestPlannerRunDoesNotDuplicatePrewrittenHumanInput(t *testing.T) {
 		LLMTimeout: 30 * time.Second,
 	}, newState(false))
 
-	// 复刻 websocket 路径：先 AddHumanMessage，再把同一份 memory 交给 Director。
 	mem := memory.NewConversationMemory(300)
 	mem.AddHumanMessage("HTTP_TASK")
 
@@ -700,16 +652,13 @@ func TestPlannerRunDoesNotDuplicatePrewrittenHumanInput(t *testing.T) {
 	if len(captured) != 1 {
 		t.Fatalf("PromptInput 捕获 = %d 次, want 1", len(captured))
 	}
-	// 预写不许顶掉去重：同一条输入在 memory 里只能出现一遍。
 	if got := humansOf(); len(got) != 1 || got[0] != "HTTP_TASK" {
 		t.Errorf("memory 里的 human 消息 = %v, want [HTTP_TASK]（同一条输入不许落两遍）", got)
 	}
-	// 去重不等于丢掉它：本轮输入仍必须出现在送给模型的 messages 里，且只出现一次。
 	if uc := userContentsAt(t, eng.requests, 1); len(uc) != 1 || uc[0] != "HTTP_TASK" {
 		t.Errorf("request #1 user messages = %v, want [HTTP_TASK]", uc)
 	}
 
-	// 同一任务的追问：本轮末尾不是同一条 human 了，必须照常落库。
 	if _, err := p.Run(context.Background(), PlanInput{Input: "HTTP_FOLLOW_UP", Mem: mem}); err != nil {
 		t.Fatalf("Run() http follow-up error = %v", err)
 	}
@@ -721,8 +670,6 @@ func TestPlannerRunDoesNotDuplicatePrewrittenHumanInput(t *testing.T) {
 	}
 }
 
-// TestPlannerRunWritesThinklinkEntries B4：journal 条目（user_input / thought_plan）
-// 必须随写 rollout，恢复侧据此重建 journal 视图而不必从消息块重解析。
 func TestPlannerRunWritesThinklinkEntries(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	w, err := memory.NewRolloutWriter("director", "task-thinklink", "planner-test")
@@ -752,8 +699,6 @@ func TestPlannerRunWritesThinklinkEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRolloutMemory() error = %v", err)
 	}
-	// 纯文本响应会触发强制委派重试，同一块可能按步记录多次（AddThoughtPlan 无去重，
-	// journal 语义如此），故断言形状而非精确条数。
 	if len(info.ThinklinkEntries) < 2 {
 		t.Fatalf("ThinklinkEntries len = %d, want >= 2 (user_input + thought_plan)", len(info.ThinklinkEntries))
 	}

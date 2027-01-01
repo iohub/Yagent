@@ -1,12 +1,6 @@
 package director
 
-// planner_telemetry_test.go — Planner.Run 根 span 与 MetricsCollector 转接的 hermetic 测试
-// （设计文档 §7 #1 / #6 / #7）。
 //
-// 断言的是**落到本地 jsonl 的真实记录**（Init(Dir=t.TempDir()) → 跑一轮 → Shutdown flush
-// → 读 *.jsonl），而不是内部方法被调了几次。遥测是进程级单例，本文件不写 t.Parallel()；
-// main_test.go 的 TestMain 已把默认模式设成 off，这里用 Init 的显式字段覆盖它
-// （Init 的显式字段优先于环境变量）。
 
 import (
 	"context"
@@ -21,7 +15,6 @@ import (
 	"yagent/internal/telemetry/genai"
 )
 
-// setupDirectorTelemetry 把全局遥测指到 t.TempDir()（local 模式），并注册 Cleanup 兜底关停。
 func setupDirectorTelemetry(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -32,7 +25,6 @@ func setupDirectorTelemetry(t *testing.T) string {
 	return dir
 }
 
-// readDirectorTelemetryLines 把 dir 下全部 *.jsonl 逐行解析（读之前必须先 Shutdown flush）。
 func readDirectorTelemetryLines(t *testing.T, dir string) []map[string]any {
 	t.Helper()
 	lines, err := telemetry.ReadTraceLines(dir)
@@ -45,7 +37,6 @@ func readDirectorTelemetryLines(t *testing.T, dir string) []map[string]any {
 	return lines
 }
 
-// findDirectorSpan 找第一条指定名字的 span 行（返回 span 载荷）。
 func findDirectorSpan(t *testing.T, lines []map[string]any, name string) map[string]any {
 	t.Helper()
 	for _, l := range lines {
@@ -64,7 +55,6 @@ func findDirectorSpan(t *testing.T, lines []map[string]any, name string) map[str
 	return nil
 }
 
-// findDirectorMetric 找第一条指定名字的 metric 行（返回 metric 载荷）。
 func findDirectorMetric(t *testing.T, lines []map[string]any, name string) map[string]any {
 	t.Helper()
 	for _, l := range lines {
@@ -83,8 +73,6 @@ func findDirectorMetric(t *testing.T, lines []map[string]any, name string) map[s
 	return nil
 }
 
-// TestPlannerRunRootInvokeAgentSpan：一次成功运行 → 一条 root invoke_agent director span，
-// 带 conversation.id / invocation.root=true / 两个 step event，且**不写** request.model。
 func TestPlannerRunRootInvokeAgentSpan(t *testing.T) {
 	dir := setupDirectorTelemetry(t)
 
@@ -131,13 +119,10 @@ func TestPlannerRunRootInvokeAgentSpan(t *testing.T) {
 	if got, _ := attrs[genai.AttrAgentInvocationRoot].(bool); !got {
 		t.Errorf("%s = %v, want true", genai.AttrAgentInvocationRoot, attrs[genai.AttrAgentInvocationRoot])
 	}
-	// 硬约束（§6 要点 5）：Director 走三档路由，根 span 绝不写 request.model。
 	if v, has := attrs[genai.AttrRequestModel]; has {
 		t.Errorf("%s 不该出现在 root span 上，got %v", genai.AttrRequestModel, v)
 	}
 
-	// step 级信息走 span event：两轮（委派 + 纯文本收尾）→ step 0 与 step 1。
-	// step 是整型属性：信封的 intValue 解回来是 int64（旧 NDJSON 逐行 parse 是 float64）。
 	events, ok := sp["events"].([]any)
 	if !ok {
 		t.Fatalf("span 缺 events: %v", sp)
@@ -160,7 +145,6 @@ func TestPlannerRunRootInvokeAgentSpan(t *testing.T) {
 		}
 	}
 
-	// 指标：invoke_agent.duration 带 agent.name=director。
 	dur := findDirectorMetric(t, lines, genai.MetricInvokeAgentDuration)
 	if v, _ := dur["value"].(float64); v < 0 {
 		t.Errorf("%s value = %v, want >= 0", genai.MetricInvokeAgentDuration, dur["value"])
@@ -171,8 +155,6 @@ func TestPlannerRunRootInvokeAgentSpan(t *testing.T) {
 	}
 }
 
-// TestPlannerRunSpanErrorStatus：LLM 报错收尾 → root span 的 status=error（defer 里的
-// SetError 必须早于 End，否则记录已经封存）。
 func TestPlannerRunSpanErrorStatus(t *testing.T) {
 	dir := setupDirectorTelemetry(t)
 
@@ -195,8 +177,6 @@ func TestPlannerRunSpanErrorStatus(t *testing.T) {
 	}
 }
 
-// TestMetricsCollectorForwardsToTelemetry：旧 map 累计保留（§7 #7），并且额外喂一次
-// telemetry meter（§7 #6/#7 的"转接"）；enabled=false 时两条路都不写。
 func TestMetricsCollectorForwardsToTelemetry(t *testing.T) {
 	dir := setupDirectorTelemetry(t)
 
@@ -221,8 +201,6 @@ func TestMetricsCollectorForwardsToTelemetry(t *testing.T) {
 	}
 }
 
-// TestMetricsCollectorDisabledForwardsNothing：enabled=false 的早退语义不变 ——
-// 旧 map 不写，telemetry meter 也不喂。
 func TestMetricsCollectorDisabledForwardsNothing(t *testing.T) {
 	dir := setupDirectorTelemetry(t)
 

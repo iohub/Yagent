@@ -5,25 +5,13 @@ import (
 	"testing"
 )
 
-// 第二批 i18n 闸门：命令响应与帮助（`:profile` / `/plasma` / `/proposals` + 命令分发与技能）。
 //
-// 第一批只覆盖了斜杠补全面板（见 tui_completion_i18n_test.go）。这一批把"命令的响应文案
-// 与帮助块"从硬编码中文搬进 i18n.go 的目录 —— 英文是默认语言，写死中文的后果是英文界面
-// 里整块帮助与所有报错都是中文。这里的两个测试分别钉住：
-//  1) 每个新键在 langMap 的**每一档**语言下都有非空译文（缺一条就会在界面上渲染出
-//     [Missing translation: …]，不能等到有人截图才发现）；
-//  2) 帮助块与响应确实跟着当前语言走，而不是还留着第二份写死的字面量。
 
-// commandI18nKeys 是本批新增的全部键，**手工列清单**而不是反射扫 translations：
-// 目录里有些字段在某档语言下是合法空串（例如 TaskDescPlaceholder），一刀切的反射断言
-// 会在那些无关字段上误报。键名沿用第一批"按命令分组"的口径。
 var commandI18nKeys = []string{
-	// 命令分发与 `/name` 技能执行（tui_update_commands.go）
 	"UnknownCommand",
 	"SkillNotEnabled",
 	"SkillNotFound",
 	"SkillRunning",
-	// `:profile` / `/profile`（tui_profile.go）
 	"ProfileListFailed",
 	"ProfileNoneAvailable",
 	"ProfileInvalidName",
@@ -33,7 +21,6 @@ var commandI18nKeys = []string{
 	"ProfileSaveFailed",
 	"ProfileSwitchedBack",
 	"ProfileSwitched",
-	// `/plasma`（tui_plasma.go）
 	"PlasmaHelp",
 	"PlasmaUsageExplain",
 	"PlasmaUsagePromote",
@@ -57,7 +44,6 @@ var commandI18nKeys = []string{
 	"PlasmaPromoteFailed",
 	"PlasmaIndexUpdateFailed",
 	"PlasmaPromoteRenderFailed",
-	// `/proposals`（tui_proposals.go）
 	"ProposalsHelp",
 	"ProposalsUsageShow",
 	"ProposalsUsageDecide",
@@ -85,8 +71,6 @@ var commandI18nKeys = []string{
 	"ProposalsFailed",
 }
 
-// TestCommandI18nKeysResolveInEveryLanguage 本批每个键在每一档语言下都必须有非空译文。
-// 语言清单直接从 langMap 取 —— 以后加第三档语言不用改这里，缺译文会自己红。
 func TestCommandI18nKeysResolveInEveryLanguage(t *testing.T) {
 	if len(langMap) < 2 {
 		t.Fatalf("langMap 只有 %d 档语言，中英两档都该在", len(langMap))
@@ -112,8 +96,6 @@ func TestCommandI18nKeysResolveInEveryLanguage(t *testing.T) {
 	}
 }
 
-// TestCommandHelpBlocksFollowLanguage 两块帮助（`/plasma` 与 `/proposals help`）必须整块
-// 跟着当前语言走：整块是一个 i18n 键，所以"只翻了一半"这种表现会当场显形。
 func TestCommandHelpBlocksFollowLanguage(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -166,8 +148,6 @@ func TestCommandHelpBlocksFollowLanguage(t *testing.T) {
 	}
 }
 
-// TestCommandResponsesFollowLanguage 命令响应（未知命令 / 未知子命令 / 用法提示）必须
-// 跟着当前语言走。这些响应只写 infoMsg，不落盘，所以不需要隔离 HOME。
 func TestCommandResponsesFollowLanguage(t *testing.T) {
 	cases := []struct {
 		name string

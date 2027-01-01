@@ -32,7 +32,6 @@ func TestTelemetryContentDialog_SpaceSelectsAndPersists(t *testing.T) {
 	if d.Selected != "ref" || !d.Persist {
 		t.Errorf("Space → Selected=%q Persist=%v, want ref/true", d.Selected, d.Persist)
 	}
-	// "space" 写法与单空格等价。
 	d2 := NewTelemetryContentDialog("full")
 	d2.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	if d2.Selected != "full" || !d2.Persist {
@@ -42,7 +41,8 @@ func TestTelemetryContentDialog_SpaceSelectsAndPersists(t *testing.T) {
 
 func TestTelemetryContentDialog_EscCancels(t *testing.T) {
 	d := NewTelemetryContentDialog("off")
-	d.Update(tea.KeyPressMsg{Code: ' '}) // 先选中，再取消
+	d.Update(tea.KeyPressMsg{Code: ' '})
+
 	d.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if d.Selected != "" || d.Persist {
 		t.Errorf("Esc → Selected=%q Persist=%v, want empty/false", d.Selected, d.Persist)
@@ -57,8 +57,9 @@ func TestTelemetryContentDialog_EscCancels(t *testing.T) {
 }
 
 func TestTelemetryContentDialog_UpdownCycle(t *testing.T) {
-	d := NewTelemetryContentDialog("off")      // cursor=0
-	d.Update(tea.KeyPressMsg{Code: tea.KeyUp}) // 0 → 2（循环）
+	d := NewTelemetryContentDialog("off") // cursor=0
+	d.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+
 	if d.cursor != 2 {
 		t.Errorf("after up cursor = %d, want 2", d.cursor)
 	}
@@ -86,11 +87,9 @@ func TestTelemetryContentDialog_NumberJump(t *testing.T) {
 	if d.cursor != 2 {
 		t.Errorf("digit 3 → cursor = %d, want 2", d.cursor)
 	}
-	// 数字键只移游标，不确认。
 	if d.Selected != "" {
 		t.Errorf("digit 3 → Selected = %q, want empty", d.Selected)
 	}
-	// 越界数字不改变游标。
 	d.Update(tea.KeyPressMsg{Code: '9'})
 	if d.cursor != 2 {
 		t.Errorf("digit 9 (out of range) → cursor = %d, want 2 (unchanged)", d.cursor)
@@ -116,7 +115,6 @@ func TestTelemetryContentDialog_SizeGuard(t *testing.T) {
 	}
 }
 
-// TestTelemetryContentDialog_MovementIgnoredAfterSelection：选中后移动游标不影响已选值。
 func TestTelemetryContentDialog_MovementIgnoredAfterSelection(t *testing.T) {
 	d := NewTelemetryContentDialog("ref")
 	d.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -126,7 +124,6 @@ func TestTelemetryContentDialog_MovementIgnoredAfterSelection(t *testing.T) {
 	}
 }
 
-// TestTelemetryContentDialog_WidthMatrix 多种宽度下折行/截断不超过宽度预算。
 func TestTelemetryContentDialog_WidthMatrix(t *testing.T) {
 	for _, w := range []int{40, 60, 80, 100, 120, 200} {
 		d := NewTelemetryContentDialog("full")

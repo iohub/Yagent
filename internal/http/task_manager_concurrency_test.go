@@ -1,10 +1,5 @@
 package http
 
-// 任务表的并发形状（docs/structured-concurrency-design.md §9）：
-// tm.lock 跨住 Socket.Write / melody.Broadcast，等于让一个浏览器标签的
-// TCP 背压去决定"别的任务还能不能报告状态"。这里钉两件事：
-// ① 投递在锁外；② 终态任务不会永远堆在表里。
-
 import (
 	"context"
 	"sync"
@@ -14,8 +9,6 @@ import (
 	"github.com/olahol/melody"
 )
 
-// blockWrites 把唯一的投递出口换成"收到第一笔就卡住"的假出口。
-// 它是测试用的 seam（writeSession 本体），不是被测行为。
 func blockWrites(t *testing.T) (entered <-chan struct{}, release func()) {
 	t.Helper()
 	enterCh := make(chan struct{})
@@ -41,8 +34,6 @@ func blockWrites(t *testing.T) (entered <-chan struct{}, release func()) {
 	return enterCh, func() { closeOnce.Do(func() { close(releaseCh) }) }
 }
 
-// 一条卡住的 WS 写不许把整个 TaskManager 顶住：另一条任务的状态更新与
-// /api/task_status 的读都必须照常。
 func TestSlowSocketDoesNotBlockTaskManager(t *testing.T) {
 	entered, release := blockWrites(t)
 
@@ -84,12 +75,6 @@ func TestSlowSocketDoesNotBlockTaskManager(t *testing.T) {
 	}
 }
 
-// 暂停/继续那两条广播同样不许在锁里 —— 它们广播给**所有**连接，
-// 比单播更容易被一个慢客户端放大成全局停顿。
-//
-// 探针必须是一条**没有 socket** 的任务：投递是在 Unlock 之后同步做的，
-// 带 socket 的任务自己的 setter 会停在投递上（那是它自己的客户端慢，不是别人的锁），
-// 只有不需要投递的路径才能回答"锁还压着吗"。
 func TestPauseBroadcastDoesNotHoldTaskManagerLock(t *testing.T) {
 	entered, release := blockWrites(t)
 
@@ -130,9 +115,6 @@ func TestPauseBroadcastDoesNotHoldTaskManagerLock(t *testing.T) {
 	}
 }
 
-// 表只进不出的话，每个历史 Task 连着整份 ConversationMemory 与结果正文会一路堆到
-// 进程重启。清扫挂在 CreateTask 上：没人来建新任务的时候没人需要这份内存，
-// 也就不必再多一条要等人等的定时 goroutine。
 func TestFinishedTaskIsEvictedAfterRetention(t *testing.T) {
 	prev := taskRetention
 	taskRetention = 10 * time.Millisecond
@@ -156,8 +138,6 @@ func TestFinishedTaskIsEvictedAfterRetention(t *testing.T) {
 			t.Errorf("%s 还在表里, want 被清掉（终态且过了 retention）", id)
 		}
 	}
-	// 没过期与还能救回来的，一个都不许动。paused 尤其关键：清掉它就是
-	// 让 /api/continue_task 面对一个"从未存在过"的任务。
 	for _, id := range []string{"fresh-finished", "still-running", "still-paused"} {
 		if _, ok := tm.GetTask(id); !ok {
 			t.Errorf("%s 被清掉了, want 保留", id)

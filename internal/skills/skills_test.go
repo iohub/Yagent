@@ -23,8 +23,6 @@ func mustLoad(t *testing.T, dirs ...string) (*Registry, LoadAccount) {
 	return Load(dirs)
 }
 
-// ---------- 既有行为：扁平 .md ----------
-
 func TestLoad_EmptyDirectory(t *testing.T) {
 	r, account := mustLoad(t, t.TempDir())
 	if r.Count() != 0 {
@@ -36,7 +34,6 @@ func TestLoad_EmptyDirectory(t *testing.T) {
 }
 
 func TestLoad_NonExistentDirectory(t *testing.T) {
-	// 目录不存在是正常情况（用户没建），不记账 —— 每个新项目都会这样。
 	r, account := mustLoad(t, "/nonexistent/path")
 	if r.Count() != 0 {
 		t.Errorf("expected 0 skills, got %d", r.Count())
@@ -46,8 +43,6 @@ func TestLoad_NonExistentDirectory(t *testing.T) {
 	}
 }
 
-// 扁平 .md 的断言逐字保留：它是"没有任何 front-matter"那一档，
-// 也是既有用户目录里最可能存在的形状。
 func TestLoad_WithMarkdownFiles(t *testing.T) {
 	dir := t.TempDir()
 	content := "# Test Skill\nThis is a test skill."
@@ -98,8 +93,6 @@ func TestRegistry_List(t *testing.T) {
 	}
 }
 
-// ---------- 合并语义 ----------
-
 func TestLoad_MergesProjectOverUser(t *testing.T) {
 	user := t.TempDir()
 	project := t.TempDir()
@@ -145,8 +138,6 @@ func TestLoad_DirectoryLayoutWinsOverFlat(t *testing.T) {
 	}
 }
 
-// 目录存在但读不出（权限）：必须记一条 Rejected、继续加载其余目录、且绝不 panic。
-// 改动前这里是 `(nil, err)` + 调用点 .Count() 的 nil 解引用 —— 启动即崩。
 func TestLoad_UnreadableDirDoesNotPanic(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root 不受权限位限制，这条夹具在 root 下没有意义")
@@ -225,7 +216,6 @@ func TestParseFrontMatter_YAMLSubset(t *testing.T) {
 		t.Errorf("arguments = %v", got)
 	}
 
-	// 嵌套**不认**：悄悄支持一半会让用户以为嵌套生效了。
 	nested := "---\ndescription: x\nmeta:\n  nested: y\n---\nbody"
 	_, _, kind, err = parseFrontMatter(nested)
 	if err == nil || kind != "none" {
@@ -234,7 +224,6 @@ func TestParseFrontMatter_YAMLSubset(t *testing.T) {
 }
 
 func TestParseFrontMatter_BrokenFallsBackToFirstLine(t *testing.T) {
-	// 有分隔线但内容不是 JSON、也没有 description：kind=none，正文仍剥掉那一段。
 	raw := "---\njust some text\n---\n# Real Title\nbody"
 	fields, body, kind, err := parseFrontMatter(raw)
 	if err == nil {
@@ -250,7 +239,6 @@ func TestParseFrontMatter_BrokenFallsBackToFirstLine(t *testing.T) {
 		t.Errorf("description = %q, want 正文首行去 #", got)
 	}
 
-	// 没有分隔线：正文逐字保留（既有行为）。
 	plain := "# Test Skill\nThis is a test skill."
 	fields, body, kind, err = parseFrontMatter(plain)
 	if err != nil || kind != "none" || body != plain {
@@ -260,8 +248,6 @@ func TestParseFrontMatter_BrokenFallsBackToFirstLine(t *testing.T) {
 		t.Errorf("description = %q, want 首行去 #", got)
 	}
 }
-
-// ---------- 目录渲染 ----------
 
 func TestCatalogEmptyRegistryReturnsEmpty(t *testing.T) {
 	r, _ := mustLoad(t, t.TempDir())
@@ -294,7 +280,6 @@ func TestCatalogRespectsBudget(t *testing.T) {
 	}
 }
 
-// 目录行宽是 rune 预算：按字节切会把中文切成半个字。
 func TestCatalogShortensByRunes(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "cn.md"), "---\n{\"description\":\""+strings.Repeat("很长的描述", 40)+"\"}\n---\nbody")
@@ -318,8 +303,6 @@ func TestCatalogShortensByRunes(t *testing.T) {
 		t.Errorf("行 = %q, want 尾部省略号", line)
 	}
 }
-
-// ---------- 正文分页 ----------
 
 func TestBodyPaginationIsSelfConsistent(t *testing.T) {
 	dir := t.TempDir()
@@ -377,8 +360,6 @@ func TestBodyBudgetCapsByDefault(t *testing.T) {
 		t.Errorf("正文 %d 字节远超预算 200 token 的量级", len(page.Text))
 	}
 }
-
-// ---------- 账目 ----------
 
 func TestLoadAccountStringIsStable(t *testing.T) {
 	user := t.TempDir()

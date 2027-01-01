@@ -8,20 +8,10 @@ import (
 	"testing"
 )
 
-// 本包是工具元数据的单一事实来源。真实 Spec 在 internal/tools 的 init() 里注册，
-// 而 toolspec 是 leaf 包、不 import tools，所以本包的测试进程里注册表一开始是空的
-// —— 这正是 Register/ResetRegistry 存在的原因：隔离场景只能靠合成夹具构造。
 //
-// internal/agents/registry_gate_test.go 已经用**真实**注册表跑过一遍 Validate()
-// （"全都干净"那一半）。这里补的是另一半：每条规则都必须被证明会响。
-// 只测"生产注册表没有 problems"的话，谁删掉一条规则都不会有人发现 ——
-// 因为今天恰好没有任何工具违反它。
 
 func noopToolFunc(context.Context, map[string]interface{}) (interface{}, error) { return nil, nil }
 
-// installRegistry 换成一份合成注册表，并在用例结束后恢复原状。
-// 恢复必须做严：同包后续用例（含 effect_test.go 遍历 Names() 的那段）看到的
-// 必须是装配期注册表，而不是上一个用例的残局。
 func installRegistry(t *testing.T, specs ...Spec) {
 	t.Helper()
 	prev := Specs()
@@ -41,8 +31,6 @@ func installRegistry(t *testing.T, specs ...Spec) {
 	})
 }
 
-// baseSpec 是一份"什么都不违反"的声明，用例只改动自己要测的那一个字段。
-// 名字必须落在 schemas.json 里，否则会先撞上"有 Spec 无声明"那条规则。
 func baseSpec(name string) Spec {
 	return Spec{
 		Name:      name,
@@ -52,7 +40,6 @@ func baseSpec(name string) Spec {
 	}
 }
 
-// problemsFor 取出某个工具的问题（Validate 的报告以 "name:" 开头）。
 func problemsFor(problems []string, name string) []string {
 	var out []string
 	for _, p := range problems {
@@ -77,8 +64,6 @@ func TestRegister_NameRequired(t *testing.T) {
 	}
 }
 
-// 重名必须拒绝并保留先注册的那一份。覆盖语义会让"两个文件各声明同名工具"变成
-// 后注册者悄悄赢，而 init 顺序在 Go 里不是显式契约。
 func TestRegister_DuplicateIsRejectedAndKeepsFirst(t *testing.T) {
 	installRegistry(t)
 
@@ -105,8 +90,6 @@ func TestRegister_DuplicateIsRejectedAndKeepsFirst(t *testing.T) {
 	}
 }
 
-// Register 存的是副本，不是指针：调用方（各 specs_*.go 的 init）后续复用同一个
-// 局部变量时不能把已注册的声明改掉。
 func TestRegister_StoresACopy(t *testing.T) {
 	installRegistry(t)
 
@@ -175,8 +158,6 @@ func TestGet_MissReturnsFalse(t *testing.T) {
 	}
 }
 
-// ---------- Validate：每条规则都要被证明会响 ----------
-
 func TestValidate_ReportsEachRule(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -209,8 +190,6 @@ func TestValidate_ReportsEachRule(t *testing.T) {
 			wantSub: "Cold 档必须提供 Brief",
 		},
 		{
-			// 41 个汉字：按字节算是 123，按 rune 算是 41。用非 ASCII 才能钉住
-			// 上限真的是 rune 预算（它是每步都付的 token 成本）。
 			name:    "overlong brief",
 			dictum:  "Brief 有硬上限",
 			mutate:  func(s *Spec) { s.Frequency = Cold; s.Brief = strings.Repeat("汉", maxBriefRunes+1) },
@@ -300,8 +279,6 @@ func TestValidate_ReportsEachRule(t *testing.T) {
 	}
 }
 
-// 一份合规声明必须报告零问题。上面那批用例证明"规则会响"，这一条证明
-// "规则不会一律响" —— 少了它，把所有 Spec 都判为非法的实现同样能通过整组用例。
 func TestValidate_CleanSpecReportsNothingForItself(t *testing.T) {
 	write := baseSpec("create_file")
 	write.Effect = EffectFSWrite
@@ -317,9 +294,6 @@ func TestValidate_CleanSpecReportsNothingForItself(t *testing.T) {
 	flow.Effect = EffectFlow
 	flow.Serial = true
 
-	// "无副作用但必须串行"是 Serial 字段文档承诺要支持的声明（例如会改动被并发
-	// 读取的会话状态）。它曾经是 Validate 里一条不可触发的"冲突"校验 ——
-	// 这里正面断言它合规，防止那条死规则被重新加回来。
 	serialReadOnly := baseSpec("list_dir")
 	serialReadOnly.Serial = true
 	serialReadOnly.Mutates = false
@@ -339,9 +313,6 @@ func TestValidate_CleanSpecReportsNothingForItself(t *testing.T) {
 	}
 }
 
-// 双向对账的另一半：schemas.json 里有声明、却没人注册 Spec。
-// 真实注册表由 internal/agents 的 gate 测试全量对账；这里钉的是
-// "少注册一个就会报"这个机制本身。
 func TestValidate_ReportsSchemaWithoutSpec(t *testing.T) {
 	installRegistry(t)
 
@@ -362,8 +333,6 @@ func TestValidate_ReportsSchemaWithoutSpec(t *testing.T) {
 	}
 }
 
-// 报告必须整体排序：Validate 的输出会进日志与测试失败信息，顺序漂移会让每次
-// diff 都噪声一片。
 func TestValidate_ProblemsAreSorted(t *testing.T) {
 	buildless := baseSpec("agent_exit")
 	buildless.Effect = EffectFlow
@@ -378,7 +347,6 @@ func TestValidate_ProblemsAreSorted(t *testing.T) {
 	installRegistry(t, buildless, zeroEffect)
 
 	problems := Validate()
-	// 隔离注册表里其余 48 条声明都会报"未注册 Spec"，所以按工具过滤后再断言。
 	if got := problemsFor(problems, "agent_exit"); len(got) != 1 || !strings.Contains(got[0], "Build 未提供") {
 		t.Errorf("agent_exit problems = %q, want the single Build problem", got)
 	}
@@ -390,7 +358,6 @@ func TestValidate_ProblemsAreSorted(t *testing.T) {
 			t.Fatalf("Validate() 输出未排序: %q 排在 %q 之前", problems[i], problems[i+1])
 		}
 	}
-	// 同一工具的多个问题必须聚在同一前缀下、按整条消息排序。
 	both := baseSpec("browser_eval")
 	both.Effect = EffectBrowserEval
 	both.Mutates = false
@@ -407,17 +374,6 @@ func TestValidate_ProblemsAreSorted(t *testing.T) {
 	}
 }
 
-// ---------- schemas.json 访问器 ----------
-
-// 50 条是与 agents 侧 gate 测试共享的基线：增删工具必然改动这里，
-// 改动必须是显式的（数字写死，不做 len() 自比较 —— 那种断言永远不会失败）。
-// 50 → 51：仓库蓝图的读通道 read_blueprint（docs/repo-blueprint-design.md §7.1）。
-// 51 → 49：consolidate_knowledge / prune_history 随知识整理机制整体删除，
-// 仓库级持久知识只剩 blueprint 一条通道。
-// 49 → 50：技能读通道 use_skill（docs/skills-and-mcp-design.md §6.4）。
-// 50 → 51：artifact 内容搜索 search_artifact（与 read_artifact 同族，六个 Agent 面可见）。
-// 51 → 57：PTC Phase 1 的六个工具 ptc_help / ptc_write / ptc_edit / ptc_read / ptc_check /
-// ptc_run（docs/ptc-design.md §5；Callers=CallerDirect，不进程序化 manifest）。
 func TestSchemasLoadAndDescribeEveryEntry(t *testing.T) {
 	if err := SchemasError(); err != nil {
 		t.Fatalf("SchemasError() = %v, want nil —— 嵌入的声明文件解析失败", err)
@@ -456,7 +412,6 @@ func TestSchemaHasPropertyAndRequired(t *testing.T) {
 		t.Errorf("Required() = %s, want target_file,content", got)
 	}
 
-	// parameters 里没有 required / properties 时返回空而不是 panic。
 	bare := Schema{Parameters: map[string]interface{}{"type": "object"}}
 	if len(bare.Required()) != 0 {
 		t.Errorf("Required() = %v for a schema without required, want empty", bare.Required())
@@ -464,15 +419,12 @@ func TestSchemaHasPropertyAndRequired(t *testing.T) {
 	if bare.HasProperty("anything") {
 		t.Error("HasProperty on a properties-less schema = true, want false")
 	}
-	// required 里混进非字符串时必须被跳过，而不是把 interface{} 当名字用。
 	mixed := Schema{Parameters: map[string]interface{}{"required": []interface{}{"a", 1, "b"}}}
 	if got := strings.Join(mixed.Required(), ","); got != "a,b" {
 		t.Errorf("Required() = %q, want a,b（非字符串项被跳过）", got)
 	}
 }
 
-// Description 的三级回落顺序是模型可见文案的唯一来源：
-// Spec.Describe（动态降级文案）> schemas.json 静态文案 > 工具名。
 func TestSpecDescriptionFallbackChain(t *testing.T) {
 	s, ok := GetSchema("create_file")
 	if !ok {
@@ -489,14 +441,12 @@ func TestSpecDescriptionFallbackChain(t *testing.T) {
 		t.Errorf("Description() = %q, want the Describe() override", got)
 	}
 
-	// Describe 返回空串必须回落到静态文案，否则工具描述变成空白。
 	empty := baseSpec("create_file")
 	empty.Describe = func(*Deps) string { return "" }
 	if got := empty.Description(nil); got != s.Description {
 		t.Errorf("Description() with an empty override = %q, want the static text", got)
 	}
 
-	// 有 Spec 无声明（Validate 会报，但装配期不能 panic）→ 回落到名字。
 	orphan := baseSpec("unregistered_for_description")
 	if got := orphan.Description(nil); got != "unregistered_for_description" {
 		t.Errorf("Description() without a schema = %q, want the tool name", got)
@@ -514,8 +464,6 @@ func TestSpecParametersNilWithoutSchema(t *testing.T) {
 	}
 }
 
-// 声明文件自身的结构错误必须是可区分的 error：装配自检靠它把"声明坏了"
-// 升级成启动失败，而不是退化成"某个工具凭空消失"。
 func TestSchemaStructuralErrorsAreDistinguishable(t *testing.T) {
 	if !strings.Contains(errBlankName.Error(), "name 为空") {
 		t.Errorf("errBlankName = %q, want a blank-name diagnostic", errBlankName.Error())
@@ -530,10 +478,6 @@ func TestSchemaStructuralErrorsAreDistinguishable(t *testing.T) {
 	}
 }
 
-// ---------- ValidateDynamic：九类规则逐条可响 ----------
-
-// baseDynamicSpec 是一份"什么都不违反"的外部工具声明。
-// 名字与 Inline 都是外部工具的真实形状：不进 schemas.json，接口声明自带。
 func baseDynamicSpec() *Spec {
 	return &Spec{
 		Name:      "mcp__probe__echo",
@@ -661,7 +605,6 @@ func TestValidateDynamic_ReportsEachRule(t *testing.T) {
 			spec := baseDynamicSpec()
 			tc.mutate(spec)
 			if tc.name == "collides with static registry" {
-				// 让静态注册表里真的存在同名项（它是否合法与本条无关）。
 				installRegistry(t, Spec{
 					Name:   "mcp__probe__echo",
 					Effect: EffectFSRead,
@@ -684,16 +627,11 @@ func TestValidateDynamic_CleanSpecReportsNothing(t *testing.T) {
 	if problems := ValidateDynamic([]*Spec{baseDynamicSpec()}); len(problems) != 0 {
 		t.Errorf("合规的动态规格报告了问题：%q", problems)
 	}
-	// nil 元素不能 panic，且必须被点名（build 侧拼错一个 append 就会静默少工具）。
 	if problems := ValidateDynamic([]*Spec{nil}); len(problems) != 1 {
 		t.Errorf("nil 规格 problems = %q, want 1 条", problems)
 	}
 }
 
-// ---------- Caller / PTC programmatic 资格 ----------
-
-// Caller 的零值必须是"仅直接调用"：今天全部既有工具都是零值，谁把零值解释成
-// 别的意思，写工具就会静默进入 PTC 的可回调面。
 func TestCaller_ZeroValueIsDirectOnly(t *testing.T) {
 	var zero Caller
 	if zero != CallerDirect {
@@ -716,8 +654,6 @@ func TestCaller_ZeroValueIsDirectOnly(t *testing.T) {
 	}
 }
 
-// programmatic 资格的每条判据都必须被证明会响：删掉任意一条，写类工具就能被
-// PTC 脚本回调，而没人会发现。
 func TestValidate_ReportsProgrammaticIneligibility(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -757,9 +693,9 @@ func TestValidate_ReportsProgrammaticIneligibility(t *testing.T) {
 	}
 }
 
-// 声明了程序调用却没有 output：必须报 —— PTC 模型看不到返回结构只能猜字段名。
 func TestValidate_ProgrammaticNeedsOutputSchema(t *testing.T) {
-	s := baseSpec("search_artifact") // 未补 output 的只读工具
+	s := baseSpec("search_artifact")
+
 	s.Callers = CallerAll
 	installRegistry(t, s)
 	got := problemsFor(Validate(), "search_artifact")
@@ -768,7 +704,6 @@ func TestValidate_ProgrammaticNeedsOutputSchema(t *testing.T) {
 	}
 }
 
-// 正对照：CallerAll + 有 output 的只读工具对 Validate 必须干净。
 func TestValidate_ProgrammaticCleanSpec(t *testing.T) {
 	s := baseSpec("read_file")
 	s.Callers = CallerAll
@@ -785,7 +720,6 @@ func TestValidate_ProgrammaticCleanSpec(t *testing.T) {
 	}
 }
 
-// 动态规格（外部 MCP 工具）走同一份 programmatic 判据 + Inline.Output。
 func TestValidateDynamic_ProgrammaticNeedsInlineOutput(t *testing.T) {
 	spec := baseDynamicSpec()
 	spec.Callers = CallerAll
@@ -801,7 +735,6 @@ func TestValidateDynamic_ProgrammaticNeedsInlineOutput(t *testing.T) {
 	}
 }
 
-// jsonSchemaObject 的判据：type=object + properties 非空，缺一条都不算。
 func TestJSONSchemaObjectAcceptsOnlyObjectWithProperties(t *testing.T) {
 	props := map[string]interface{}{"text": map[string]interface{}{"type": "string"}}
 	cases := []struct {
@@ -823,7 +756,6 @@ func TestJSONSchemaObjectAcceptsOnlyObjectWithProperties(t *testing.T) {
 	}
 }
 
-// 首批 8 个只读工具的 output 声明必须在 schemas.json 里齐全（名单来自设计稿 §9）。
 func TestFirstBatchToolsDeclareOutput(t *testing.T) {
 	for _, name := range []string{
 		"read_file", "list_dir", "print_dir_tree", "search_by_regex",

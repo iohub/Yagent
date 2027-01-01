@@ -1,16 +1,7 @@
 package agents
 
-// tool_pairing_test.go — 闸门 G3（docs/pause-resume-design.md §10）。
 //
-// 一次委派被暂停/取消后又在别的进程里恢复完成时，同一个 tool_call_id 会有**两条**
-// function_call_output：取消时那条 "Error: context canceled"，和重放完成后的真实结果。
-// 三条归一化路径必须选出同一条，否则"进程内继续"与"重启后继续"会让 Director 看到
-// 两个不同的世界 —— 而且症状是"恢复后模型行为诡异"，没有报错，极难归因。
 //
-// 三条路径分别住在三个包里，这是唯一能同时看到它们的包：
-//   - llm.NormalizeMessages → repairToolCallPairs（executor 每步调用，executor.go:408）
-//   - validateAndRepairToolCallPairs（Director planner 每步调用，director.go:880 注入）
-//   - memory.ReadRolloutMemory → normalizeToolPairing（/resume 读盘，rollout_reader.go:732）
 
 import (
 	"context"
@@ -27,7 +18,6 @@ const (
 	pausedIndicator = "PRE-PAUSE OUTPUT (must not survive)"
 )
 
-// duplicateCallOutputs 是三条路径共同消费的输入：一个 call、两条 output。
 func duplicateCallOutputs() []llm.Message {
 	return []llm.Message{
 		{Role: llm.RoleUser, Content: "implement the pause gate"},
@@ -41,9 +31,6 @@ func duplicateCallOutputs() []llm.Message {
 	}
 }
 
-// soleOutputFor 返回该 call_id 归一化后**唯一**剩下的 output。
-// 0 条或 2 条都算失败：前者说明结果被丢光，后者说明去重根本没发生
-// （provider 会拒绝一个 call_id 对应两条 output 的请求）。
 func soleOutputFor(t *testing.T, msgs []llm.Message, callID string) string {
 	t.Helper()
 	var got []string
@@ -59,8 +46,6 @@ func soleOutputFor(t *testing.T, msgs []llm.Message, callID string) string {
 }
 
 func TestToolPairingNormalizersAgreeOnDuplicateOutput(t *testing.T) {
-	// 前置条件：夹具必须真的带上两条同 id 的 output，否则三条路径都无事可做，
-	// 断言会退化成恒真（AGENTS.md §8.3 "fixture 小到根本没触发被测分支"）。
 	if n := len(duplicateCallOutputs()); n != 4 {
 		t.Fatalf("fixture = %d messages, want 4", n)
 	}
@@ -83,8 +68,6 @@ func TestToolPairingNormalizersAgreeOnDuplicateOutput(t *testing.T) {
 	}
 }
 
-// readBackRolledOutput 用**生产写入器**把同一组消息落成 rollout 再读回来 ——
-// 手工拼 JSONL 会测到一个生产不存在的形状上。
 func readBackRolledOutput(t *testing.T) string {
 	t.Helper()
 
@@ -125,8 +108,6 @@ func readBackRolledOutput(t *testing.T) string {
 	return soleOutputFor(t, mem.ToMessages(), pairedCallID)
 }
 
-// TestToolPairingStaleOutputSurvivesWhenNeverSuperseded 反向夹具：只有一条 output 时
-// 必须原样保留。没有这条，上面那组断言可以由"永远丢弃所有 output"的实现蒙混通过。
 func TestToolPairingStaleOutputSurvivesWhenNeverSuperseded(t *testing.T) {
 	single := []llm.Message{
 		{Role: llm.RoleUser, Content: "task"},

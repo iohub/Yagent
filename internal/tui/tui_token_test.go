@@ -589,8 +589,6 @@ func TestTokenPanel_CollapsedEmptyWhenNoUsage(t *testing.T) {
 	}
 }
 
-// TestTokenPanel_CollapsedOneLine 钉住折叠行（dashboard 折叠后的最小化单行）的新两段版：
-// ctx 段（[Name] ⛁ cur/win bar pct）+ "  ·  " + Σ 段，旧 RUN(▸)/缓存(⊕) 段已删。
 func TestTokenPanel_CollapsedOneLine(t *testing.T) {
 	m := newTestModel()
 	m.totalInputTokens = 1000
@@ -611,13 +609,11 @@ func TestTokenPanel_CollapsedOneLine(t *testing.T) {
 		t.Fatalf("折叠形态应恰好 1 行，实际 %d 行", len(rows))
 	}
 	out := stripANSI(rows[0])
-	// 宽档应给全量：agent 名 + ctx 分子/分母 + 进度条 + 百分比 + Σ 累计。
 	for _, want := range []string{"[Director]", "⛁", "5.0k/20.0k", "▰", "25%", "  ·  ", "Σ", "1.2k"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("折叠行缺少 %q：%q", want, out)
 		}
 	}
-	// 旧折叠行的 RUN(▸) 与缓存(⊕) 段已删：折叠态只留上下文与 Σ。
 	for _, banned := range []string{"▸", "⊕"} {
 		if strings.Contains(out, banned) {
 			t.Errorf("折叠行不应再出现旧段 %q：%q", banned, out)
@@ -631,8 +627,6 @@ func TestTokenPanel_CollapsedOneLine(t *testing.T) {
 	}
 }
 
-// TestTokenPanel_CollapsedNarrowDropsKeycap 窄宽下折叠行仍恰好 1 行、不越界，
-// 键帽整段丢弃（宽度让给正文，与底部面板的一贯降级方向一致）。
 func TestTokenPanel_CollapsedNarrowDropsKeycap(t *testing.T) {
 	m := newTestModel()
 	m.totalInputTokens = 1000
@@ -662,8 +656,6 @@ func TestTokenPanel_CollapsedNarrowDropsKeycap(t *testing.T) {
 	}
 }
 
-// TestTokenPanel_CollapsedNoCtxShowsOnlySigma：ctxTokens=0 时折叠行只留 Σ 段，
-// 不含 ⛁ 与段间分隔符。
 func TestTokenPanel_CollapsedNoCtxShowsOnlySigma(t *testing.T) {
 	m := newTestModel()
 	m.totalInputTokens = 1000
@@ -693,8 +685,6 @@ func TestTokenPanel_CollapsedNoCtxShowsOnlySigma(t *testing.T) {
 	}
 }
 
-// TestTokenPanel_CollapsedNoWindowOmitsBarAndPct：有 ctxTokens 但不知道窗口时，
-// 折叠行只给数字（⛁ 5.0k），不显示进度条与百分比（0% 会误导）。
 func TestTokenPanel_CollapsedNoWindowOmitsBarAndPct(t *testing.T) {
 	m := newTestModel()
 	m.totalInputTokens = 1000
@@ -725,10 +715,9 @@ func TestTokenPanel_CollapsedNoWindowOmitsBarAndPct(t *testing.T) {
 	}
 }
 
-// TestTokenPanel_CollapsedWidthLadder 扫宽度：折叠行恒 1 行且不越界，
-// 宽档给全量（名字/分母/进度条/百分比），窄档按 C0→C4 退化到只剩 ⛁ 数字与 Σ。
 func TestTokenPanel_CollapsedWidthLadder(t *testing.T) {
-	snap := s1Model().tokenSnapshot() // director: 128.4k / 200.0k，Σ 2.41m
+	snap := s1Model().tokenSnapshot()
+
 	for _, inner := range []int{24, 28, 32, 36, 40, 46, 60, 80, 120} {
 		rows := buildTokenPanel(snap, tokenPanelSpec{innerWidth: inner, collapsed: true})
 		if len(rows) != 1 {

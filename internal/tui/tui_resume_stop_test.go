@@ -1,8 +1,5 @@
 package tui
 
-// tui_resume_stop_test.go — 清单侧的续跑判据（R2）。
-// 钉三件事：读得到、排得对、"未知"与"不能续"画得不一样。
-
 import (
 	"fmt"
 	"os"
@@ -89,7 +86,6 @@ func TestSortResumeGroupsByStatePutsReplayableFirstAndIsStable(t *testing.T) {
 	newItem := func(path string, off time.Duration) memory.RolloutSessionInfo {
 		return memory.RolloutSessionInfo{Path: path, TaskID: path, StartedAt: base.Add(off), ModTime: base.Add(off)}
 	}
-	// newest 是 finished，oldest 是 replayable：不排序的话 finished 在前。
 	items := []memory.RolloutSessionInfo{
 		newItem("/finished.jsonl", 2*time.Hour),
 		newItem("/plain.jsonl", 1*time.Hour),
@@ -111,7 +107,6 @@ func TestSortResumeGroupsByStatePutsReplayableFirstAndIsStable(t *testing.T) {
 		t.Errorf("order = %v, want %v（可续最前、未知居中、跑完的沉底）", got, want)
 	}
 
-	// 同档内必须保持 mtime 新→旧，不许二次洗牌
 	same := []memory.RolloutSessionInfo{newItem("/n.jsonl", time.Minute), newItem("/o.jsonl", 0)}
 	sorted := sortResumeGroupsByState(buildResumeGroups(same), resumeStopIndex{
 		"/n.jsonl": {Found: true, Aborted: true, StopReason: memory.StopKindCancelled},
@@ -126,7 +121,8 @@ func TestGroupRankUsesTheBestMember(t *testing.T) {
 	head := memory.RolloutSessionInfo{Path: "/main.jsonl"}
 	member := memory.RolloutSessionInfo{Path: "/main_coding.jsonl", AgentName: "coding"}
 	index := resumeStopIndex{
-		"/main.jsonl":        {Found: true, Finished: true}, // 主会话判成跑完了
+		"/main.jsonl": {Found: true, Finished: true},
+
 		"/main_coding.jsonl": {Found: true, Aborted: true, StopReason: memory.StopKindPaused},
 	}
 	if r := groupRank(index, head, []memory.RolloutSessionInfo{member}); r != 0 {
@@ -137,8 +133,6 @@ func TestGroupRankUsesTheBestMember(t *testing.T) {
 	}
 }
 
-// 状态符必须让"不知道"（?）与"确实不能原样重放"（○ 交接 / ! 失败）区分开。
-// 同形的表现：用户以为存量会话都被判了死刑，于是不再试。
 func TestResumeStateGlyphsAreDistinctPerState(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -162,16 +156,12 @@ func TestResumeStateGlyphsAreDistinctPerState(t *testing.T) {
 			t.Errorf("%s 与 %s 共用字形 %q —— 判据不同的两档不能同形", c.name, prev, g)
 		}
 		seen[g] = c.name
-		// 行首是固定列：字形占几格直接决定整行列会不会平移。
-		// 这条断言是"禁 Emoji_Presentation / EA=W 字符"那纸规格的机械版本。
 		if w := lipgloss.Width(g); w != 1 {
 			t.Errorf("%s 的字形 %q 占 %d 格, want 1", c.name, g, w)
 		}
 	}
 }
 
-// describeStop 是详情抽屉第二行的人话。可原样重放时不许编造原因；
-// 不可重放时必须把原因带出来（否则用户只看到一个没有解释的拒绝）。
 func TestDescribeStopCarriesTheReasonOnlyWhenThereIsOne(t *testing.T) {
 	ok := describeStop(memory.ResumeReplayable, "", memory.StopFacts{
 		Found: true, Aborted: true, StopReason: memory.StopKindPaused, Step: 12, MaxSteps: 100})
@@ -188,8 +178,3 @@ func TestDescribeStopCarriesTheReasonOnlyWhenThereIsOne(t *testing.T) {
 		t.Errorf("交接档必须带上原因: %q", no)
 	}
 }
-
-// 状态符必须让"不知道"（?）与"确实不能原样重放"（○ 交接 / ! 失败）区分开。
-// 同形的表现：用户以为存量会话都被判了死刑，于是不再试。
-// describeStop 是详情抽屉里的人话行。可原样重放时不许编造问题；
-// 不可重放时必须把原因带出来（否则用户只看到一个没有解释的拒绝）。

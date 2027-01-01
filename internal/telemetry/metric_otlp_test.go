@@ -1,11 +1,6 @@
 package telemetry
 
-// metric_otlp_test.go — M3 metric 上报（docs/otel-remote-export-design.md §7.4 / §9）：
-// encodeMetricsEnvelope 的纯函数断言（counter→Sum/DELTA、histogram→count=1、gauge→Gauge、
-// labels→attributes、resource/scope 与 trace 信封同源）+ 端到端 POST 到 /v1/metrics。
 //
-// 断言钉的是**写出去的真实字节**（解成 map[string]any 再读），而不是内部 struct ——
-// OTLP JSON 对 int64 用字符串（asInt/count/bucketCounts），struct 解码会把这件事藏起来。
 
 import (
 	"context"
@@ -18,9 +13,6 @@ import (
 	"time"
 )
 
-// ── JSON 断言助手 ───────────────────────────────────────────────────────────
-
-// requireObject 把一个 JSON 值断言成 object。
 func requireObject(t *testing.T, v any, what string) map[string]any {
 	t.Helper()
 	m, ok := v.(map[string]any)
@@ -30,7 +22,6 @@ func requireObject(t *testing.T, v any, what string) map[string]any {
 	return m
 }
 
-// requireArray 从 object 里取一个数组字段（字段必须存在且是数组）。
 func requireArray(t *testing.T, m map[string]any, key, what string) []any {
 	t.Helper()
 	v, ok := m[key]
@@ -44,7 +35,6 @@ func requireArray(t *testing.T, m map[string]any, key, what string) []any {
 	return arr
 }
 
-// requireSingle 取 object 里「恰好一项」的数组字段并返回那一项。
 func requireSingle(t *testing.T, m map[string]any, key, what string) map[string]any {
 	t.Helper()
 	arr := requireArray(t, m, key, what)
@@ -54,7 +44,6 @@ func requireSingle(t *testing.T, m map[string]any, key, what string) map[string]
 	return requireObject(t, arr[0], what+"."+key+"[0]")
 }
 
-// otlpAttrOf 在 OTLP JSON 的 attributes 数组（[{key,value:{stringValue}}]）里取某键的字符串值。
 func otlpAttrOf(t *testing.T, attrs []any, key string) (string, bool) {
 	t.Helper()
 	for _, a := range attrs {
@@ -69,7 +58,6 @@ func otlpAttrOf(t *testing.T, attrs []any, key string) (string, bool) {
 	return "", false
 }
 
-// decodeMetricsRequest 解出 ExportMetricsServiceRequest，返回 (resource, scope, metrics)。
 func decodeMetricsRequest(t *testing.T, payload []byte) (resource, scope map[string]any, metrics []any) {
 	t.Helper()
 	var root map[string]any
@@ -92,7 +80,6 @@ func decodeMetricsRequest(t *testing.T, payload []byte) (resource, scope map[str
 	return resource, scope, metrics
 }
 
-// findMetric 按名找 metrics[] 里的一条。
 func findMetric(t *testing.T, metrics []any, name string) map[string]any {
 	t.Helper()
 	for _, m := range metrics {
@@ -105,17 +92,12 @@ func findMetric(t *testing.T, metrics []any, name string) map[string]any {
 	return nil
 }
 
-// resetResourceAttrs 把包级 resource 快照恢复成默认（service.name=yagent），用例之间不串味。
 func resetResourceAttrs(t *testing.T) {
 	t.Helper()
 	setResourceAttrs(nil)
 	t.Cleanup(func() { setResourceAttrs(nil) })
 }
 
-// ── M3：metric 编码（纯函数） ────────────────────────────────────────────────
-
-// TestEncodeMetricsEnvelopeCounter：counter 存 delta → OTLP Sum{isMonotonic:true,
-// aggregationTemporality:DELTA}，dataPoint.asInt 是十进制**字符串**。
 func TestEncodeMetricsEnvelopeCounter(t *testing.T) {
 	resetResourceAttrs(t)
 	const ts = "2026-01-02T03:04:05Z"
@@ -165,8 +147,6 @@ func TestEncodeMetricsEnvelopeCounter(t *testing.T) {
 	}
 }
 
-// TestEncodeMetricsEnvelopeHistogram：单观测 histogram → count="1"、sum=value、
-// 唯一 catch-all 桶（bucketCounts=["1"]、explicitBounds=[]）。
 func TestEncodeMetricsEnvelopeHistogram(t *testing.T) {
 	resetResourceAttrs(t)
 
@@ -203,7 +183,6 @@ func TestEncodeMetricsEnvelopeHistogram(t *testing.T) {
 	}
 }
 
-// TestEncodeMetricsEnvelopeGauge：gauge → Gauge.dataPoints[].asDouble。
 func TestEncodeMetricsEnvelopeGauge(t *testing.T) {
 	resetResourceAttrs(t)
 
@@ -226,8 +205,6 @@ func TestEncodeMetricsEnvelopeGauge(t *testing.T) {
 	}
 }
 
-// TestEncodeMetricsEnvelopeLabelsAndResource：labels → dataPoint.attributes（按键名排序），
-// resource 取包级生效属性（与本地 trace 信封同一份，跟随 OTEL_SERVICE_NAME）。
 func TestEncodeMetricsEnvelopeLabelsAndResource(t *testing.T) {
 	clearOTelEnv(t)
 	t.Setenv(envServiceName, "svc-from-env")
@@ -263,8 +240,6 @@ func TestEncodeMetricsEnvelopeLabelsAndResource(t *testing.T) {
 	}
 }
 
-// TestEncodeMetricsEnvelopeSkipsUnencodableSamples：未知 kind / 空名样本被静默跳过；
-// 一条可用样本都没有时返回 error（调用方据此计 export_dropped，不做任何 I/O）。
 func TestEncodeMetricsEnvelopeSkipsUnencodableSamples(t *testing.T) {
 	resetResourceAttrs(t)
 
@@ -292,10 +267,6 @@ func TestEncodeMetricsEnvelopeSkipsUnencodableSamples(t *testing.T) {
 	}
 }
 
-// ── M3：metric 端到端 ───────────────────────────────────────────────────────
-
-// collectMetricsRequests 把所有 /v1/metrics 请求体里的 metrics[] 合并（定时器先到会让同一批
-// metric 拆成两次 flush），并返回第一份请求的 resource / scope。
 func collectMetricsRequests(t *testing.T, reqs []capturedRequest) (resource, scope map[string]any, metrics []any) {
 	t.Helper()
 	for _, r := range reqs {
@@ -314,8 +285,6 @@ func collectMetricsRequests(t *testing.T, reqs []capturedRequest) (resource, sco
 	return resource, scope, metrics
 }
 
-// TestOTLPExportsMetricsEndToEnd：AddCounter / RecordHistogram / SetGauge → flush 把本批
-// metric 编成 ExportMetricsServiceRequest POST 到 <base>/v1/metrics（§9 M3）。
 func TestOTLPExportsMetricsEndToEnd(t *testing.T) {
 	rc := newExportRecorder()
 	srv := httptest.NewServer(rc)
@@ -323,7 +292,8 @@ func TestOTLPExportsMetricsEndToEnd(t *testing.T) {
 
 	clearOTelEnv(t)
 	t.Setenv(envMode, "otlp")
-	t.Setenv(envOTLPEndpoint, srv.URL) // 通用 base → 自动拼 /v1/metrics
+	t.Setenv(envOTLPEndpoint, srv.URL)
+
 	t.Setenv(envServiceName, "yagent-otlp-metrics-test")
 
 	dir := t.TempDir()
@@ -375,7 +345,6 @@ func TestOTLPExportsMetricsEndToEnd(t *testing.T) {
 		t.Errorf("gauge asDouble = %v, want 1.5", gaugeDP["asDouble"])
 	}
 
-	// 双写：本地 <date>.metrics.jsonl 照旧落盘。
 	raw, err := os.ReadFile(todayMetricsPath(dir))
 	if err != nil {
 		t.Fatalf("读本地 metric 文件: %v", err)

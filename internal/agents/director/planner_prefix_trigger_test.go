@@ -12,8 +12,6 @@ import (
 	"yagent/internal/tokenutil"
 )
 
-// capturePublisher 记录事件名与 payload —— planner_test.go 的 fakePlannerPublisher
-// 只留事件名，而这里要看 context_compressed 里的 original_tokens 是哪个口径。
 type capturePublisher struct {
 	events   []string
 	contents []map[string]interface{}
@@ -46,9 +44,6 @@ func (p *capturePublisher) count(event string) int {
 	return n
 }
 
-// TestPlannerRun_TriggerUsesProviderMeasurement Director 侧的接线。
-// 与子 Agent 那条是一对：判定原来抄在两个循环里四份，只改一处的表现是
-// "两边触发时机不一致"，而两侧的各自单测都会绿。
 func TestPlannerRun_TriggerUsesProviderMeasurement(t *testing.T) {
 	const reported = 4000
 	bigResult := strings.Repeat("observed output line that is quite long. ", 300)
@@ -108,13 +103,7 @@ func TestPlannerRun_TriggerUsesProviderMeasurement(t *testing.T) {
 	}
 }
 
-// TestPlannerRun_MeasurementInvalidatedAfterRewrite 与子 Agent 那条对称：
-// 第二档重写列表之后，紧跟其后的第三档判定不能继续沿用刚作废的基数。
-// 两个循环里各有一份清零，只测一边就是留一半没闸。
 func TestPlannerRun_MeasurementInvalidatedAfterRewrite(t *testing.T) {
-	// 第二档（emergency）的门是 hard：未知模型窗口时是 180000 —— 基数必须超过它
-	// 第二档才可达（阈值 2000 只压第一档的软阈值）。第三档判定才是本用例的靶子：
-	// 基数若没被清零，重写后的短列表还会贴着 18 万+ 的旧基数再触发一次 ultimate。
 	const reported = int64(compression.DefaultContextCompressionHardThreshold) + 1000
 	bigResult := strings.Repeat("observed output line that is quite long. ", 300)
 
@@ -128,15 +117,14 @@ func TestPlannerRun_MeasurementInvalidatedAfterRewrite(t *testing.T) {
 	journal := thinklink.NewStore(0)
 
 	p := NewPlanner(PlannerConfig{
-		LLM:        eng,
-		Tools:      tools,
-		Publisher:  pub,
-		Journal:    journal,
-		Compressor: compression.NewContextCompressor(nil, "director", journal),
-		Prompts:    func(_ context.Context, _ PromptInput) (string, error) { return "SYSTEM_PROMPT", nil },
-		MaxSteps:   4,
-		LLMTimeout: 30 * time.Second,
-		// 阈值 2000：基数 4000 单独就超阈值，清零与否的差别落在第三档上
+		LLM:         eng,
+		Tools:       tools,
+		Publisher:   pub,
+		Journal:     journal,
+		Compressor:  compression.NewContextCompressor(nil, "director", journal),
+		Prompts:     func(_ context.Context, _ PromptInput) (string, error) { return "SYSTEM_PROMPT", nil },
+		MaxSteps:    4,
+		LLMTimeout:  30 * time.Second,
 		Compression: compression.Options{Enabled: true, Threshold: 2000, KeepTokens: 8, UltimateEnabled: true},
 	}, tools.state)
 
@@ -151,7 +139,6 @@ func TestPlannerRun_MeasurementInvalidatedAfterRewrite(t *testing.T) {
 	}
 }
 
-// withUsage 给响应挂上 provider 报的输入规模。
 func withUsage(resp *llm.Response, inputTokens int64) *llm.Response {
 	resp.Usage = &llm.TokenUsage{PromptTokens: inputTokens, TotalInputTokens: inputTokens}
 	return resp

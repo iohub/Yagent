@@ -13,11 +13,7 @@ import (
 	"yagent/internal/plasma"
 )
 
-// 本文件钉住 `/proposals` 的四条命令。
 //
-// 两条不变量比功能更重要：
-//  1. 判决**只**改提案 JSON 的 status 字段 —— 任何 `*.prompt.md` 的字节不许变；
-//  2. 参数错误（id 不存在 / 缺参数 / 未知子命令）只打可读提示，不 panic、不退出 TUI。
 
 func isolateProposalHome(t *testing.T) string {
 	t.Helper()
@@ -30,7 +26,6 @@ func isolateProposalHome(t *testing.T) string {
 	return dir
 }
 
-// writeProposalDoc 造一份与 propose.py 同形的提案（字段一个不少：面板要逐项显示）。
 func writeProposalDoc(t *testing.T, dir, id, status, promptPath string) string {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -84,10 +79,8 @@ func proposalField(t *testing.T, path, field string) string {
 	return string(doc[field])
 }
 
-// 空目录不报错：还没跑过 propose 的机器上"还没有"是正确答案。
 func TestProposalsCommandListEmptyDir(t *testing.T) {
 	isolateProposalHome(t)
-	// 断言里的中文是中文那一档的文案：语言必须显式钉住，否则默认英文会让它随环境变。
 	pinLang(t, LangChinese)
 	m := chromeTestModel(t, 120, 40)
 
@@ -102,7 +95,6 @@ func TestProposalsCommandListEmptyDir(t *testing.T) {
 	}
 }
 
-// 列表只列 pending，但已判决的与坏掉的都要如实点名（"队列是空的"不能错报）。
 func TestProposalsCommandListShowsPending(t *testing.T) {
 	dir := isolateProposalHome(t)
 	writeProposalDoc(t, dir, "coding-20261110T010000Z", plasma.ProposalStatusPending, "")
@@ -110,7 +102,6 @@ func TestProposalsCommandListShowsPending(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "coding-broken.json"), []byte("{ 坏"), 0o600); err != nil {
 		t.Fatalf("write broken: %v", err)
 	}
-	// "另有 1 份已判决" 是中文那一档的文案 —— 显式钉住语言。
 	pinLang(t, LangChinese)
 	m := chromeTestModel(t, 120, 40)
 
@@ -128,12 +119,10 @@ func TestProposalsCommandListShowsPending(t *testing.T) {
 	}
 }
 
-// `/proposals show <id>` 打印 diff（人读；不执行任何东西）。
 func TestProposalsCommandShowPrintsDiff(t *testing.T) {
 	dir := isolateProposalHome(t)
 	writeProposalDoc(t, dir, "coding-20261110T010000Z", plasma.ProposalStatusPending,
 		"internal/agents/coding.prompt.md")
-	// "只显示路径" 是中文那一档的文案 —— 显式钉住语言。
 	pinLang(t, LangChinese)
 	m := chromeTestModel(t, 120, 40)
 
@@ -146,16 +135,13 @@ func TestProposalsCommandShowPrintsDiff(t *testing.T) {
 	if !panelContains(lines, "status: pending") {
 		t.Errorf("面板里没有 status：%v", lines)
 	}
-	// 路径只显示，不许读也不许写 —— 文案必须把这层意思说出来。
 	if !panelContains(lines, "只显示路径") {
 		t.Errorf("prompt 路径旁边没有说明：%v", lines)
 	}
 }
 
-// 不存在的 id 只提示，不 panic、不开面板。
 func TestProposalsCommandShowMissingID(t *testing.T) {
 	isolateProposalHome(t)
-	// 三条提示（不存在 / 用法 / 未知子命令）都是中文那一档的文案 —— 显式钉住语言。
 	pinLang(t, LangChinese)
 	m := chromeTestModel(t, 120, 40)
 
@@ -168,7 +154,6 @@ func TestProposalsCommandShowMissingID(t *testing.T) {
 		t.Errorf("infoMsg = %q，want 可读提示", m.infoMsg)
 	}
 
-	// 缺参数与未知子命令同样只提示。
 	m.processCommand("/proposals show")
 	if !strings.Contains(m.infoMsg, "用法") {
 		t.Errorf("缺参数 infoMsg = %q，want 用法提示", m.infoMsg)
@@ -179,9 +164,6 @@ func TestProposalsCommandShowMissingID(t *testing.T) {
 	}
 }
 
-// 最核心的一条：approve 只把 status 从 pending 改成 approved，
-// 而 prompt_path 指向的 `*.prompt.md` 与提案的 .md 说明**逐字节不变**。
-// 变异：让 decideProposal 顺手写一次 prompt 文件 ⇒ 本用例立刻红。
 func TestProposalsCommandApproveOnlyTouchesStatus(t *testing.T) {
 	dir := isolateProposalHome(t)
 	promptDir := t.TempDir()
@@ -198,8 +180,6 @@ func TestProposalsCommandApproveOnlyTouchesStatus(t *testing.T) {
 	promptDigest := fileDigest(t, promptPath)
 	mdDigest := fileDigest(t, mdPath)
 
-	// 状态行断言（"已批准" / "未改任何 *.prompt.md"）与二次判决的"处理失败"
-	// 都是中文那一档的文案 —— 显式钉住语言。
 	pinLang(t, LangChinese)
 	m := chromeTestModel(t, 120, 40)
 	m.processCommand("/proposals approve " + id)
@@ -215,7 +195,6 @@ func TestProposalsCommandApproveOnlyTouchesStatus(t *testing.T) {
 		t.Errorf("提案的 .md 说明被改了（%s → %s）", mdDigest, got)
 	}
 
-	// 回显：状态行 + 详情面板（diff 仍在，status 已翻）。
 	statusLine := ""
 	for _, e := range m.logEntries {
 		if strings.Contains(e.content, "已批准") {
@@ -233,7 +212,6 @@ func TestProposalsCommandApproveOnlyTouchesStatus(t *testing.T) {
 		t.Errorf("面板里没有回显 diff：%v", lines)
 	}
 
-	// 判决是终态：再判一次只提示，文件不动。
 	beforeReject := fileDigest(t, jsonPath)
 	m.dialogStack.Pop()
 	m.processCommand("/proposals reject " + id)
@@ -245,7 +223,6 @@ func TestProposalsCommandApproveOnlyTouchesStatus(t *testing.T) {
 	}
 }
 
-// reject 是另一条判决分支（value 必须真写进去，不是只翻个提示）。
 func TestProposalsCommandReject(t *testing.T) {
 	dir := isolateProposalHome(t)
 	id := "coding-20261110T020000Z"

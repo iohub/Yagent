@@ -1,11 +1,6 @@
 package agents
 
-// spawn_test.go — C4 的闸门（docs/structured-concurrency-design.md D2 / D5）。
 //
-// 这两条不变量各自对应一个"错了不报错"的失败方式：
-//   D2 共享实例  → 两次委派共用一份 thinkLink，第三档压缩的重建原料里混着上一次的任务；
-//   D5 全局单槽  → 并行委派时先完成的一方 take 到别人的结果，还以自己的 callID 写进记忆。
-// 所以断言都盯着"归属"而不是"有没有崩"。
 
 import (
 	"context"
@@ -67,7 +62,6 @@ func TestSpawnForDelegation_AllFiveAreDistinctAndNilSafe(t *testing.T) {
 		t.Error("CodingAgent.Spawn 必须返回一个新实例")
 	}
 
-	// 未装配的路径必须退回 nil，让调用方去报"这个子 Agent 没接线"，而不是 panic。
 	var nilRepo *RepoAgent
 	if got := nilRepo.SpawnForDelegation(ctx); got != nil {
 		t.Error("nil 接收者的 Spawn 应返回 nil")
@@ -102,7 +96,6 @@ func TestDelegateTargetsSpawnAFreshInstancePerCall(t *testing.T) {
 		}
 	}
 
-	// 一个都没装配的 Director：spawn 必须给 nil，delegateTo 才有"not wired"那条路径。
 	bare := &DirectorAgent{}
 	for _, target := range []string{"repo", "coding", "chat", "devops", "browser"} {
 		if got := bare.delegateTargets()[target].spawn(context.Background()); got != nil {
@@ -111,7 +104,6 @@ func TestDelegateTargetsSpawnAFreshInstancePerCall(t *testing.T) {
 	}
 }
 
-// 载体必须是**每次调用各一个**：这是原来那个 Director 级单槽会串味的地方。
 func TestDelegationOutcomeIsPerCall(t *testing.T) {
 	ctxA, outA := withDelegationOutcome(context.Background())
 	ctxB, outB := withDelegationOutcome(context.Background())
@@ -139,17 +131,14 @@ func TestDelegationOutcomeIsPerCall(t *testing.T) {
 		t.Errorf("B 的载体 = %+v, want 'B 的结论'", outB.result)
 	}
 
-	// 没有载体的 ctx 上记录必须是 no-op，而不是 panic 或吞掉一次委派。
 	recordDelegationOutcome(context.Background(), AgentResult{Text: "没人认领"})
 
-	// 载体不存在时读出来就是 has=false（runner 据此跳过注入）
 	_, empty := withDelegationOutcome(context.Background())
 	if empty.has {
 		t.Error("新建的载体不该已经带上结果")
 	}
 }
 
-// 注入必须挂在自己的 callID 上 —— ParentID 是"这条摘要来自哪一次委派"的唯一答案。
 func TestInjectSubAgentMemoryUsesTheGivenCallID(t *testing.T) {
 	mem := memory.NewConversationMemory(200)
 	agent := &DirectorAgent{currentMemory: mem}
@@ -167,11 +156,9 @@ func TestInjectSubAgentMemoryUsesTheGivenCallID(t *testing.T) {
 		t.Error("摘要必须标 IsSubAgent，否则 ToMessages 会把它发给模型")
 	}
 
-	// 没接记忆（nil）时静默跳过，不该 panic。
 	(&DirectorAgent{}).injectSubAgentMemory(AgentResult{Text: "x"}, "c1", "delegate_repo")
 }
 
-// 十次"并发注入"各挂各的 callID：单槽实现在这里必然错配（take 拿到最后写入的那份）。
 func TestConcurrentInjectsKeepTheirOwnCallIDs(t *testing.T) {
 	const n = 20
 	mem := memory.NewConversationMemory(500)
@@ -208,9 +195,6 @@ func TestConcurrentInjectsKeepTheirOwnCallIDs(t *testing.T) {
 	}
 }
 
-// 未装配的子 Agent 必须走"not wired"那条友好错误，而不是 nil 解引用。
-// 原实现的 spawn 返回"装着 nil 的 interface"，所以 delegateTo 里的 `agent == nil`
-// 永远不成立 —— 这条测试就是为了把这个洞钉在原地。
 func TestDelegateTo_UnwiredSubAgentReturnsError(t *testing.T) {
 	agent := &DirectorAgent{}
 

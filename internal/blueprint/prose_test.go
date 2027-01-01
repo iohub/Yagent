@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// 本文件钉 I13（可见集合 == 派生集合）与 §7.1 的读通道语义：
-// 孤儿段落既渲染不出来也读不到；未知模块**绝不返回空**（空会被读成"这里没东西"，
-// 然后模型开始不信蓝图）。
-
 func proseFixture() (*Snapshot, *Doc) {
 	snap := testSnapshot(
 		Leaf{Dir: "internal/a", FilesTotal: 2, Fingerprint: "fa"},
@@ -27,14 +23,14 @@ func proseFixture() (*Snapshot, *Doc) {
 	return snap, doc
 }
 
-// I13：目录改名/删除后，旧注解永远不会再被扫到、也永远不会自己删；
-// 更坏的是目录名被复用时模型会读到关于**另一个旧模块**的散文。
 func TestOrphanSectionNeverRendered(t *testing.T) {
 	snap, doc := proseFixture()
 
 	for _, view := range []ProseSpec{
-		{},                    // 全量
-		{Section: SecModules}, // 只看模块段
+		{},
+
+		{Section: SecModules},
+
 		{Module: "internal/gone"},
 	} {
 		p := RenderProse(snap, doc, view)
@@ -42,19 +38,16 @@ func TestOrphanSectionNeverRendered(t *testing.T) {
 			t.Errorf("孤儿段落被渲染出来了（spec %+v）:\n%s", view, joinAll(p))
 		}
 	}
-	// 只指定模块时，孤儿等于"未知模块"：走候选回执而不是空。
 	p := RenderProse(snap, doc, ProseSpec{Section: SecModules, Module: "internal/gone"})
 	if !p.UnknownModule {
 		t.Errorf("孤儿模块没有走未知模块回执")
 	}
-	// 账目里也不许有它（否则"41 条原子"里混着没人能读到的 1 条）。
 	idx := RenderIndex(snap, doc, IndexSpec{MaxTokens: 1 << 20})
 	if idx.Atoms != 3 {
 		t.Errorf("原子账目把孤儿段落算进去了: atoms=%d, 要 3", idx.Atoms)
 	}
 }
 
-// §7.1：找不到模块时返回最接近的 5 个候选 + 一句去查 semantic_search，**不能返回空**。
 func TestUnknownModuleGivesCandidatesNotEmpty(t *testing.T) {
 	snap, doc := proseFixture()
 	p := RenderProse(snap, doc, ProseSpec{Section: SecModules, Module: "internal/aaa"})
@@ -71,7 +64,6 @@ func TestUnknownModuleGivesCandidatesNotEmpty(t *testing.T) {
 	if !strings.Contains(out, "semantic_search") {
 		t.Errorf("回执没指路到符号检索:\n%s", out)
 	}
-	// 候选按共享路径段排序：internal/a 比 internal/b 更接近 internal/aaa。
 	if p.Candidates[0] != "internal/a" {
 		t.Errorf("最接近的候选排错: %v", p.Candidates)
 	}
@@ -89,7 +81,6 @@ func TestProseFiltersFieldAndState(t *testing.T) {
 		t.Errorf("field 过滤没生效:\n%s", out)
 	}
 
-	// state 过滤走的是渲染态：指纹不符的片整片算 stale，即使落盘行写着 state:ok。
 	snap2, doc2 := proseFixture()
 	doc2.Front.ModuleFingerprints = map[string]string{"internal/a": "changed"}
 	stale := RenderProse(snap2, doc2, ProseSpec{State: StateStale})
@@ -101,8 +92,6 @@ func TestProseFiltersFieldAndState(t *testing.T) {
 	}
 }
 
-// I3 的按需视图版本：预算是硬顶，而且**夹具必须先超预算**（历史上这类测试因为
-// 夹具太小而永远不会失败）。
 func TestProseRespectsTokenBudget(t *testing.T) {
 	snap := testSnapshot(testLeaf("internal/a", 2))
 	var lines []string
@@ -149,18 +138,15 @@ func TestProsePagination(t *testing.T) {
 	if !page.Truncated {
 		t.Errorf("分页窗口没标记 Truncated")
 	}
-	// 窗口必须等于全量视图的那一段（比"少了一行"强：整行内容逐字一致）。
 	if len(page.Lines) == 1 && page.Lines[0] != all.Lines[1] {
 		t.Errorf("offset 窗口与全量视图不对齐: got %q, want %q", page.Lines[0], all.Lines[1])
 	}
-	// 越界 offset 不该 panic，也不该吐内容。
 	over := RenderProse(snap, doc, ProseSpec{Offset: 999, Limit: 5})
 	if len(over.Lines) != 0 {
 		t.Errorf("越界 offset 拿到了 %d 行", len(over.Lines))
 	}
 }
 
-// 没有快照时不阻塞、不编造：Ready=false。
 func TestRenderProseWithoutSnapshot(t *testing.T) {
 	_, doc := proseFixture()
 	p := RenderProse(nil, doc, ProseSpec{})
@@ -172,7 +158,6 @@ func TestRenderProseWithoutSnapshot(t *testing.T) {
 	}
 }
 
-// 坏行必须被回报，不许静默跳过（I18 的前半：这条承诺是"为什么没更新"能被回答的基础）。
 func TestProseReportsBrokenAtomLines(t *testing.T) {
 	snap := testSnapshot(testLeaf("internal/a", 1))
 	doc := &Doc{Front: Front{Version: docSchemaVersion}, Body: strings.Join([]string{

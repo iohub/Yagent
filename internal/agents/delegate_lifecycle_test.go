@@ -14,14 +14,7 @@ import (
 	"yagent/internal/tools"
 )
 
-// 委派的「拿到并发槽之后」这一段（P1-B）：
-//   - delegate_started / delegate_finished 两条生命周期事件（+ rollout event_msg）
-//   - 执行期每 30s 一条 status_update(phase=delegate_running)，且结束后必须停下来
 //
-// 为什么要有这些：排队期已经有 delegate_queue 心跳，而拿到槽位之后到子 Agent 自己发出
-// 第一条 model_info 之间**一条事件都没有** —— 现场那次 725 秒 rollout 空档就是这么来的。
-// 心跳与事件都直接构造 directorToolRunner 来测（参数解析、槽位、超时、panic 都在它身上），
-// 这样不必起整台 Director。
 
 func shrinkDelegateRunningHeartbeat(t *testing.T, d time.Duration) {
 	t.Helper()
@@ -30,8 +23,6 @@ func shrinkDelegateRunningHeartbeat(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { delegateRunningHeartbeatInterval = old })
 }
 
-// delegateRunningStatuses 只挑 status_update 里 phase=delegate_running 的那些。
-// 同一个事件名下还有 phase=delegate_queue，按 phase 分派才分得清"在等槽"与"在跑"。
 func delegateRunningStatuses(pub *recordingPublisher) []recordedEvent {
 	var out []recordedEvent
 	for _, ev := range pub.byType(llm.StatusUpdateEventType) {
@@ -42,28 +33,22 @@ func delegateRunningStatuses(pub *recordingPublisher) []recordedEvent {
 	return out
 }
 
-// delegateLifecycleRunner 造一台只够跑一次 delegate_* 调用的 runner（槽位、超时都够用）。
 func delegateLifecycleRunner(pub *recordingPublisher, adapter *tools.Adapter) *directorToolRunner {
 	agent := &DirectorAgent{
 		BaseAgent:              BaseAgent{Publisher: pub},
 		surface:                tools.NewSurfaceFromAdapters("test-agent", adapter),
 		maxParallelDelegations: 2,
-		// 看门狗给足：这里要测的是事件与心跳，不是超时。
-		delegateIdleTimeout: 10 * time.Second,
+		delegateIdleTimeout:    10 * time.Second,
 	}
 	return newDirectorToolRunner(agent, &director.RunState{MaxSteps: 2})
 }
 
-// 两个事件都要发，payload 关键字段要齐：started 的入参侧（delegation_id/agent/tool/args_bytes）
-// 与 finished 的出参侧（耗时、结果字节数、failed）。
 func TestDelegateStartedAndFinishedEvents(t *testing.T) {
 	const argsJSON = `{"task":"do something"}`
 
 	t.Run("success", func(t *testing.T) {
 		adapter := tools.NewAdapter("delegate_alpha", "mock delegate",
 			func(context.Context, map[string]interface{}) (interface{}, error) {
-				// 睡一下：duration_ms 是毫秒粒度，瞬时返回的子 Agent 会算出 0，
-				// 而"耗时 > 0"正是这条用例要钉的事实。
 				time.Sleep(3 * time.Millisecond)
 				return "sub-agent deliverable", nil
 			})
@@ -122,7 +107,6 @@ func TestDelegateStartedAndFinishedEvents(t *testing.T) {
 		if fin.content["outcome"] != llm.DelegateOutcomeSuccess {
 			t.Errorf("finished outcome = %v, want %q", fin.content["outcome"], llm.DelegateOutcomeSuccess)
 		}
-		// 桩适配器没有 outcome（没有子 Agent 的 AgentResult）→ 必须如实写"未知"，不能编。
 		if fin.content["stop_kind"] != llm.DelegateStopKindUnknown {
 			t.Errorf("finished stop_kind = %v, want %q（拿不到就得如实标注）", fin.content["stop_kind"], llm.DelegateStopKindUnknown)
 		}
@@ -134,7 +118,8 @@ func TestDelegateStartedAndFinishedEvents(t *testing.T) {
 	t.Run("error", func(t *testing.T) {
 		adapter := tools.NewAdapter("delegate_alpha", "mock delegate",
 			func(context.Context, map[string]interface{}) (interface{}, error) {
-				time.Sleep(3 * time.Millisecond) // 同上：让 duration_ms 有毫秒可量
+				time.Sleep(3 * time.Millisecond)
+
 				return nil, context.DeadlineExceeded
 			})
 		pub := &recordingPublisher{}
@@ -165,11 +150,8 @@ func TestDelegateStartedAndFinishedEvents(t *testing.T) {
 	})
 }
 
-// 执行期心跳：跑着的时候按间隔发 status_update(phase=delegate_running)，结束之后**不再发**。
-// 后半条是重点 —— 泄漏的 ticker 会让时间线上那一行永远不结束。
 func TestDelegateRunningHeartbeat(t *testing.T) {
 	shrinkDelegateRunningHeartbeat(t, 15*time.Millisecond)
-	// 同一条事件名下还有 delegate_queue 心跳，这里不该出现它（没排队）。
 	shrinkDelegateQueueHeartbeat(t, 5*time.Millisecond)
 
 	release := make(chan struct{})
@@ -193,7 +175,6 @@ func TestDelegateRunningHeartbeat(t *testing.T) {
 		}
 	}()
 
-	// 等心跳跳够两条：判据用"收到几条"而不是墙钟，"跳够了没"由用例自己决定何时放行。
 	deadline := time.Now().Add(3 * time.Second)
 	for len(delegateRunningStatuses(pub)) < 2 {
 		if time.Now().After(deadline) {
@@ -227,15 +208,14 @@ func TestDelegateRunningHeartbeat(t *testing.T) {
 		t.Errorf("没排队却出现了别的 phase 的 status_update: %d 条 vs running %d 条", len(got), len(statuses))
 	}
 
-	// 结束之后不许再发。
 	before := len(delegateRunningStatuses(pub))
-	time.Sleep(60 * time.Millisecond) // 4× 间隔
+	time.Sleep(60 * time.Millisecond)
+
 	if after := len(delegateRunningStatuses(pub)); after != before {
 		t.Errorf("委派结束后心跳还在发：%d → %d 条（停不下来的 ticker 会让时间线永远不结束）", before, after)
 	}
 }
 
-// panic 展开路径同样要有 delegate_finished（outcome=panic）且心跳必须停掉。
 func TestDelegatePanicEmitsFinishedAndStopsHeartbeat(t *testing.T) {
 	shrinkDelegateRunningHeartbeat(t, 5*time.Millisecond)
 
@@ -273,7 +253,6 @@ func TestDelegatePanicEmitsFinishedAndStopsHeartbeat(t *testing.T) {
 	}
 }
 
-// delegate_total_timeout 的配置面 → 运行值三态解析（与 internal/config 的 validate 配对）。
 func TestResolveDelegateTotalTimeout(t *testing.T) {
 	if config.DefaultDelegateTotalTimeout != 20*time.Minute {
 		t.Fatalf("DefaultDelegateTotalTimeout = %v, want 20m", config.DefaultDelegateTotalTimeout)
@@ -294,8 +273,6 @@ func TestResolveDelegateTotalTimeout(t *testing.T) {
 	}
 }
 
-// 键要从配置一路走到 Director 的字段。这一条钉的是 NewDirectorAgent 里那句赋值 ——
-// 漏掉它的表现不是崩溃，是"默认 20m 根本没生效（永远不限）"。
 func TestDirectorAgentTakesDelegateTotalTimeoutFromConfig(t *testing.T) {
 	gctx := newTestGlobalCtx(t.TempDir())
 
@@ -319,8 +296,6 @@ func TestDirectorAgentTakesDelegateTotalTimeoutFromConfig(t *testing.T) {
 	}
 }
 
-// agent_exit 这个布尔位只能来自真实的 StopKind。llm 包不能 import memory（memory 依赖 llm），
-// 所以那边写的是字面量副本 —— 这一条就是钉住两份字面量没有漂走的那道守卫。
 func TestDelegateFinishedPayloadAgentExitComesFromStopKind(t *testing.T) {
 	if got := llm.DelegateFinishedPayload("alpha", "delegate_alpha", "c1", time.Second, 10, llm.DelegateOutcomeSuccess, memory.StopKindAgentExit); got["agent_exit"] != true {
 		t.Errorf("stop_kind=%q 时 agent_exit = %v, want true（字面量与 memory.StopKindAgentExit 漂走了？）",
@@ -337,8 +312,6 @@ func TestDelegateFinishedPayloadAgentExitComesFromStopKind(t *testing.T) {
 	}
 }
 
-// rollout 落盘：有 writer 时同样的两条事件要写进 rollout 文件（这是"事后查得到"那一半；
-// 现场失败的正是它 —— 725 秒里文件是真空白）。
 func TestDelegateLifecycleWritesRolloutEvents(t *testing.T) {
 	adapter := tools.NewAdapter("delegate_alpha", "mock delegate",
 		func(context.Context, map[string]interface{}) (interface{}, error) { return "ok", nil })
@@ -358,7 +331,6 @@ func TestDelegateLifecycleWritesRolloutEvents(t *testing.T) {
 	if err := writer.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	// Close 之后才能整读：写侧的 bufio 已刷盘。
 	rawBytes, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("读 rollout 文件: %v", err)

@@ -6,13 +6,7 @@ import (
 	"time"
 )
 
-// 熔断器是 Director 的唯一自动停机闸门：planner_run.go 每轮用
-// RecoveryHandler.IsCircuitBreakerOpen()（即 !Allow()）决定是否放弃本轮。
-// 它的状态机一旦写错，表现不是报错而是"永远不熔断"（LLM 全挂时继续烧 token）
-// 或"过早熔断"（一次网络抖动就把整个 Director 锁死）。
 //
-// 这些用例原先散在 internal/agents/director/recovery_test.go 里，
-// 于是本包的覆盖率显示 0%，而契约的归属也看不见。
 
 func TestCircuitBreaker_InitialStateAllows(t *testing.T) {
 	cb := NewCircuitBreaker(5, 30*time.Second)
@@ -24,7 +18,6 @@ func TestCircuitBreaker_InitialStateAllows(t *testing.T) {
 	}
 }
 
-// 阈值是"累计失败 >= threshold 才打开"，不是 >。写成 > 会让每次熔断都多失败一次。
 func TestCircuitBreaker_OpensExactlyAtThreshold(t *testing.T) {
 	cb := NewCircuitBreaker(3, 30*time.Second)
 
@@ -38,7 +31,8 @@ func TestCircuitBreaker_OpensExactlyAtThreshold(t *testing.T) {
 		}
 	}
 
-	cb.Failure() // 第 3 次 == threshold
+	cb.Failure()
+
 	if got := cb.State(); got != "open" {
 		t.Fatalf("after %d failures State() = %q, want open", 3, got)
 	}
@@ -47,8 +41,6 @@ func TestCircuitBreaker_OpensExactlyAtThreshold(t *testing.T) {
 	}
 }
 
-// 打开后必须持续拒绝，直到 resetTimeout 到点。用 SetLastFailure 拨时钟而不是
-// time.Sleep：睡 50ms 只测得到一种超时，把 resetTimeout 改小就直接假红。
 func TestCircuitBreaker_StaysOpenUntilResetTimeoutElapses(t *testing.T) {
 	const reset = 30 * time.Second
 	cb := NewCircuitBreaker(1, reset)
@@ -71,9 +63,6 @@ func TestCircuitBreaker_StaysOpenUntilResetTimeoutElapses(t *testing.T) {
 	}
 }
 
-// Allow() 本身带状态迁移副作用：IsCircuitBreakerOpen() 就是 !Allow()，
-// 所以"查询闸门"这个动作就是半开期的试探请求。迁移只能发生一次 ——
-// 第二次 Allow() 必须停在 half-open（并因单探针而被拒），否则每次轮询都在重新试探。
 func TestCircuitBreaker_OpenTransitionsToHalfOpenOnce(t *testing.T) {
 	cb := NewCircuitBreaker(1, 10*time.Millisecond)
 	cb.Failure()
@@ -93,8 +82,6 @@ func TestCircuitBreaker_OpenTransitionsToHalfOpenOnce(t *testing.T) {
 	}
 }
 
-// 半开试探成功 → 闭合，并且 failures 归零：闭合后必须重新数满阈值才会再打开，
-// 只改 state 不清计数的话下一次失败会立刻熔断。
 func TestCircuitBreaker_HalfOpenTrialSuccessCloses(t *testing.T) {
 	cb := NewCircuitBreaker(3, 30*time.Second)
 	cb.Failure()
@@ -131,14 +118,11 @@ func TestCircuitBreaker_HalfOpenTrialFailureReopens(t *testing.T) {
 	if got := cb.State(); got != "open" {
 		t.Fatalf("State() = %q after half-open trial failed, want open", got)
 	}
-	// 重开后重新计时：这次失败把 lastFailure 推到当下。
 	if cb.Allow() {
 		t.Error("Allow() = true right after re-opening, want false")
 	}
 }
 
-// open 期直接 Success() 也要能闭合。这条路径在生产里可达：
-// 半开试探成功前，另一条并发委派链已先返回。
 func TestCircuitBreaker_SuccessWhileOpenCloses(t *testing.T) {
 	cb := NewCircuitBreaker(2, 30*time.Second)
 	cb.Failure()
@@ -156,8 +140,6 @@ func TestCircuitBreaker_SuccessWhileOpenCloses(t *testing.T) {
 	}
 }
 
-// 计数的语义是"连续失败"而不是"累计失败"：中间一次成功必须把计数清零，
-// 否则一个长会话里零星失败攒够阈值就会永久熔断。
 func TestCircuitBreaker_SuccessClearsConsecutiveCount(t *testing.T) {
 	cb := NewCircuitBreaker(3, 30*time.Second)
 	cb.Failure()
@@ -175,8 +157,6 @@ func TestCircuitBreaker_SuccessClearsConsecutiveCount(t *testing.T) {
 	}
 }
 
-// Reset 是 Director 在新任务开始时走的复位路径。只改 state 不清 failures 的话，
-// 下一次单点失败就会立刻熔断（阈值 3、failures 已是 2）。
 func TestCircuitBreaker_ResetClearsStateAndFailures(t *testing.T) {
 	cb := NewCircuitBreaker(3, 30*time.Second)
 	cb.Failure()
@@ -199,12 +179,6 @@ func TestCircuitBreaker_ResetClearsStateAndFailures(t *testing.T) {
 	}
 }
 
-// half-open 只放**一个**探针。旧实现（`case "half-open": return true`）对每个调用者
-// 都放行，于是 provider 刚恢复的那一刻，所有在飞请求——并发委派下是一整批子 Agent——
-// 同时冲向它，而其中一个失败就把熔断重新打开，等于自己把自己打回去。
-//
-// 这条用例是原 TestCircuitBreaker_HalfOpenAdmitsEveryRequest 的改写（那个注释
-// 就要求"改行为时必须连同本用例一起改写，而不是静默删掉"）。
 func TestCircuitBreaker_HalfOpenAdmitsExactlyOneProbe(t *testing.T) {
 	cb := NewCircuitBreaker(1, 30*time.Second)
 	cb.Failure()
@@ -222,7 +196,6 @@ func TestCircuitBreaker_HalfOpenAdmitsExactlyOneProbe(t *testing.T) {
 		t.Errorf("State() = %q, want half-open", got)
 	}
 
-	// 试探成功 → 闸门开回 closed，后续调用者照常通过。
 	cb.Success()
 	if !cb.Allow() {
 		t.Error("试探成功后仍拒绝，want Allow() = true")
@@ -232,7 +205,6 @@ func TestCircuitBreaker_HalfOpenAdmitsExactlyOneProbe(t *testing.T) {
 	}
 }
 
-// 试探失败 → 重回 open，而不是"探针额度忘了清"导致后续永远进不来。
 func TestCircuitBreaker_HalfOpenTrialFailureReopensAndRejects(t *testing.T) {
 	cb := NewCircuitBreaker(1, 30*time.Second)
 	cb.Failure()
@@ -250,7 +222,6 @@ func TestCircuitBreaker_HalfOpenTrialFailureReopensAndRejects(t *testing.T) {
 	}
 }
 
-// 探针没人回报（调用方死在半路）时不能永久锁死：过了 resetTimeout 重新放行一次。
 func TestCircuitBreaker_StuckProbeExpires(t *testing.T) {
 	cb := NewCircuitBreaker(1, 20*time.Millisecond)
 	cb.Failure()
@@ -271,8 +242,6 @@ func TestCircuitBreaker_StuckProbeExpires(t *testing.T) {
 	}
 }
 
-// 并发安全：Director 的主循环与委派回调都可能在写。不带 -race 时这个用例主要
-// 抓死锁与状态错乱（例如某次改动把 mu 挪出 Allow()，half-open 迁移会丢更新）。
 func TestCircuitBreaker_ConcurrentCallsKeepStateCoherent(t *testing.T) {
 	cb := NewCircuitBreaker(4, time.Hour)
 
@@ -302,7 +271,6 @@ func TestCircuitBreaker_ConcurrentCallsKeepStateCoherent(t *testing.T) {
 	default:
 		t.Errorf("State() = %q after concurrent churn, want one of closed/open/half-open", got)
 	}
-	// 阈值 4、期间有大量 Failure()，终态只可能是 open 或刚被 Success() 拉回 closed。
 	if got := cb.State(); got == "half-open" {
 		t.Errorf("State() = half-open with resetTimeout=1h, unreachable: nothing waited an hour")
 	}

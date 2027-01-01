@@ -9,11 +9,7 @@ import (
 	"yagent/internal/llm/scripted"
 )
 
-// 脚本引擎已提升到 internal/llm/scripted（ADR-12）：5a 结构夹具必须在**生产路径**上跑，
-// 而测试文件里的类型生产用不了。测试与生产共用同一个载体（坑 33），所以本文件只剩
-// 类型别名与"接受 *testing.T 的取值助手"这层薄壳 —— 实现一份，没有第二份可漂。
 //
-// 别名不是"新旧并存"：scripted.Engine 就是唯一实现，下面这些名字只是既有调用点的本地叫法。
 
 type (
 	scriptStep          = scripted.Step
@@ -37,7 +33,6 @@ func messagesText(msgs []llm.Message) string { return scripted.MessagesText(msgs
 
 func truncateForFailure(s string) string { return scripted.TruncateForFailure(s) }
 
-// lastCallFor 取该 Agent 最近一次调用；没有就报出来，别让用例拿零值继续跑。
 func lastCallFor(t *testing.T, e *agentScriptedEngine, agent string) scriptedCall {
 	t.Helper()
 	calls := e.CallsFor(agent)
@@ -47,8 +42,6 @@ func lastCallFor(t *testing.T, e *agentScriptedEngine, agent string) scriptedCal
 	return calls[len(calls)-1]
 }
 
-// callTextContaining 返回第一次"消息里出现 needle"的调用全文。
-// 找不到时把全部调用打出来 —— 链路测试失败最常见的形态是"文本没送到"。
 func callTextContaining(t *testing.T, e *agentScriptedEngine, needle string) string {
 	t.Helper()
 	for _, c := range e.Calls() {

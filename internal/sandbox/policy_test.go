@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// sortedCopy 让期望值不必手写成"看起来已排序"的顺序：排序规则只有 Normalize 一份，
-// 测试里再抄一遍规则就等于抄错的风险。
 func sortedCopy(in []string) []string {
 	out := append([]string(nil), in...)
 	sort.Strings(out)
@@ -26,8 +24,6 @@ func containsPath(list []string, want string) bool {
 	return false
 }
 
-// Normalize 的四件事一次钉住：~/ 与 ~ 展开到 $HOME、相对路径按 Workspace 解析、
-// 去重排序（compileSBPL 的字节稳定性靠它）、空切片归一成 nil。
 func TestPolicyNormalizeExpandsHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -67,9 +63,6 @@ func TestPolicyNormalizeExpandsHome(t *testing.T) {
 	}
 }
 
-// 交集硬校验：Deny 与 FSRead / FSWrite 精确相等即报错（自相矛盾的策略两端行为还不一样：
-// Seatbelt 上 deny 赢、Landlock 上 allow 赢），但父/子包含不算冲突 ——
-// PTC 的 ~/.yagent/bin（读）与 ~/.yagent（deny）是合法且必要的组合。
 func TestPolicyNormalizeRejectsDenyIntersect(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -96,7 +89,6 @@ func TestPolicyNormalizeRejectsDenyIntersect(t *testing.T) {
 		t.Errorf("error 文案要指到 [tools.sandbox] 的键名，got %v", err)
 	}
 
-	// 父/子包含合法：PTC 只读 ~/.yagent/bin，而 ~/.yagent 整体在 Deny 里。
 	nested := Policy{Workspace: ws, FSRead: []string{"~/.yagent/bin"}, Deny: []string{"~/.yagent"}}
 	if err := nested.Normalize(); err != nil {
 		t.Errorf("~/.yagent/bin 与 Deny ~/.yagent 是合法组合，不该报错: %v", err)
@@ -110,8 +102,6 @@ func TestPolicyNormalizeRejectsEmptyWorkspace(t *testing.T) {
 	}
 }
 
-// [tools.sandbox] 的显式配置怎么叠到缺省策略上：read-only 归零 FSWrite、
-// 三组路径都追加、显式路径的存在性必须校验（拼错要报错而不是静默忽略）。
 func TestPolicyForWorkspaceAppliesConfig(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -140,7 +130,6 @@ func TestPolicyForWorkspaceAppliesConfig(t *testing.T) {
 		t.Error("Network 应跟随 [tools.sandbox] network = true")
 	}
 
-	// read-only：FSWrite 归零（工作区也写不了）。
 	ro := defaultSandboxCfg()
 	ro.Profile = ProfileReadOnly
 	setSandboxConfigForTest(t, ro)
@@ -155,7 +144,6 @@ func TestPolicyForWorkspaceAppliesConfig(t *testing.T) {
 		t.Errorf("Profile = %q, want %q", pol.Profile, ProfileReadOnly)
 	}
 
-	// 显式写的路径不存在 → 报错并点名键名（用户以为自己放行了某处，实际什么都没放行）。
 	bad := defaultSandboxCfg()
 	bad.ExtraReadPaths = []string{"~/definitely-missing-dir"}
 	setSandboxConfigForTest(t, bad)
@@ -166,9 +154,6 @@ func TestPolicyForWorkspaceAppliesConfig(t *testing.T) {
 	}
 }
 
-// PTC 的写集是专用的：只有 workDir 与 os.TempDir()，不再含工作区与工具链缓存；
-// 读集补齐 python 前缀、workDir、上两级 rootDir 与 ~/.yagent/bin，且刻意不含
-// ~/.yagent/config（API key 在那里）。
 func TestPolicyForPTCUsesDedicatedWriteSet(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -191,7 +176,6 @@ func TestPolicyForPTCUsesDedicatedWriteSet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PolicyForPTC: %v", err)
 	}
-	// os.TempDir() 在 darwin 上常带尾斜杠（$TMPDIR），Normalize 会 Clean 掉它。
 	wantWrite := sortedCopy([]string{workDir, filepath.Clean(os.TempDir())})
 	if !reflect.DeepEqual(pol.FSWrite, wantWrite) {
 		t.Errorf("PTC FSWrite = %v, want %v（只有 workDir 与 os.TempDir()）", pol.FSWrite, wantWrite)
@@ -208,8 +192,6 @@ func TestPolicyForPTCUsesDedicatedWriteSet(t *testing.T) {
 		t.Errorf("缺省敏感集里的 ~/.yagent 应进 Deny（只 deny 写，读靠不在白名单）: %v", pol.Deny)
 	}
 
-	// 给了 runnerPath 就按它放行：生产是 ~/.yagent/bin，go test 回落到仓库的 dist/bin ——
-	// 放错目录的后果是 python 打不开 runner（"can't open file … Operation not permitted"）。
 	runnerDir := filepath.Join(t.TempDir(), "dist", "bin")
 	if err := os.MkdirAll(runnerDir, 0o755); err != nil {
 		t.Fatalf("mkdir %s: %v", runnerDir, err)
@@ -222,7 +204,6 @@ func TestPolicyForPTCUsesDedicatedWriteSet(t *testing.T) {
 		t.Errorf("给了 runnerPath 却没把它的目录放进 FSRead: %v", withRunner.FSRead)
 	}
 
-	// 缺参数不猜：pythonPath / workDir 是 PTC 写集与读集的来源。
 	if _, err := PolicyForPTC(ws, "", workDir, ""); err == nil {
 		t.Error("pythonPath 为空必须报错")
 	}

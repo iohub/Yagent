@@ -5,13 +5,8 @@ import (
 	"testing"
 )
 
-// 压暗内核的闸门。每条都对应 dim.go 头注里的一条规矩，删掉那条规矩就红。
-
 const esc = "\x1b["
 
-// TestDim_SGRTable 钉住"只动前景 + 保持原编码族 + 认不出来就原样"。
-// 期望值全是按 dimValue(v)=v*55/100+8 与两套 256 调色板手算的，
-// 不是跑出来抄的 —— 抄实现结果就等于把 bug 写成规格。
 func TestDim_SGRTable(t *testing.T) {
 	cases := []struct {
 		name, in, want string
@@ -45,8 +40,6 @@ func TestDim_SGRTable(t *testing.T) {
 	}
 }
 
-// TestDim_LightAnchor 钉住浅色终端往**亮**的方向压：混向 #e8e8e8，而不是把深色底的那套
-// 锚点硬套上来（那会让浅色终端的字反而更黑、更抢）。
 func TestDim_LightAnchor(t *testing.T) {
 	if got, want := dimSGR(esc+"38;2;0;0;0m", false), esc+"38;2;104;104;104m"; got != want {
 		t.Errorf("浅色锚点 dimSGR = %q, want %q", got, want)
@@ -56,15 +49,17 @@ func TestDim_LightAnchor(t *testing.T) {
 	}
 }
 
-// TestDim_KeepsForeignBytes 钉住规矩 ③：不是 SGR 的控制序列一律逐字节原样。
-// 这些序列写坏一条的后果不是"不暗"，是终端状态错乱（超链接把后面的字吞掉、光标序列被当颜色）。
 func TestDim_KeepsForeignBytes(t *testing.T) {
 	for _, s := range []string{
-		"\x1b[?25l",                     // 私有 CSI：隐藏光标
-		"\x1b[1000D",                     // 退 1000 列
-		"\x1b]8;;https://example.com\x07", // OSC 8 超链接
-		"\x1bM",                          // 单字符 ESC 序列（反向换行）
-		"\x1b[38;5",                      // 未闭合：剩下的必须原样落地
+		"\x1b[?25l",
+
+		"\x1b[1000D",
+
+		"\x1b]8;;https://example.com\x07",
+
+		"\x1bM",
+
+		"\x1b[38;5",
 	} {
 		if got := dimSGRKeepAll(s); got != s {
 			t.Errorf("非 SGR 序列被改写: %q -> %q", s, got)
@@ -72,8 +67,6 @@ func TestDim_KeepsForeignBytes(t *testing.T) {
 	}
 }
 
-// dimSGRKeepAll 走完整的行扫描（不是直接调 dimSGR），因为要测的是"扫描器会不会动它"。
-// 减掉 dimAnsi 在行首/行尾加的那两条固定序列。
 func dimSGRKeepAll(s string) string {
 	out := dimAnsi(s, true)
 	out = strings.TrimPrefix(out, dimNeutralSeq)
@@ -83,8 +76,6 @@ func dimSGRKeepAll(s string) string {
 	return out
 }
 
-// TestDim_LineContract 钉住行级形态：每行前置压暗后的默认字色、后置 reset，
-// 空行一个字节都不写（那里没字可压，多一条序列就多一次漏进下一块面板的机会）。
 func TestDim_LineContract(t *testing.T) {
 	got := dimAnsi("a\n\nb", true)
 	want := dimNeutralSeq + "a\x1b[0m\n\n" + dimNeutralSeq + "b\x1b[0m"
@@ -96,10 +87,6 @@ func TestDim_LineContract(t *testing.T) {
 	}
 }
 
-// TestDim_NeverBrightensAndKeepsFamily 对 256 个索引逐条扫：输出必须留在同一段里
-// （16 色的亮半区退到暗半区是唯一的跨段，那是主题自己的暗一档），
-// 压暗后不得比输入更接近白色，而且**必须真的压暗了一部分** ——
-// 一条都不变的表就是恒真的装饰。
 func TestDim_NeverBrightensAndKeepsFamily(t *testing.T) {
 	changed := 0
 	for n := 0; n < 256; n++ {
@@ -156,7 +143,6 @@ func band(n int) int {
 	}
 }
 
-// channelOf 返回索引的代表亮度：灰阶取通道值，立方取三档平均（只用于比较亮度方向）。
 func channelOf(n int) int {
 	switch band(n) {
 	case bandCube:

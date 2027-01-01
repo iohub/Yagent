@@ -7,7 +7,6 @@ import (
 	"yagent/internal/llm"
 )
 
-// 遥测接缝必须在一次委派结束后带着真实指标触发（ADR-6）。
 func TestEmitDelegationMetrics_CarriesMetrics(t *testing.T) {
 	a := &DirectorAgent{}
 	var got DelegationMetrics
@@ -44,12 +43,9 @@ func TestEmitDelegationMetrics_CarriesMetrics(t *testing.T) {
 	}
 }
 
-// 唯一失败模式是 panic（去掉 nil 钩子守卫即 nil 解引用）；P9 之前 app 不接线，
-// nil 钩子是生产常态，所以这条 fail-safe 必须有。
 func TestEmitDelegationMetrics_NilHookIsSafe(t *testing.T) {
 	// hygiene:panic-guard
 	a := &DirectorAgent{}
-	// 没装钩子时不能 panic。
 	a.emitDelegationMetrics("delegate_x", "c", "", "", errors.New("boom"), AgentResult{})
 }
 
@@ -66,10 +62,6 @@ func TestEmitDelegationMetrics_MarksErrors(t *testing.T) {
 	}
 }
 
-// TestEmitDelegationMetrics_ExecutorOverridesToolSuffix 钉住 custom 分支的执行者优先：
-// `delegate_meta` 的工具名后缀是 "meta"，但真正跑了 LLM 循环的是它刚生成的 Agent。
-// 不覆盖的后果是账本里出现一条 "meta 跑了 N 步 / 花了 N token" 的假样本（评分按
-// agent 分组，meta 于是带着别人的成绩单进排行榜）。
 func TestEmitDelegationMetrics_ExecutorOverridesToolSuffix(t *testing.T) {
 	a := &DirectorAgent{}
 	var got DelegationMetrics

@@ -22,7 +22,7 @@ func TestStoreWritesSpanAndMetric(t *testing.T) {
 	span.AddLink("0123456789abcdef0123456789abcdef", "0123456789abcdef")
 	span.SetError(errors.New("boom"))
 	span.End()
-	span.End() // 幂等
+	span.End()
 
 	AddCounter("test.counter", 3, map[string]string{"error.type": "boom"})
 	RecordHistogram("test.histogram", 0.5, nil)
@@ -88,8 +88,6 @@ func TestStoreWritesSpanAndMetric(t *testing.T) {
 		t.Errorf("duration_ms = %v，不应为负", spanLine["duration_ms"])
 	}
 	attrs, _ := spanLine["attrs"].(map[string]any)
-	// 整型属性在信封里是 intValue（十进制字符串），解码回 int64 —— 与旧 NDJSON 逐行
-	// 解析出来的 float64 不同，这是新落盘契约的一部分（见 DecodeSpans 的注释）。
 	if attrs["a"] != int64(1) || attrs["b"] != "two" || attrs["c"] != true {
 		t.Errorf("attrs 不对：%v", attrs)
 	}
@@ -114,7 +112,6 @@ func TestStoreWritesSpanAndMetric(t *testing.T) {
 }
 
 func TestQueueFullDropsWithoutBlocking(t *testing.T) {
-	// 不 start writer goroutine 的 store：等价于「落盘完全停摆」，队列容量 4096 灌满必丢。
 	st := newStore(t.TempDir())
 	prev := global.Swap(&runtimeState{mode: "local", store: st})
 	t.Cleanup(func() { global.Store(prev) })
@@ -127,7 +124,8 @@ func TestQueueFullDropsWithoutBlocking(t *testing.T) {
 	if sp == nil {
 		t.Fatal("span 为 nil")
 	}
-	sp.End() // 走 span.End 的入队路径
+	sp.End()
+
 	elapsed := time.Since(start)
 
 	if elapsed > 5*time.Second {
@@ -142,9 +140,6 @@ func TestRetentionCleanup(t *testing.T) {
 	dir := t.TempDir()
 	oldTime := time.Now().AddDate(0, 0, -30)
 
-	// trace 文件现在按 session_id 命名（名字里没有日期），保留期清扫只能看 mtime：
-	// 两个旧的（span 信封 + 指标 NDJSON）必须一起清；今天的（含 session 命名的）必须留；
-	// 非遥测文件（后缀不是 .jsonl）不能误删。
 	oldTrace := filepath.Join(dir, "old-session-id.jsonl")
 	oldMetrics := filepath.Join(dir, "2001-01-01.metrics.jsonl")
 	freshSessionTrace := filepath.Join(dir, "fresh-session-id.jsonl")
@@ -167,7 +162,6 @@ func TestRetentionCleanup(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = Shutdown(context.Background()) })
 
-	// span 信封与指标文件同属一天的遥测，保留期清扫必须两种一起清。
 	for _, f := range []string{oldTrace, oldMetrics} {
 		if _, err := os.Stat(f); !os.IsNotExist(err) {
 			t.Fatalf("超出保留期的旧文件 %s 未被清扫：%v", filepath.Base(f), err)
@@ -224,7 +218,6 @@ func TestInitReentrant(t *testing.T) {
 }
 
 func TestContentModeValue(t *testing.T) {
-	// 默认值是 off：不上报消息体（正文会让 trace 文件迅速膨胀）。
 	t.Setenv("YAGENT_TELEMETRY", "off")
 	t.Setenv("YAGENT_TELEMETRY_CONTENT", "")
 	t.Cleanup(ResetContentMode)
@@ -236,7 +229,6 @@ func TestContentModeValue(t *testing.T) {
 		t.Fatalf("默认内容级别应为 off，得到 %v", got)
 	}
 
-	// 显式写 ref / full 才采集正文。
 	t.Setenv("YAGENT_TELEMETRY_CONTENT", "ref")
 	if err := Init(Config{Dir: t.TempDir()}); err != nil {
 		t.Fatalf("Init env ref: %v", err)

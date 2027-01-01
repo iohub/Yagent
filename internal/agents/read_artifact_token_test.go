@@ -14,21 +14,10 @@ import (
 	"yagent/internal/tokenutil"
 )
 
-// 本文件守 read_artifact 的 token 分页（[artifact] read_max_tokens，默认 2000）：
-// 两阶段（rune 启发式候选 → tokenutil 精确校准）、降级路径（按 rune 封顶）、
-// 首行防不进展保证、长单行 start_col 续读、v1 老 artifact 降级读、ctx 取消。
-// 旧 rune 行为（read_max_tokens=0）的回归用例仍在 read_artifact_tool_test.go，
-// 那份文件里的分页断言一律显式钉在 legacy 档上。
-
-// withReadMaxTokens 临时把 [artifact] read_max_tokens 设为 tokens（0 = 退回旧 rune 行为），
-// 测试结束恢复原值。read_artifact 的预算走全局配置（与 [blackboard] 同构的全局事实源），
-// 所以每个碰分页语义的用例都得显式声明自己跑在哪一档上。
 func withReadMaxTokens(t *testing.T, tokens int) {
 	t.Helper()
 	prev := config.GlobalArtifact()
 	t.Cleanup(func() {
-		// presence 两个键都置真：prev 里的 SearchMaxTokens 即使是 0（显式关闭）也要原样恢复，
-		// 不能被"没写这个键"的默认值覆盖。
 		config.SetGlobalArtifact(prev, config.ArtifactPresence{Section: true, ReadMaxTokens: true, SearchMaxTokens: true})
 	})
 	cfg := prev
@@ -37,9 +26,6 @@ func withReadMaxTokens(t *testing.T, tokens int) {
 		config.ArtifactPresence{Section: true, ReadMaxTokens: true, SearchMaxTokens: true})
 }
 
-// tokenTestLines 生成 n 行伪随机 ASCII 文本（每行 width 个字母 + 行号前缀）。
-// 为什么要伪随机而不是 strings.Repeat：重复串会被 BPE 大幅压缩，token 估算失真，
-// 分页边界就不可复现了。
 func tokenTestLines(n, width int, seed uint32) []string {
 	x := seed
 	lines := make([]string, 0, n)
@@ -54,9 +40,6 @@ func tokenTestLines(n, width int, seed uint32) []string {
 	return lines
 }
 
-// readArtifactBody 取出一页输出的正文段：去掉头部展示行与尾部 [more: 提示。
-// token 预算管的是正文（头部/尾部提示行是预算外的余量），所以断言预算时量这一段；
-// 长单行的 [continue ...] 提示在正文行内，算正文。
 func readArtifactBody(page string) string {
 	if i := strings.IndexByte(page, '\n'); i >= 0 {
 		page = page[i+1:]
@@ -67,8 +50,6 @@ func readArtifactBody(page string) string {
 	return page
 }
 
-// artifactLineFragment 从"单行 artifact"的一页输出里取回本页展示的正文片段。
-// 输出形态：头部一行 → 正文行 `%*d: <fragment>[... marker]`（单行 artifact 没有 [more:]）。
 func artifactLineFragment(page string) (string, bool) {
 	i := strings.IndexByte(page, '\n')
 	if i < 0 {
@@ -89,8 +70,6 @@ func artifactLineFragment(page string) (string, bool) {
 	return frag, true
 }
 
-// TestReadArtifactTokenBudgetEnglish 英文正文按 token 预算分页：每页正文的
-// tokenutil.EstimateTokens ≤ 预算（不读超），且给出 [more:] 续读坐标（也没读空）。
 func TestReadArtifactTokenBudgetEnglish(t *testing.T) {
 	withReadMaxTokens(t, 200)
 	ref := saveTestArtifact(t, strings.Join(tokenTestLines(120, 120, 11), "\n"))
@@ -108,8 +87,6 @@ func TestReadArtifactTokenBudgetEnglish(t *testing.T) {
 	}
 }
 
-// TestReadArtifactTokenBudgetChinese 中文正文按 token 预算分页（tiktoken 下中文约 1 token/rune，
-// 降级路径下按 300 rune 封顶 —— 两种环境都必须守住 EstimateTokens(body) ≤ 300）。
 func TestReadArtifactTokenBudgetChinese(t *testing.T) {
 	withReadMaxTokens(t, 300)
 	lines := make([]string, 150)
@@ -131,8 +108,6 @@ func TestReadArtifactTokenBudgetChinese(t *testing.T) {
 	}
 }
 
-// TestReadArtifactTokenBudgetMixed 中英混合 + JSON 行：每页正文守预算，且照续读坐标翻下一页
-// 也守预算（校准不是只管第一页）。
 func TestReadArtifactTokenBudgetMixed(t *testing.T) {
 	withReadMaxTokens(t, 250)
 	var lines []string
@@ -162,7 +137,6 @@ func TestReadArtifactTokenBudgetMixed(t *testing.T) {
 	}
 }
 
-// TestReadArtifactEveryPageWithinBudget 每一页正文都不超预算，且翻页必然收敛。
 func TestReadArtifactEveryPageWithinBudget(t *testing.T) {
 	withReadMaxTokens(t, 150)
 	ref := saveTestArtifact(t, strings.Join(tokenTestLines(80, 90, 41), "\n"))
@@ -185,11 +159,10 @@ func TestReadArtifactEveryPageWithinBudget(t *testing.T) {
 	}
 }
 
-// TestReadArtifactTokenLongLineContinuation 超长单行在 token 预算下按 rune 窗口切片续读：
-// 各页片段拼起来必须与原文逐字符相等（不重复、不丢失），且确实分了多页。
 func TestReadArtifactTokenLongLineContinuation(t *testing.T) {
 	withReadMaxTokens(t, 200)
-	long := strings.Repeat("0123456789abcdefghij", 600) // 12000 runes，单行
+	long := strings.Repeat("0123456789abcdefghij", 600)
+
 	ref := saveTestArtifact(t, long)
 
 	var got strings.Builder
@@ -217,8 +190,6 @@ func TestReadArtifactTokenLongLineContinuation(t *testing.T) {
 	}
 }
 
-// TestReadArtifactTinyBudgetStillProgresses 预算小到 1 token 也必须输出首行并给出前进一格的坐标：
-// 否则模型会在同一个 start_line/start_col 上无限打转。
 func TestReadArtifactTinyBudgetStillProgresses(t *testing.T) {
 	withReadMaxTokens(t, 1)
 	ref := saveTestArtifact(t, "hello world this is line one\nsecond line\nthird line")
@@ -232,8 +203,6 @@ func TestReadArtifactTinyBudgetStillProgresses(t *testing.T) {
 	}
 }
 
-// TestReadArtifactLegacyRuneModeStillAvailable read_max_tokens=0 退回旧 rune 预算：
-// 同一份 60 行 × ~300 rune 的正文，legacy 一次读完（< 24000 rune），token 模式要分页。
 func TestReadArtifactLegacyRuneModeStillAvailable(t *testing.T) {
 	ref := saveTestArtifact(t, strings.Join(tokenTestLines(60, 300, 23), "\n"))
 
@@ -253,8 +222,6 @@ func TestReadArtifactLegacyRuneModeStillAvailable(t *testing.T) {
 	}
 }
 
-// TestReadArtifactFallbackCapsByRunes tokenutil 降级（len/4 对中文约 4 倍低估）时不信任
-// EstimateTokens，改按 read_max_tokens 个 rune 的保守上限截断。
 func TestReadArtifactFallbackCapsByRunes(t *testing.T) {
 	orig := artifactFallbackProbe
 	artifactFallbackProbe = func() bool { return true }
@@ -276,8 +243,6 @@ func TestReadArtifactFallbackCapsByRunes(t *testing.T) {
 	}
 }
 
-// TestReadArtifactV1ArtifactStillPages v1 老 artifact（整份 JSON，WalkBody 走降级路径）
-// 仍能按 token 预算正确分页并取回最后一行。
 func TestReadArtifactV1ArtifactStillPages(t *testing.T) {
 	withReadMaxTokens(t, 500)
 	root := t.TempDir()
@@ -322,8 +287,6 @@ func TestReadArtifactV1ArtifactStillPages(t *testing.T) {
 	}
 }
 
-// TestReadArtifactEmptyAndBlankLines 空正文（算 1 行空行）与含空行的多行文本：
-// 不 panic、行号正确、末页不输出 [more:]。
 func TestReadArtifactEmptyAndBlankLines(t *testing.T) {
 	withReadMaxTokens(t, 2000)
 
@@ -351,8 +314,6 @@ func TestReadArtifactEmptyAndBlankLines(t *testing.T) {
 	}
 }
 
-// TestReadArtifactTokenModeHonoursMaxLines 显式 max_lines 是额外的行数上限：
-// 预算富余时它照样生效（与 token 预算取更小者）。
 func TestReadArtifactTokenModeHonoursMaxLines(t *testing.T) {
 	withReadMaxTokens(t, 20000)
 	ref := saveTestArtifact(t, multLines(30))
@@ -366,7 +327,6 @@ func TestReadArtifactTokenModeHonoursMaxLines(t *testing.T) {
 	}
 }
 
-// TestReadArtifactHonoursContextCancel ctx 被取消时尽早结束，并以文本写明原因。
 func TestReadArtifactHonoursContextCancel(t *testing.T) {
 	withReadMaxTokens(t, 2000)
 	ref := saveTestArtifact(t, strings.Join(tokenTestLines(800, 100, 3), "\n"))
@@ -383,11 +343,9 @@ func TestReadArtifactHonoursContextCancel(t *testing.T) {
 	}
 }
 
-// TestFitRenderedLines 行边界二分的三档行为：全装下 / 砍到部分 / 首行自身超预算返回 1。
-// 同时钉住降级度量的口径（rune 数而非 len/4）。
 func TestFitRenderedLines(t *testing.T) {
 	runeMeasure := artifactPageMeasure(true)
-	lines := []string{"aaaa\n", "bbbb\n", "cccc\n"} // 每行 5 rune
+	lines := []string{"aaaa\n", "bbbb\n", "cccc\n"}
 
 	if got := artifactPageMeasure(true)("中文abc"); got != 5 {
 		t.Errorf("降级度量应是 rune 数（5），got %d", got)
@@ -406,8 +364,6 @@ func TestFitRenderedLines(t *testing.T) {
 	}
 }
 
-// TestResolveReadArtifactBudget read_max_tokens 的三档语义：0 = 旧 rune 行为、
-// 正数 = token 预算、负数 = 显式错误（连一个 rune 都容不下，不能静默返回空正文）。
 func TestResolveReadArtifactBudget(t *testing.T) {
 	if b, legacy, err := resolveReadArtifactBudget(0); err != nil || !legacy || b != 0 {
 		t.Errorf("0 应解释为旧 rune 行为：budget=%d legacy=%v err=%v", b, legacy, err)

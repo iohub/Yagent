@@ -1,11 +1,5 @@
 //go:build darwin
 
-// PTC spawn 的沙箱集成闸门（docs/sandbox-implementation-design.md §7.3 / §9）。
-//
-// 带 darwin 标签的理由与 internal/tools 那份一样：断言靠本机真的 /usr/bin/sandbox-exec
-// 生效，Linux 侧现在是 mock 探针（恒 TierNone → fail-closed），跑到 Wrap 就红。
-//
-// 不 t.Parallel：testRoot 改包内 var rootDir，沙箱配置是进程级全局。
 package ptc
 
 import (
@@ -18,8 +12,6 @@ import (
 	"time"
 )
 
-// ptcSandboxSmokeScript 只做纯计算（ptc 脚本用不了 open / import os —— FORBIDDEN_BUILTINS
-// 与 FORBIDDEN_MODULES 把它们禁掉了），用来证明"真实 runner 在沙箱策略下能跑完一次"。
 const ptcSandboxSmokeScript = `from ptc import emit
 
 
@@ -27,13 +19,6 @@ def main() -> None:
     emit({"sum": sum(range(10))})
 `
 
-// TestPTCSandboxApplies 钉住沙箱策略与真实 runner 的兼容性：
-//   - python 前缀（stdlib）与 runner 本体必须在 FSRead 里，否则沙箱里第一个 import 就挂；
-//   - workDir（<rootDir>/u<euid>/<projectID>）必须在 FSWrite 里，否则 state.json 写不回去；
-//   - 校验（--check）与执行（--run）两次 spawn 走的是同一个接缝，两条都要过。
-//
-// 脚本自己写不了文件（静态护栏禁 open / os），所以"越界写被拒"由下面的假 python 用例
-// 从 shell 侧证 —— 这一条证的是"策略没把正常路径挡掉"。
 func TestPTCSandboxApplies(t *testing.T) {
 	testRoot(t)
 	requireRunner(t)
@@ -56,12 +41,6 @@ func TestPTCSandboxApplies(t *testing.T) {
 	}
 }
 
-// TestPTCSandboxDeniesWriteOutsideWorkDir 从 shell 侧钉住边界：用一个"假 python"
-// （check_test.go 的 TestCheckSourceTimeout 也是这个手法）在沙箱里跑两件事 ——
-// 写 $HOME 必须被拒、写 PTC 工作目录必须成功 —— 再把结果落到工作目录里的报告文件。
-//
-// 为什么不用真实 runner：ptc 脚本的静态护栏禁掉 open 与 os，脚本根本发不出"写文件"
-// 这个动作，那条断言永远不会失败（= 假闸门）。
 func TestPTCSandboxDeniesWriteOutsideWorkDir(t *testing.T) {
 	testRoot(t)
 	requireRunner(t)
@@ -97,9 +76,8 @@ exit 1
 	if err != nil {
 		t.Fatalf("沙箱下 startSession 失败：%v", err)
 	}
-	t.Cleanup(sess.Close) // 兜底：中途 Fatal 也不把假 python 留在进程表里
-	// 假 python 不读协议帧：关掉 stdin 让它自己退；等它退完再看报告 ——
-	// 不等就 Close（内含 kill）等于把还没写完报告的进程打死。
+	t.Cleanup(sess.Close)
+
 	_ = sess.stdin.Close()
 	_ = sess.wait()
 

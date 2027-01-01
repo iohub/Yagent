@@ -1,9 +1,5 @@
 package tui
 
-// `:profile` / `/profile` 的闸门：**切换只写一个偏好文件，本次进程的任何状态都不许动** ——
-// 热切换会立刻踩到 app.Init 的 sync.Once、supervise.Root() 的单例与事件通道没有重放队列。
-// 全部用例靠 t.Setenv("HOME") 隔离，绝不写真实 ~/.yagent。
-
 import (
 	"fmt"
 	"io/fs"
@@ -19,7 +15,6 @@ import (
 	"yagent/internal/tui/components"
 )
 
-// tuiProfileHome 接管 $HOME 并返回临时 home，同时清掉开发机上可能导出的 YAGENT_PROFILE。
 func tuiProfileHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -32,25 +27,17 @@ func tuiProfileHome(t *testing.T) string {
 	return home
 }
 
-// profileTestLang 把界面语言钉到**两处**：m.currentLang（模型侧，面板与对话框用它选
-// components.Language）和全局 langManager（trText 的消息目录读它）。
-//
-// 本文件的 `:profile` 响应文案走的是 i18n 目录，只改 m.currentLang 会让断言看到
-// "面板中文、消息英文"的半截本地化 —— 所以一律走这里，别直接写 m.currentLang。
-// 还原交给 pinLang 的 t.Cleanup（初始化路径同样是生产的 InitLangManager）。
 func profileTestLang(t *testing.T, m *model, lang Language) {
 	t.Helper()
 	pinLang(t, lang)
 	m.currentLang = lang
 }
 
-// tuiActiveProfilePath 返回 <home>/.yagent/active_profile 的期望路径。
 func tuiActiveProfilePath(t *testing.T, home string) string {
 	t.Helper()
 	return config.ActiveProfilePath(filepath.Join(home, ".yagent"))
 }
 
-// seedProfileToml 造一份 <configDir>/<name>.toml，内容刻意只有一行注释：applyProfileSelection 只看 os.Stat。
 func seedProfileToml(t *testing.T, home, name string) string {
 	t.Helper()
 	dir := filepath.Join(home, ".yagent", "config")
@@ -76,14 +63,12 @@ func readActiveProfilePreference(t *testing.T, home string) string {
 	return got
 }
 
-// yagentTreeSnapshot 记录 $HOME/.yagent 下每个文件的"权限位|内容"：逐文件比对，"改了文件但个数没变"也抓得到。
 func yagentTreeSnapshot(t *testing.T, home string) map[string]string {
 	t.Helper()
 	root := filepath.Join(home, ".yagent")
 	snap := make(map[string]string)
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			// 目录根本不存在（全新机器）：空快照，不是错误。
 			if os.IsNotExist(walkErr) {
 				return nil
 			}
@@ -113,8 +98,6 @@ func yagentTreeSnapshot(t *testing.T, home string) map[string]string {
 	return snap
 }
 
-// TestProfileCommandOpensDialog 无参命令弹面板：default 行必须在，全新 home 下带完整"未创建"
-// 标注，并按界面语言精确断言标题与标注全文（只断言尾部片段挡不住中间省略的退化）。
 func TestProfileCommandOpensDialog(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -140,7 +123,6 @@ func TestProfileCommandOpensDialog(t *testing.T) {
 			if !ok {
 				t.Fatalf("栈顶 = %T, want *components.ProfileSelectDialog", m.dialogStack.Top())
 			}
-			// 入栈前必须 SetBounds：漏设时 View() 会因 width<40 返回空串（见组件测试）。
 			if w, h := d.Bounds(); w != m.termWidth || h != m.termHeight {
 				t.Errorf("bounds = (%d,%d), want (%d,%d)", w, h, m.termWidth, m.termHeight)
 			}
@@ -159,7 +141,6 @@ func TestProfileCommandOpensDialog(t *testing.T) {
 	}
 }
 
-// TestProfileCommandWiringFromBothPrefixes 斜杠与冒号必须都进同一个入口：注册表有两份，漏了斜杠分支就退化成搜索。
 func TestProfileCommandWiringFromBothPrefixes(t *testing.T) {
 	home := tuiProfileHome(t)
 
@@ -192,7 +173,6 @@ func TestProfileCommandWiringFromBothPrefixes(t *testing.T) {
 	}
 }
 
-// TestProfileCommandSwitchesToExistingProfile 有参直接切：落盘 + 说清生效时机（只说"已切换"会以为配置已换）。
 func TestProfileCommandSwitchesToExistingProfile(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -223,7 +203,6 @@ func TestProfileCommandSwitchesToExistingProfile(t *testing.T) {
 	}
 }
 
-// TestProfileCommandRejectsMissingProfile 命名档必须已经存在：允许选中空档会让下次启动凭空生成模板，用户却以为切到了自己的。
 func TestProfileCommandRejectsMissingProfile(t *testing.T) {
 	home := tuiProfileHome(t)
 	m := chromeTestModel(t, 100, 40)
@@ -242,7 +221,6 @@ func TestProfileCommandRejectsMissingProfile(t *testing.T) {
 	}
 }
 
-// TestProfileCommandRejectsInvalidName 非法名字在写盘之前就被拒，且提示里带上原样输入。
 func TestProfileCommandRejectsInvalidName(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -271,13 +249,11 @@ func TestProfileCommandRejectsInvalidName(t *testing.T) {
 	}
 }
 
-// TestProfileCommandDefaultClearsPreference "切回 default" = 删偏好文件；内置档没有 config.toml 也必须成功。
 func TestProfileCommandDefaultClearsPreference(t *testing.T) {
 	home := tuiProfileHome(t)
 	if err := config.WriteActiveProfile(filepath.Join(home, ".yagent"), "work"); err != nil {
 		t.Fatalf("seed preference: %v", err)
 	}
-	// 刻意不造 default 的 config.toml：内置档豁免文件存在性检查。
 	m := chromeTestModel(t, 100, 40)
 	profileTestLang(t, m, LangChinese)
 
@@ -294,7 +270,6 @@ func TestProfileCommandDefaultClearsPreference(t *testing.T) {
 	}
 }
 
-// TestProfileDialogConfirmAppliesSelection 面板确认那条链路：出栈 + 落盘 + 提示；只造一个命名档，数字键 2 就是 work。
 func TestProfileDialogConfirmAppliesSelection(t *testing.T) {
 	home := tuiProfileHome(t)
 	seedProfileToml(t, home, "work")
@@ -321,7 +296,6 @@ func TestProfileDialogConfirmAppliesSelection(t *testing.T) {
 	}
 }
 
-// TestProfileDialogCancelWritesNothing 取消必须什么都不写：这条是"面板只是选择器"的闸门。
 func TestProfileDialogCancelWritesNothing(t *testing.T) {
 	home := tuiProfileHome(t)
 	seedProfileToml(t, home, "work")
@@ -344,8 +318,6 @@ func TestProfileDialogCancelWritesNothing(t *testing.T) {
 	}
 }
 
-// TestApplyProfileSelectionKeepsRuntimeUntouched 方案 A 的三条铁律逐条断言：m.com.Config 指针
-// 不变、client.ConfigPath 不变、~/.yagent 下除 active_profile 外零改动 —— 破了就是热切换。
 func TestApplyProfileSelectionKeepsRuntimeUntouched(t *testing.T) {
 	home := tuiProfileHome(t)
 	workPath := seedProfileToml(t, home, "work")
@@ -378,7 +350,6 @@ func TestApplyProfileSelectionKeepsRuntimeUntouched(t *testing.T) {
 	if got := readActiveProfilePreference(t, home); got != "infra" {
 		t.Errorf("active_profile = %q, want infra", got)
 	}
-	// 本次进程还跑在 work 上：提示必须点明这一点，不能只报"已切换"。
 	if !strings.Contains(m.infoMsg, "本次进程继续使用 work") {
 		t.Errorf("infoMsg = %q, want the old profile named as still in use", m.infoMsg)
 	}
@@ -407,12 +378,10 @@ func TestApplyProfileSelectionKeepsRuntimeUntouched(t *testing.T) {
 	}
 }
 
-// TestActiveProfileNameChain "本次进程在用哪个档"的兜底链：client.ConfigPath → 偏好文件 → default。
 func TestActiveProfileNameChain(t *testing.T) {
 	t.Run("config path decides", func(t *testing.T) {
 		home := tuiProfileHome(t)
 		workPath := seedProfileToml(t, home, "work")
-		// 偏好文件写的是另一个档：ConfigPath 必须压过它（--config 可以指向任意文件名）。
 		if err := config.WriteActiveProfile(filepath.Join(home, ".yagent"), "infra"); err != nil {
 			t.Fatalf("seed preference: %v", err)
 		}
@@ -456,7 +425,7 @@ func TestActiveProfileNameChain(t *testing.T) {
 			t.Fatalf("seed preference: %v", err)
 		}
 		m := chromeTestModel(t, 100, 40)
-		m.assistant = &app.Yagent{} // GetClient() 返回 nil，必须走兜底而不是 panic
+		m.assistant = &app.Yagent{}
 
 		if got := m.activeProfileName(); got != "work" {
 			t.Errorf("activeProfileName() = %q, want work", got)
@@ -464,17 +433,13 @@ func TestActiveProfileNameChain(t *testing.T) {
 	})
 }
 
-// TestApplyProfileSelectionReportsOldProfileBeforeWrite 钉住 current := m.activeProfileName()
-// 必须在 WriteActiveProfile 之前：写反时提示会变成"本次进程继续使用 infra — 重启后使用 infra"。
 func TestApplyProfileSelectionReportsOldProfileBeforeWrite(t *testing.T) {
 	home := tuiProfileHome(t)
 	seedProfileToml(t, home, "infra")
-	// 偏好文件里是 work（work.toml 是否存在无关紧要：这条用例只关心"写入前读到什么"）。
 	if err := config.WriteActiveProfile(filepath.Join(home, ".yagent"), "work"); err != nil {
 		t.Fatalf("seed preference: %v", err)
 	}
 
-	// ConfigPath 为空：activeProfileName() 会回落到偏好文件，即 work。
 	client := &llm.Client{Config: &config.Config{}}
 	assistant, err := app.NewYagent(client)
 	if err != nil {
@@ -497,7 +462,6 @@ func TestApplyProfileSelectionReportsOldProfileBeforeWrite(t *testing.T) {
 	}
 }
 
-// tuiProfileFilePath 返回 <configDir>/<name>.toml 的期望路径：刻意自己算一遍，不复用被测代码的返回值。
 func tuiProfileFilePath(t *testing.T, name string) string {
 	t.Helper()
 	path, err := config.ProfileConfigPath(config.ConfigDir(), name)
@@ -507,7 +471,6 @@ func tuiProfileFilePath(t *testing.T, name string) string {
 	return path
 }
 
-// addedYagentPaths 列出 after 里有、before 里没有的相对路径 —— "改了文件但个数没变"只有它抓得到。
 func addedYagentPaths(before, after map[string]string) []string {
 	added := make([]string, 0, len(after))
 	for path := range after {
@@ -518,7 +481,6 @@ func addedYagentPaths(before, after map[string]string) []string {
 	return added
 }
 
-// TestProfileCommandCreateFromTemplate 全新机器上 `:profile create work`：用内置模板建出 work.toml，运行期状态原样。
 func TestProfileCommandCreateFromTemplate(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -556,7 +518,6 @@ func TestProfileCommandCreateFromTemplate(t *testing.T) {
 			if err != nil {
 				t.Fatalf("work 档没有被创建（%v）", err)
 			}
-			// 内容来自内嵌模板：抽样一个模板必有的键（字节级比对在 config 包那侧）。
 			if !strings.Contains(string(data), "use_provider") {
 				t.Errorf("新建的档不像模板内容：%q", string(data))
 			}
@@ -573,7 +534,6 @@ func TestProfileCommandCreateFromTemplate(t *testing.T) {
 			if got := readActiveProfilePreference(t, home); got != "" {
 				t.Errorf("active_profile = %q, want it untouched（create 不自动选中）", got)
 			}
-			// 方案 A：运行期状态一个字都不许动。
 			if m.com.Config != configPtr {
 				t.Error("m.com.Config 指针被换掉了：create 热切换了配置")
 			}
@@ -601,7 +561,6 @@ func fileMode(t *testing.T, path string) os.FileMode {
 	return st.Mode().Perm()
 }
 
-// TestProfileCommandCreateFromNamedSource `from <src>` 抄的是指定档的**字节**，并钉住 `:` 前缀也认得带参形态。
 func TestProfileCommandCreateFromNamedSource(t *testing.T) {
 	home := tuiProfileHome(t)
 	seedProfileToml(t, home, "infra")
@@ -628,7 +587,6 @@ func TestProfileCommandCreateFromNamedSource(t *testing.T) {
 	}
 }
 
-// TestProfileCommandCreateAcceptsDoubleDashFrom `--from` 与 `from` 等价，顺带钉住 `/` 前缀那条注册表。
 func TestProfileCommandCreateAcceptsDoubleDashFrom(t *testing.T) {
 	home := tuiProfileHome(t)
 	seedProfileToml(t, home, "infra")
@@ -651,7 +609,6 @@ func TestProfileCommandCreateAcceptsDoubleDashFrom(t *testing.T) {
 	}
 }
 
-// TestProfileCommandCreateRejectsExisting 已存在时明确说"不会覆盖"，且原文件不被改写。
 func TestProfileCommandCreateRejectsExisting(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -692,7 +649,6 @@ func TestProfileCommandCreateRejectsExisting(t *testing.T) {
 	}
 }
 
-// TestProfileCommandCreateUsageErrors 参数写错要回**用法行**、不 panic、不建文件（`create work from` 缺源值时最易被静默忽略）。
 func TestProfileCommandCreateUsageErrors(t *testing.T) {
 	cases := [][]string{
 		{"create"},
@@ -720,7 +676,6 @@ func TestProfileCommandCreateUsageErrors(t *testing.T) {
 	}
 }
 
-// TestProfileCommandCreateRejectsInvalidName 非法名在写盘之前就被拒，且 $HOME 下零新增。
 func TestProfileCommandCreateRejectsInvalidName(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -751,7 +706,6 @@ func TestProfileCommandCreateRejectsInvalidName(t *testing.T) {
 	}
 }
 
-// TestProfileCommandCreateRejectsMissingSource 源档不存在与参数写错是两类失败，这里钉住源缺失的提示。
 func TestProfileCommandCreateRejectsMissingSource(t *testing.T) {
 	for _, tc := range []struct {
 		name string

@@ -9,12 +9,6 @@ import (
 	"time"
 )
 
-// 慢 LLM 调用告警：阈值 120s，越过就打一条 slog.Warn（带 duration / completion_tokens /
-// model / agent）。判据与日志形状收在本包，子 Agent 与 Director 两条循环各留一行调用 ——
-// 这里钉的是那一份实现本身。
-
-// captureSlog 把默认 logger 临时换成写进 buffer 的 TextHandler。
-// 本包没有 t.Parallel 用例，串行换全局默认是安全的（t.Cleanup 还原）。
 func captureSlog(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var buf bytes.Buffer
@@ -55,8 +49,6 @@ func TestWarnSlowLLMCall_LogsDurationTokensModelAgent(t *testing.T) {
 	}
 }
 
-// 失败时引擎常常没有响应：nil resp 只是少一行 completion_tokens，duration 与 error 照写
-// —— "慢且失败"正是最该被看见的一格。
 func TestWarnSlowLLMCall_NilResponseStillLogsError(t *testing.T) {
 	buf := captureSlog(t)
 	WarnSlowLLMCall("director", "claude-x", SlowLLMCallThreshold,
@@ -74,7 +66,6 @@ func TestWarnSlowLLMCall_NilResponseStillLogsError(t *testing.T) {
 	}
 }
 
-// 阈值常量本身是契约：120s。
 func TestSlowLLMCallThresholdValue(t *testing.T) {
 	if SlowLLMCallThreshold != 120*time.Second {
 		t.Errorf("SlowLLMCallThreshold = %v, want 120s", SlowLLMCallThreshold)

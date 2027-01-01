@@ -1,14 +1,7 @@
 package messaging
 
-// dispatcher_telemetry_test.go — yagent.eventbus.dropped 的 hermetic 闸门（设计文档 §8 #13）。
 //
-// 满载丢弃是**设计内的行为**（生产者绝不能被一个卡住的消费者挂住），所以它必须被看见：
-// push 的 default 分支里 e.dropped.Add(1)（进程内计数，Dropped() 只能被问一次）与
-// genai.IncEventBusDropped(1)（可累加的 counter，能看趋势）同源。这里钉住「丢一条 = counter +1」
-// 且该 counter 不带任何标签（低基数纪律：丢弃没有维度）。
 //
-// 遥测是进程级单例：本包没有 TestMain 把默认模式关掉，所以用例自己 Init（显式字段优先于
-// env）、用完 Shutdown，再读本地 jsonl 里的 metric 行。
 
 import (
 	"context"
@@ -25,7 +18,6 @@ func TestPushDropRecordsEventBusDroppedMetric(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = telemetry.Shutdown(context.Background()) })
 
-	// 容量 1 且没人消费的普通队列：第二条 push 必然落进 default（丢弃）分支。
 	e := &dispatcherEntry{id: "telemetry-test", ch: make(chan *Event, 1), wake: make(chan struct{}, 1)}
 	e.push(&Event{ID: "evt-1", Type: EventType("ai_chunk")})
 	e.push(&Event{ID: "evt-2", Type: EventType("ai_chunk")})
@@ -46,7 +38,6 @@ func TestPushDropRecordsEventBusDroppedMetric(t *testing.T) {
 	}
 }
 
-// readMessagingTelemetryLines 逐行解析 dir 下全部 *.jsonl（读之前必须先 Shutdown flush）。
 func readMessagingTelemetryLines(t *testing.T, dir string) []map[string]any {
 	t.Helper()
 	lines, err := telemetry.ReadTraceLines(dir)
@@ -59,7 +50,6 @@ func readMessagingTelemetryLines(t *testing.T, dir string) []map[string]any {
 	return lines
 }
 
-// findMessagingMetric 找第一条指定名字的 metric 行（返回 metric 载荷）。
 func findMessagingMetric(t *testing.T, lines []map[string]any, name string) map[string]any {
 	t.Helper()
 	for _, l := range lines {

@@ -15,10 +15,8 @@ import (
 	"yagent/internal/supervise"
 )
 
-// autoUpdateTaskName 与 StartAutoUpdate 里 supervise 租约的名字保持一致。
 const autoUpdateTaskName = "models/auto-update"
 
-// writeCatalog 落一份本地目录，mtime 非零时用 Chtimes 设成给定时间。
 func writeCatalog(t *testing.T, path, content string, mtime time.Time) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -31,7 +29,6 @@ func writeCatalog(t *testing.T, path, content string, mtime time.Time) {
 	}
 }
 
-// catalogServer 起一个固定状态码与 body 的假目录服务端，并统计请求次数。
 func catalogServer(t *testing.T, status int, body string) (*httptest.Server, *int32) {
 	t.Helper()
 	var hits int32
@@ -44,7 +41,6 @@ func catalogServer(t *testing.T, status int, body string) (*httptest.Server, *in
 	return srv, &hits
 }
 
-// waitFor 在 timeout 内轮询 cond，超时即让测试失败。
 func waitFor(t *testing.T, timeout time.Duration, cond func() bool, msg string) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -251,7 +247,6 @@ func TestUpdateIfStale_CanceledContextFails(t *testing.T) {
 
 func TestStartAutoUpdate_EmptyPathIsNoop(t *testing.T) {
 	t.Cleanup(resetCatalog)
-	// 空 path 必须直接返回：不起任务、不 panic、不联网。
 	StartAutoUpdate("", "http://127.0.0.1:1/unused", true)
 	for _, lease := range supervise.Root().Pending() {
 		if lease.Name == autoUpdateTaskName {

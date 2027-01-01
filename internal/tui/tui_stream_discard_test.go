@@ -1,17 +1,12 @@
 package tui
 
-// tui_stream_discard_test.go — ai_stream_discard 的闸门。
 //
-// 执行侧在"生成途中被 steering 打断"时不发 ai_stream_end 而发 ai_stream_discard：
-// 那条流式条目是一段已经被推翻的正文，必须从 transcript 里整条消失（连同槽表一起），
-// 而不是像 ai_stream_end 那样留着等 ai_response 来改写。
 
 import (
 	"strings"
 	"testing"
 )
 
-// assertStreamSlotsEmpty 断言三张槽表都空了：active / completed / 节流缓冲。
 func assertStreamSlotsEmpty(t *testing.T, m *model) {
 	t.Helper()
 	if n := len(m.aiStreamActiveEntries); n != 0 {
@@ -25,8 +20,6 @@ func assertStreamSlotsEmpty(t *testing.T, m *model) {
 	}
 }
 
-// TestStreamDiscardRemovesPartialEntry 主路径：start → chunk*（落地进条目）→ discard 之后
-// 条目整条消失、槽表清空、视口里也看不到那段被放弃的正文。
 func TestStreamDiscardRemovesPartialEntry(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true
@@ -51,7 +44,6 @@ func TestStreamDiscardRemovesPartialEntry(t *testing.T) {
 	}
 	assertStreamSlotsEmpty(t, m)
 
-	// 渲染出来的正文里也不许再看到它（contentParts / 视口缓存都要跟着作废）。
 	view := stripANSI(m.View().Content)
 	if strings.Contains(view, "被放弃的半截正文") {
 		t.Errorf("视图里还看得到被放弃的正文:\n%s", view)
@@ -61,8 +53,6 @@ func TestStreamDiscardRemovesPartialEntry(t *testing.T) {
 	}
 }
 
-// TestStreamDiscardWithoutSlotIsNoop 钉住"没有对应活动槽也要安全 no-op"：中断可能发生在
-// ai_stream_start 之前（那一条被总线丢了），也可能槽已经被清掉。不 panic、不追加垃圾。
 func TestStreamDiscardWithoutSlotIsNoop(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true
@@ -76,9 +66,6 @@ func TestStreamDiscardWithoutSlotIsNoop(t *testing.T) {
 	assertStreamSlotsEmpty(t, m)
 }
 
-// TestStreamDiscardRemapsOtherSlots 钉住"删条目之后下标表必须重排"：两条并发流（Director
-// 自己的下标 0 + 委派子 Agent 的下标 1），丢掉前一条之后，后一条的槽位下标要减一 ——
-// 不重排的话后续 chunk 会落进一条不存在的下标（丢字）或者别人的条目（串台）。
 func TestStreamDiscardRemapsOtherSlots(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true

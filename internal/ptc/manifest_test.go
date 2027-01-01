@@ -11,7 +11,6 @@ func TestBuildManifestSortsAndHashesStably(t *testing.T) {
 	entries := testCatalogEntries()
 	m := BuildManifest(entries)
 
-	// 输入乱序不影响结果：Hash 与 Entries 顺序都必须稳定。
 	reversed := []toolspec.PTCatalogEntry{entries[1], entries[0]}
 	m2 := BuildManifest(reversed)
 	if m.Hash != m2.Hash {
@@ -27,13 +26,11 @@ func TestBuildManifestSortsAndHashesStably(t *testing.T) {
 		t.Errorf("Entry(nope) 不该命中")
 	}
 
-	// 工具面一变（改一个字段类型），Hash 必须变。
 	mutated := testCatalogEntries()
 	mutated[0].Output["properties"].(map[string]interface{})["lines"] = map[string]interface{}{"type": "string"}
 	if BuildManifest(mutated).Hash == m.Hash {
 		t.Errorf("output schema 变了但 Hash 没变")
 	}
-	// 加一个工具也要变。
 	extra := append(testCatalogEntries(), toolspec.PTCatalogEntry{Name: "zzz", Parameters: map[string]interface{}{}})
 	if BuildManifest(extra).Hash == m.Hash {
 		t.Errorf("工具面多了一个工具但 Hash 没变")
@@ -51,7 +48,6 @@ func TestCacheKeyDependsOnAllThreeInputs(t *testing.T) {
 	if base == CacheKey("sha-a", "mh-b") {
 		t.Errorf("manifest hash 变了但 CacheKey 没变")
 	}
-	// ValidatorVersion 必须进 key：把版本字符串改变量只能靠常量，这里至少确认实现拼了它。
 	if base == CacheKey("sha-a", "mh-a")+"x" {
 		t.Errorf("CacheKey 形状不对")
 	}

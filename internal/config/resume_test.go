@@ -1,9 +1,6 @@
 package config
 
-// resume_test.go — [resume] 的缺省归一与 kill-switch（docs/pause-resume-design.md §8.4）。
 //
-// [resume] 现在只剩 enable 一个键：检查点/重放的预算与策略键已从 TOML 删除，
-// 生效值固定取 DefaultResumeConfig()（2000 条 / token 预算 0 / warn / 检查工作区）。
 
 import (
 	"strings"
@@ -35,7 +32,6 @@ func TestResumeDefaultsWhenSectionAbsent(t *testing.T) {
 	if active != d {
 		t.Errorf("effective config = %+v, want defaults %+v", active, d)
 	}
-	// 最危险的一条：缺段落不等于"关掉这套机制"。
 	if !active.Enable {
 		t.Error("Enable = false 时整段缺省会把检查点与重放静默关掉")
 	}
@@ -47,9 +43,6 @@ func TestResumeDefaultsWhenSectionAbsent(t *testing.T) {
 	}
 }
 
-// 被删掉的四个键（replay_token_budget / max_replay_messages /
-// degrade_on_workspace_change / checkpoint_workspace）：写了也不再生效，
-// 并且必须被 removedKeyReports 点名。
 func TestResumeRemovedKeysAreReportedAndIgnored(t *testing.T) {
 	path := minimalConfig(t, `
 [resume]
@@ -92,7 +85,6 @@ func TestResumeEnableFalseIsHonoured(t *testing.T) {
 	}
 }
 
-// kill-switch 优先于配置：出问题时先关再用环境变量重启排查，不该还要改文件。
 func TestResumeKillSwitchBeatsConfig(t *testing.T) {
 	loadResumeCfg(t, "")
 	if !ResumeEnabled() {
@@ -108,7 +100,6 @@ func TestResumeKillSwitchBeatsConfig(t *testing.T) {
 	}
 }
 
-// 只剩失效键的段落 = 与没写过同样处理：enable 的缺省仍然是 true。
 func TestResumeStaleOnlySectionFallsBackToDefaults(t *testing.T) {
 	loadResumeCfg(t, "\n[resume]\nenble = false\n")
 	if !GlobalResume().Enable {
@@ -119,7 +110,6 @@ func TestResumeStaleOnlySectionFallsBackToDefaults(t *testing.T) {
 	}
 }
 
-// 失效键与显式取值混写：能解析的那个键必须被尊重。
 func TestResumeStaleKeyAlongsideExplicitValve(t *testing.T) {
 	loadResumeCfg(t, "\n[resume]\nenable = false\nenble = true\n")
 	if GlobalResume().Enable {

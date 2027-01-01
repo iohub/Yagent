@@ -10,9 +10,6 @@ import (
 	"yagent/internal/thinklink"
 )
 
-// planner 侧与子 Agent 循环同形：拿不到 turn 必须是错误，截断必须让模型看见。
-// 判据只有一份（llm.Choice），这里钉的是"planner 真的调用了它"。
-
 func TestPlannerRun_NoChoiceResponseIsError(t *testing.T) {
 	eng := &fakePlannerLLM{steps: []fakeLLMStep{{resp: &llm.Response{}}}}
 	tools := &fakePlannerTools{results: map[string]string{}}

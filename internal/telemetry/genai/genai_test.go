@@ -29,7 +29,6 @@ func readLines(t *testing.T, dir string) []map[string]any {
 	return lines
 }
 
-// TestPinConstants 钉死语义约定的拼写：改错任何一条都要在这里失败。
 func TestPinConstants(t *testing.T) {
 	if SemconvVersion != "0.1.0-dev" {
 		t.Fatalf("SemconvVersion = %q, want 0.1.0-dev", SemconvVersion)
@@ -147,7 +146,6 @@ func TestStartInvokeAgentRootAttrOnly(t *testing.T) {
 		t.Fatalf("子 invoke_agent 挂错：parent=%q want=%q", child.ParentID, root.SpanID())
 	}
 
-	// custom agent：name 净化成 custom，真实名进 agent.id。
 	_, custom := StartInvokeAgent(ctx, InvokeAgentOptions{AgentName: "security_auditor"})
 	if custom == nil {
 		t.Fatal("custom span 为 nil")
@@ -210,7 +208,6 @@ func TestStartChatAndExecuteTool(t *testing.T) {
 	}
 	chat.End()
 
-	// provider 为空时不写 provider.name。
 	_, chatNoProvider := StartChat(context.Background(), "gpt-x", "")
 	if _, ok := chatNoProvider.Attrs[AttrProviderName]; ok {
 		t.Fatal("provider 为空时不应写 provider.name")
@@ -276,7 +273,6 @@ func TestFinishChatUsageAvailability(t *testing.T) {
 	}
 	s3.End()
 
-	// nil span 安全。
 	FinishChat(nil, &ChatUsage{Available: true}, []string{"stop"}, errors.New("x"))
 }
 
@@ -285,7 +281,6 @@ func TestGenAIMetricsAndLabelWhitelist(t *testing.T) {
 
 	RecordChatMetrics("gpt-x", "openai", 1.25,
 		&ChatUsage{InputTokens: 10, OutputTokens: 5, CacheReadInputTokens: 3, CacheWriteInputTokens: 2, Available: true}, 0.2)
-	// 不可用时只记 duration，不记 4 个 token 指标。
 	RecordChatMetrics("gpt-x", "openai", 0.5, &ChatUsage{Available: false}, 0)
 	RecordExecuteToolDuration("read_file", 0.1)
 	RecordInvokeAgentDuration("director", 2.0)
@@ -374,24 +369,16 @@ func TestGenAIMetricsAndLabelWhitelist(t *testing.T) {
 		t.Errorf("rollout.queue.depth kind = %v, want gauge", byName[MetricRolloutQueueDepth][0]["kind"])
 	}
 
-	// 关键断言：GenAI 标签键确实在白名单里（genai init 注册生效）——
-	// 若被丢弃，上面 chat duration 的标签检查就会失败；这里再直接确认一次。
 	if telemetry.DroppedLabels() > 0 {
-		// 本测试里没有任何非法标签；若 DroppedLabels 增长说明白名单或注册出了问题。
-		// 注意：DroppedLabels 是进程级计数，其它测试可能贡献过，故只在上面做行为断言。
 	}
 }
 
-// TestReasoningOutputTokensMetric：reasoning token 只在 provider 真报了（> 0）时记一条，
-// 0 不记（0 是"不知道"，不是"消耗 0"）。
 func TestReasoningOutputTokensMetric(t *testing.T) {
 	dir := initTestTelemetry(t)
 
-	// 报了的：> 0 → 记一条，值就是报的数。
 	RecordChatMetrics("gpt-x", "openai", 1.0, &ChatUsage{
 		InputTokens: 10, OutputTokens: 20, ReasoningOutputTokens: 7, Available: true,
 	}, 0)
-	// 没报的（Anthropic 之类）：0 → 一条都不记。
 	RecordChatMetrics("claude-x", "anthropic", 1.0, &ChatUsage{
 		InputTokens: 10, OutputTokens: 20, Available: true,
 	}, 0)
@@ -451,16 +438,11 @@ func TestSanitizeAgentName(t *testing.T) {
 			t.Errorf("SanitizeAgentName(%q) = (%q, %q), want (%q, %q)", c.raw, name, id, c.name, c.id)
 		}
 	}
-	// 对已净化输入幂等。
 	if name, id := SanitizeAgentName("custom"); name != "custom" || id != "" {
 		t.Errorf("净化不幂等: (%q, %q)", name, id)
 	}
 }
 
-// TestNormalizeAgentName 钉住「展示名折叠」这一层（SanitizeAgentName 之上的那层）：
-// 内建子 Agent 对外报的是展示名（"Coding-Agent"），折叠后必须落到委派目标名（"coding"），
-// 否则 gen_ai.invoke_agent.* 指标上所有内建子 Agent 都会被归成 "custom"；Custom Agent 的
-// 展示名仍落 custom，且 gen_ai.agent.id 用的是折叠**前**的原始展示名；空串落 unknown。
 func TestNormalizeAgentName(t *testing.T) {
 	cases := []struct {
 		raw  string
@@ -488,7 +470,6 @@ func TestNormalizeAgentName(t *testing.T) {
 		if name != c.name || id != c.id {
 			t.Errorf("NormalizeAgentName(%q) = (%q, %q), want (%q, %q)", c.raw, name, id, c.name, c.id)
 		}
-		// 对归一化结果再调一次不变（llm 侧与 agents 侧可能各调一次）。
 		if again, id2 := NormalizeAgentName(name); again != name || id2 != "" {
 			t.Errorf("NormalizeAgentName 不幂等: NormalizeAgentName(%q) = (%q, %q)", name, again, id2)
 		}

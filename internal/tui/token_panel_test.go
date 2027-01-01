@@ -10,12 +10,11 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// s1Model 构造与批准视觉稿 S1 等价的数据：全局累计 + 两个 provider 口径下的缓存字段。
-// 数值都按 formatToken 的真实输出能力选取。
 func s1Model() *model {
 	return &model{
-		totalInputTokens:         2350000,
-		inputTokens:              680000, // Anthropic 语义：不含缓存。Σ 绝不能只用它
+		totalInputTokens: 2350000,
+		inputTokens:      680000,
+
 		outputTokens:             58200,
 		cacheReadInputTokens:     1670000,
 		cacheCreationInputTokens: 800,
@@ -40,7 +39,6 @@ func s1Spec(inner int) tokenPanelSpec {
 	return tokenPanelSpec{innerWidth: inner, keycapKey: "alt+d", keycapLabel: "收缩"}
 }
 
-// TestTokenPanel_GoldenS1 钉住批准稿：侧栏 inner=46 时逐行等于设计文档 §2.3。
 func TestTokenPanel_GoldenS1(t *testing.T) {
 	m := s1Model()
 	rows := buildTokenPanel(m.tokenSnapshot(), s1Spec(46))
@@ -72,8 +70,6 @@ func TestTokenPanel_GoldenS1(t *testing.T) {
 	}
 }
 
-// TestTokenPanel_WidthLadder 验证宽度阶梯：任何一档都不许超出 inner，
-// 列头只在 inner>=46 出现，宽档才把每 agent 的缓存明细摊开。
 func TestTokenPanel_WidthLadder(t *testing.T) {
 	for _, inner := range []int{30, 34, 40, 46, 52, 60, 90, 114} {
 		m := s1Model()
@@ -94,14 +90,12 @@ func TestTokenPanel_WidthLadder(t *testing.T) {
 		if wantHeader := inner >= tokenHeaderFrom; hasHeader != wantHeader {
 			t.Errorf("inner=%d 列头存在=%v, want %v", inner, hasHeader, wantHeader)
 		}
-		// 46 档必须与 golden 完全一致
 		if inner == 46 {
 			golden := buildTokenPanel(s1Model().tokenSnapshot(), s1Spec(46))
 			if strings.Join(rows, "\n") != strings.Join(golden, "\n") {
 				t.Errorf("inner=46 与 golden 不一致")
 			}
 		}
-		// 横条档（inner>=46）按 46 列一段平铺；更窄则一行一个
 		agentRows := 0
 		for _, r := range rows {
 			if strings.Contains(stripANSI(r), "●") {
@@ -121,8 +115,6 @@ func TestTokenPanel_WidthLadder(t *testing.T) {
 	}
 }
 
-// TestTokenPanel_HeightLadder 验证高度阶梯：行数不超预算，标题/Σ/⛁ 永不被砍，
-// 列头在预算不足时先消失。
 func TestTokenPanel_HeightLadder(t *testing.T) {
 	for _, maxRows := range []int{3, 4, 5, 6, 7, 8, 9, 10, 12} {
 		m := s1Model()
@@ -141,13 +133,11 @@ func TestTokenPanel_HeightLadder(t *testing.T) {
 				t.Errorf("maxRows=%d 时 %q 不应被砍\n----\n%s----", maxRows, must, joined)
 			}
 		}
-		// 结构不变量：列头出现时下面必须真的有 agent 行（不能画空表格）
 		hasHeader := strings.Contains(joined, "AGENT")
 		hasAgents := strings.Contains(joined, "●")
 		if hasHeader && !hasAgents {
 			t.Errorf("maxRows=%d 出现列头却没有 agent 行\n----\n%s----", maxRows, joined)
 		}
-		// 截断提示必须与实际显示的行数自洽
 		if more := strings.Count(joined, "┈ +"); more > 1 {
 			t.Errorf("maxRows=%d 出现 %d 条截断提示，最多只能有 1 条\n----\n%s----", maxRows, more, joined)
 		}
@@ -160,11 +150,10 @@ func TestTokenPanel_HeightLadder(t *testing.T) {
 	}
 }
 
-// TestTokenPanel_SigmaUsesNormalizedInput 钉住 §8 缺陷 2：
-// Anthropic 形态（input 不含缓存）下 Σ 必须把缓存算进输入总量。
 func TestTokenPanel_SigmaUsesNormalizedInput(t *testing.T) {
 	m := newTestModel()
-	m.inputTokens = 100 // 非缓存输入
+	m.inputTokens = 100
+
 	m.cacheReadInputTokens = 900
 	m.totalInputTokens = 1000
 	m.outputTokens = 50
@@ -179,8 +168,6 @@ func TestTokenPanel_SigmaUsesNormalizedInput(t *testing.T) {
 	}
 }
 
-// TestTokenPanel_PerAgentRunIndependent 钉住 RUN 列的语义：
-// agent 切换不再清掉别人的本轮用量。
 func TestTokenPanel_PerAgentRunIndependent(t *testing.T) {
 	m := newTestModel()
 
@@ -199,13 +186,11 @@ func TestTokenPanel_PerAgentRunIndependent(t *testing.T) {
 
 	rows := buildTokenPanel(m.tokenSnapshot(), s1Spec(46))
 	joined := stripANSI(strings.Join(rows, "\n"))
-	// Director: run 1000+10=1010 → 1.0k；Repo-Agent: run 510 → 510
 	if !strings.Contains(joined, "1.0k ▸") || !strings.Contains(joined, "510 ▸") {
 		t.Errorf("两行 RUN 应各自独立显示，实际\n----\n%s----", joined)
 	}
 }
 
-// TestTokenPanel_RunResetOnSubmit 验证新一轮提交只清 RUN，不动 Σ 与 TOTAL。
 func TestTokenPanel_RunResetOnSubmit(t *testing.T) {
 	m := newTestModel()
 	m = feedEvent(m, ctxTestAiResponse("Director", 1000))
@@ -233,15 +218,14 @@ func TestTokenPanel_RunResetOnSubmit(t *testing.T) {
 	}
 }
 
-// TestTokenPanel_FooterAndSidebarAgree 是两个表面口径一致的唯一直接证据：
-// 同一个 model 在侧栏与底部表面上，Σ / 每 agent TOTAL / 命中率必须一模一样。
 func TestTokenPanel_FooterAndSidebarAgree(t *testing.T) {
 	testLang(t)
 	m := s1Model()
 	m.termWidth = 140
 	sidebar := stripANSI(strings.Join(buildTokenPanel(m.tokenSnapshot(), s1Spec(46)), "\n"))
 
-	m.termWidth = 100 // 侧栏不可见 → 底部面板
+	m.termWidth = 100
+
 	footer := stripANSI(m.renderFooterTokenPanel())
 	for _, frag := range []string{"Σ 2.41m", "in 2.35m · out 58.2k", "71%", "1.82m", "384.2k"} {
 		if !strings.Contains(sidebar, frag) {
@@ -253,8 +237,6 @@ func TestTokenPanel_FooterAndSidebarAgree(t *testing.T) {
 	}
 }
 
-// TestTokenPanel_FooterFitsTermWidth 验证底部面板在任何终端宽度下都不撑破边框，
-// 且 View() 行数恰好等于终端高度（AGENTS.md 坑 7 的直接闸门）。
 func TestTokenPanel_FooterFitsTermWidth(t *testing.T) {
 	for _, sz := range []struct{ w, h int }{{60, 30}, {80, 34}, {100, 34}, {119, 40}} {
 		for _, collapsed := range []bool{false, true} {
@@ -295,10 +277,6 @@ func TestTokenPanel_FooterFitsTermWidth(t *testing.T) {
 	}
 }
 
-// TestTokenPanel_WideDashboardCollapsedMinimizesFooter 钉住"原 alt+t 已并入 alt+d"：
-// 宽屏侧栏展开（dashboardCollapsed=false）时底部 token 面板整块让位（空串）；
-// 按 alt+d 折叠侧栏后，底部面板直接以最小化形态呈现 —— 只含 collapsedTokenLine，
-// 不追加 ⧉/⧗ 摘要行，且不再是圆角边框盒：整块就是 1 行全宽状态横带。
 func TestTokenPanel_WideDashboardCollapsedMinimizesFooter(t *testing.T) {
 	testLang(t)
 	m := chromeTestModel(t, 140, 40)
@@ -320,7 +298,6 @@ func TestTokenPanel_WideDashboardCollapsedMinimizesFooter(t *testing.T) {
 	m.latency.endedAt = base
 	m.latency.observe(latencySample{id: "s", label: "read_file", dur: time.Second, ts: base, agent: "Director"})
 
-	// 展开态：宽屏侧栏在位 → 底部面板必须整块让位（二者互斥的唯一判据是 dashboardVisible）。
 	m.dashboardCollapsed = false
 	m.invalidateFooterCache()
 	if !m.dashboardVisible() {
@@ -330,7 +307,6 @@ func TestTokenPanel_WideDashboardCollapsedMinimizesFooter(t *testing.T) {
 		t.Errorf("侧栏展开时底部 token 面板必须让位，实际：\n%s", stripANSI(got))
 	}
 
-	// 折叠态：dashboardCollapsed=true → 侧栏隐藏 → 底部面板以 1 行全宽横带出现。
 	m.dashboardCollapsed = true
 	m.invalidateFooterCache()
 	if m.dashboardVisible() {
@@ -357,10 +333,6 @@ func TestTokenPanel_WideDashboardCollapsedMinimizesFooter(t *testing.T) {
 	}
 }
 
-// TestTokenPanel_CollapsedBandCoversEveryCell 钉住折叠态新形态的几何与配色承诺：
-// 高度 1 行、宽度恰好 termWidth（与展开态边框外沿同宽）、两端各 1 列带内空白、
-// 左端是「◆ 」dashboard glyph、整行每一格都压在 dashSectionBg 上（bandGaps 不许露缝），
-// 右端键帽右对齐到带子右缘。
 func TestTokenPanel_CollapsedBandCoversEveryCell(t *testing.T) {
 	testLang(t)
 	seq := bandSeq(t)
@@ -396,7 +368,6 @@ func TestTokenPanel_CollapsedBandCoversEveryCell(t *testing.T) {
 		if !strings.HasSuffix(plain, " ") {
 			t.Errorf("w=%d 折叠带右端应有 1 列带内空白，实际 %q", w, plain)
 		}
-		// 键帽右对齐到带子右缘：带尾 = 键帽自带的尾空格 + 右端那 1 列带内空白。
 		if w >= 100 && !strings.HasSuffix(plain, "alt+d expand  ") {
 			t.Errorf("w=%d 折叠带右端键帽应右对齐到带子右缘：%q", w, plain)
 		}
@@ -413,9 +384,6 @@ func TestTokenPanel_CollapsedBandCoversEveryCell(t *testing.T) {
 	}
 }
 
-// TestTokenPanel_BandedCollapsedFillsInner 直接钉 buildTokenPanel(collapsed+banded)：
-// 带内折叠行恒为 1 行，且**恰好** inner 宽（横带靠补白连成一条，短一格就是裂缝），
-// 同时仍是同一套 C0→C4 降级口径（宽档给全量、窄档只剩 ⛁ 与 Σ）。
 func TestTokenPanel_BandedCollapsedFillsInner(t *testing.T) {
 	snap := s1Model().tokenSnapshot()
 	for _, inner := range []int{20, 24, 32, 46, 60, 80, 120} {
@@ -454,8 +422,6 @@ func TestTokenPanel_BandedCollapsedFillsInner(t *testing.T) {
 	}
 }
 
-// TestTokenPanel_AiResponseFeedsSnapshot 端到端检查事件 → 快照 → 面板的取数链，
-// 覆盖 OpenAI 形态（prompt 含缓存）与 total_input 缺省的回落。
 func TestTokenPanel_AiResponseFeedsSnapshot(t *testing.T) {
 	m := newTestModel()
 
@@ -466,7 +432,8 @@ func TestTokenPanel_AiResponseFeedsSnapshot(t *testing.T) {
 		Timestamp: time.Now(),
 		Metadata: map[string]interface{}{
 			"usage": map[string]interface{}{
-				"prompt_tokens":               1000, // 已含 cached
+				"prompt_tokens": 1000,
+
 				"completion_tokens":           200,
 				"total_tokens":                1200,
 				"cache_read_input_tokens":     300,
@@ -480,13 +447,11 @@ func TestTokenPanel_AiResponseFeedsSnapshot(t *testing.T) {
 	if snap.totalIn != 1000 {
 		t.Errorf("totalIn = %d, want 1000（OpenAI 口径下不能再加缓存）", snap.totalIn)
 	}
-	// 命中率 300/1000 = 30%：10 格里填 3 格
 	got := stripANSI(tokenCacheMeterRow(snap, 46, tokenMeterCells))
 	if !strings.Contains(got, " 30%") || strings.Count(got, "▰") != 3 {
 		t.Errorf("计量条应显示 3 格填充与 30%%，实际 %q", got)
 	}
 
-	// total_input 缺省 → 回落三项相加
 	m2 := newTestModel()
 	m2 = feedEvent(m2, &messaging.MessageEvent{
 		Type:      "ai_response",

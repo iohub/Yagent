@@ -16,12 +16,10 @@ func TestRenderStubHasHeaderAndToolSignatures(t *testing.T) {
 		"def log(msg: str) -> None: ...",
 		"ARGS: dict[str, Any]",
 		"class ToolError(Exception): ...",
-		// read_file 的结果类型与字段类型映射
 		"class ReadFileResult(TypedDict, total=False):",
 		"    content: str",
 		"    lines: int",
 		"    truncated: bool",
-		// 强制关键字参数：必填无默认，可选 = ...
 		"def read_file(*, max_lines: int = ..., start_line: int = ..., target_file: str) -> ReadFileResult: ...",
 		// enum → Literal
 		`mode: Literal["literal", "regex"] = ...`,
@@ -37,7 +35,8 @@ func TestRenderStubHasHeaderAndToolSignatures(t *testing.T) {
 }
 
 func TestRenderStubNoLiteralImportWhenNoEnum(t *testing.T) {
-	m := BuildManifest(testCatalogEntries()[:1]) // 只要 read_file（没有 enum）
+	m := BuildManifest(testCatalogEntries()[:1])
+
 	stub := RenderStub(m)
 	if strings.Contains(stub, "Literal") {
 		t.Errorf("没有 enum 时不该出现 Literal：\n%s", stub)

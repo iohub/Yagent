@@ -1,12 +1,6 @@
 package tui
 
-// tui_telemetry_settings_test.go — alt+m 模型设置面板里的 telemetry_content 行
-// （[telemetry] content：OTel trace 消息体上报档位 off | ref | full）。
 //
-// 这一行的风险集中在两点：
-//   - 面板上显示的是**进程内当前生效值**（运行期 override 优先），不是文件里的原始值；
-//   - 选中它必须早 return 弹 TelemetryContentDialog，别掉进 provider 选择器；
-//     Enter = 仅运行时不落盘，Space = 应用并写回 config.toml 的 [telemetry] content。
 
 import (
 	"os"
@@ -20,8 +14,6 @@ import (
 	"yagent/internal/tui/components"
 )
 
-// telemetryTestModel 复用 compressionTestModel 的最小可加载 config.toml 夹具
-// （同一个 package，只是多传一段 [telemetry]）。
 func telemetryTestModel(t *testing.T, telemetrySection string) (*model, string) {
 	t.Helper()
 	t.Cleanup(telemetry.ResetContentMode)
@@ -29,7 +21,6 @@ func telemetryTestModel(t *testing.T, telemetrySection string) (*model, string) 
 	return m, path
 }
 
-// openTelemetryContentDialog 走真实路径打开内容档位对话框：:model 面板 → G 跳到最后一行 → Enter。
 func openTelemetryContentDialog(t *testing.T, m *model) *components.TelemetryContentDialog {
 	t.Helper()
 	if cmd := m.processCommand(":model"); cmd != nil {
@@ -38,7 +29,6 @@ func openTelemetryContentDialog(t *testing.T, m *model) *components.TelemetryCon
 	if _, ok := m.dialogStack.Top().(*components.AgentSelectDialog); !ok {
 		t.Fatalf(":model 没打开目标选择器，栈顶 = %T", m.dialogStack.Top())
 	}
-	// 位置耦合：telemetry_content 行追加在 settings 组末尾（见 showModelSelectionDialog）。
 	if _, _, handled := m.handleDialogStackKey(tea.KeyPressMsg{Code: 'G', Text: "G"}); !handled {
 		t.Fatal("目标选择器的 G 没被对话框层消费")
 	}
@@ -52,14 +42,12 @@ func openTelemetryContentDialog(t *testing.T, m *model) *components.TelemetryCon
 	return d
 }
 
-// 面板上的 model 列显示进程内当前生效档位。
 func TestAltMPanelTelemetryRowShowsEffectiveMode(t *testing.T) {
 	m, _ := telemetryTestModel(t, "")
 	t.Setenv("YAGENT_TELEMETRY_CONTENT", "off")
 	telemetry.SetContentMode(telemetry.ContentRef)
 
 	m.processCommand(":model")
-	// 列表窗口只有 10 行，settings 组在最后 → 先 G 跳到末行再读视图。
 	m.handleDialogStackKey(tea.KeyPressMsg{Code: 'G', Text: "G"})
 	out := m.dialogStack.Top().View()
 	if !strings.Contains(out, "ref") {
@@ -67,7 +55,6 @@ func TestAltMPanelTelemetryRowShowsEffectiveMode(t *testing.T) {
 	}
 }
 
-// 选中该行必须弹出 TelemetryContentDialog（早 return，不能掉进 provider 选择器）。
 func TestAltMPanelTelemetryRowOpensDialog(t *testing.T) {
 	m, _ := telemetryTestModel(t, "")
 	openTelemetryContentDialog(t, m)
@@ -79,7 +66,6 @@ func TestAltMPanelTelemetryRowOpensDialog(t *testing.T) {
 	}
 }
 
-// Enter = 仅运行期生效，一个字节都不落盘。
 func TestTelemetryContentDialogEnterIsRuntimeOnly(t *testing.T) {
 	m, path := telemetryTestModel(t, "")
 	t.Setenv("YAGENT_TELEMETRY_CONTENT", "off")
@@ -87,7 +73,6 @@ func TestTelemetryContentDialogEnterIsRuntimeOnly(t *testing.T) {
 	before, _ := os.ReadFile(path)
 
 	openTelemetryContentDialog(t, m)
-	// 游标初始落在当前值（off）上，按 3 直选 full，再 Enter。
 	m.handleDialogStackKey(tea.KeyPressMsg{Code: '3', Text: "3"})
 	m.handleDialogStackKey(pressEnter())
 
@@ -105,7 +90,6 @@ func TestTelemetryContentDialogEnterIsRuntimeOnly(t *testing.T) {
 	}
 }
 
-// Space = 应用并写盘：新建 [telemetry] 段并写 content，运行期同样立刻生效。
 func TestTelemetryContentDialogSpacePersists(t *testing.T) {
 	m, path := telemetryTestModel(t, "")
 	t.Setenv("YAGENT_TELEMETRY_CONTENT", "off")
@@ -128,7 +112,6 @@ func TestTelemetryContentDialogSpacePersists(t *testing.T) {
 	if !hasStatusLine(m, "Telemetry trace content set to ref (persisted to config.toml)") {
 		t.Error("保存成功却没有回显")
 	}
-	// 读回验证：下次启动加载出来的就是刚写的档位，且运行期 override 同源。
 	cfg, err := config.LoadFromFile(path)
 	if err != nil {
 		t.Fatalf("写出的文件加载不了: %v\n%s", err, body)
@@ -141,7 +124,6 @@ func TestTelemetryContentDialogSpacePersists(t *testing.T) {
 	}
 }
 
-// Esc 取消：对话框收起，文件一个字节都不动，运行期档位也不变。
 func TestTelemetryContentDialogEscLeavesEverythingUntouched(t *testing.T) {
 	m, path := telemetryTestModel(t, "")
 	t.Setenv("YAGENT_TELEMETRY_CONTENT", "off")
@@ -149,7 +131,8 @@ func TestTelemetryContentDialogEscLeavesEverythingUntouched(t *testing.T) {
 	before, _ := os.ReadFile(path)
 
 	openTelemetryContentDialog(t, m)
-	m.handleDialogStackKey(tea.KeyPressMsg{Code: '3', Text: "3"}) // 移到 full（只是移游标）
+	m.handleDialogStackKey(tea.KeyPressMsg{Code: '3', Text: "3"})
+
 	if _, _, handled := m.handleDialogStackKey(tea.KeyPressMsg{Code: tea.KeyEscape}); !handled {
 		t.Fatal("档位对话框的 Esc 没被对话框层消费")
 	}

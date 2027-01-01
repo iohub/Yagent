@@ -8,7 +8,6 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// loadBlackboardCfg 加载一份带指定 [blackboard] 段的最小配置，测试结束时恢复全局缺省。
 func loadBlackboardCfg(t *testing.T, section string) *Config {
 	t.Helper()
 	t.Cleanup(func() {
@@ -21,7 +20,6 @@ func loadBlackboardCfg(t *testing.T, section string) *Config {
 	return cfg
 }
 
-// 老配置没有这一段：零值会把索引静默关掉，必须由整表缺省兜住。
 func TestBlackboardDefaultsWhenSectionAbsent(t *testing.T) {
 	cfg := loadBlackboardCfg(t, "")
 	d := DefaultBlackboardConfig()
@@ -34,7 +32,6 @@ func TestBlackboardDefaultsWhenSectionAbsent(t *testing.T) {
 	if active != d {
 		t.Errorf("effective config = %+v, want defaults %+v", active, d)
 	}
-	// 最危险的一条：没写这一段 ≠ index_max_notes = 0。
 	if active.IndexMaxNotes != 12 {
 		t.Errorf("IndexMaxNotes = %d, want 12 — 缺段落不能等于关掉索引", active.IndexMaxNotes)
 	}
@@ -46,7 +43,6 @@ func TestBlackboardDefaultsWhenSectionAbsent(t *testing.T) {
 	}
 }
 
-// index_max_notes 的 0 有意义（关掉索引注入），显式写出来就必须尊重。
 func TestBlackboardExplicitZeroIndexMaxNotes(t *testing.T) {
 	cfg := loadBlackboardCfg(t, "\n[blackboard]\nindex_max_notes = 0\n")
 	if cfg.Blackboard.IndexMaxNotes != 0 {
@@ -62,7 +58,6 @@ func TestBlackboardExplicitZeroIndexMaxNotes(t *testing.T) {
 	}
 }
 
-// 只写了一半的段：写过的尊重，没写的取默认。
 func TestBlackboardPartialSection(t *testing.T) {
 	loadBlackboardCfg(t, "\n[blackboard]\nindex_max_notes = 5\n")
 
@@ -76,7 +71,6 @@ func TestBlackboardPartialSection(t *testing.T) {
 	}
 }
 
-// 负数一律视为脏值（"不清理"/"关掉"必须显式写 0）。
 func TestBlackboardNegativeValuesFallBackToDefaults(t *testing.T) {
 	loadBlackboardCfg(t, "\n[blackboard]\nindex_max_notes = -1\n")
 
@@ -95,8 +89,6 @@ func TestBlackboardNegativeValuesFallBackToDefaults(t *testing.T) {
 	}
 }
 
-// 被删掉的四个键（index_line_chars / summary_max_runes / ttl / max_notes_per_board）
-// 既不再生效，也必须在 removedKeyReports 里被点名。
 func TestBlackboardRemovedKeysAreReportedAndIgnored(t *testing.T) {
 	path := minimalConfig(t, `
 [blackboard]
@@ -128,7 +120,6 @@ max_notes_per_board = -1
 	}
 }
 
-// 只剩不认识键的段落等同于没写过：不能因为有 [blackboard] 表头就当成用户显式配置。
 func TestBlackboardStaleOnlySectionFallsBackToDefaults(t *testing.T) {
 	loadBlackboardCfg(t, "\n[blackboard]\nnotes_enabled = true\n")
 
@@ -141,8 +132,6 @@ func TestBlackboardStaleOnlySectionFallsBackToDefaults(t *testing.T) {
 	}
 }
 
-// 归一化规则本身的单元测试（不经过 TOML）：SetGlobalBlackboard 的签名与语义都没变，
-// 只是调用点的 presence 由 raw 指针算出。
 func TestSetGlobalBlackboardNormalization(t *testing.T) {
 	defer SetGlobalBlackboard(DefaultBlackboardConfig(), BlackboardPresence{})
 
@@ -173,13 +162,11 @@ func TestSetGlobalBlackboardNormalization(t *testing.T) {
 		t.Errorf("MaxNotesPerBoard = %d, want 200（0 是脏值，不是不限）", got.MaxNotesPerBoard)
 	}
 
-	// 段不存在时一切照默认，忽略传入的脏值。
 	SetGlobalBlackboard(BlackboardConfig{IndexMaxNotes: 0, TTL: -time.Second}, BlackboardPresence{})
 	if got = GlobalBlackboard(); got != DefaultBlackboardConfig() {
 		t.Errorf("absent section = %+v, want defaults", got)
 	}
 
-	// 段存在但键没写：取默认。
 	SetGlobalBlackboard(BlackboardConfig{}, BlackboardPresence{Section: true})
 	if got = GlobalBlackboard(); got != DefaultBlackboardConfig() {
 		t.Errorf("section without key presence = %+v, want defaults", got)

@@ -15,13 +15,8 @@ import (
 	"yagent/internal/plasma"
 )
 
-// 本文件是 `yagent plasma propose` 的正向路径：真子进程（/bin/sh 假 Python，照 P8 的
-// 假 Python 形状）+ 默认目录 + --json 形状。错误路径在 cmd_plasma_propose_errors_test.go。
 //
-// 每个用例都 t.Setenv("HOME", t.TempDir())：plasma 的 store/提案根来自 ~/.yagent，
-// 不拥有自己的目录就会读到开发机上的真实产物（坑 23）。
 
-// plasmaProposeStubRunner 是 plasmaPythonRunner 的假实现（错误路径与断言 args 用）。
 type plasmaProposeStubRunner struct {
 	calls int
 	args  [][]string
@@ -35,9 +30,6 @@ func (r *plasmaProposeStubRunner) Run(_ context.Context, args ...string) ([]byte
 	return r.raw, r.err
 }
 
-// fakePlasmaProposePython 写一个 /bin/sh 脚本冒充 plasma.pyz：
-// 解析 --in/--out、把 --in 原文抄到 $FAKE_CAPTURE、把 --in 的路径写到 $FAKE_ARGS、
-// 按契约产出两个文件与一份 JSON 信封。它**不**校验内容 —— 校验在 Go 侧做。
 func fakePlasmaProposePython(t *testing.T) string {
 	t.Helper()
 	script := filepath.Join(t.TempDir(), "fake-plasma-propose.py")
@@ -69,7 +61,6 @@ printf '{"id":"%s","agent":"coding","status":"pending","base_hash":"deadbeef","r
 	return script
 }
 
-// writeProposeTelemetry 把 lines 写成 telemetry.jsonl（父目录 0700）。
 func writeProposeTelemetry(t *testing.T, path string, lines []string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -90,7 +81,6 @@ func mustPlasmaTelemetryLine(t *testing.T, rec plasma.TelemetryRecord) string {
 	return string(raw)
 }
 
-// 正向路径：材料真的递过去了（假 Python 把 --in 抄回来）+ 产物只有 .md/.json。
 func TestPlasmaProposeHandsPromptToPython(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -135,7 +125,6 @@ func TestPlasmaProposeHandsPromptToPython(t *testing.T) {
 		t.Fatalf("propose 失败: %v\nnotice: %s", err, notice.String())
 	}
 
-	// 1) 材料递过去了：--in 的原文被假 Python 抄了回来。
 	raw, err := os.ReadFile(capture)
 	if err != nil {
 		t.Fatalf("假 Python 没有收到 --in（%v）；notice: %s", err, notice.String())
@@ -179,7 +168,6 @@ func TestPlasmaProposeHandsPromptToPython(t *testing.T) {
 	if get := input.Telemetry.StopReasons["max_steps"]; get != 1 {
 		t.Errorf("stop_reasons[max_steps] = %d，want 1", get)
 	}
-	// 坏行计数是 Go 侧的账目（不进输入 JSON），所以看返回结果。
 	if result.Skipped != 1 {
 		t.Errorf("坏行计数 = %d，want 1", result.Skipped)
 	}
@@ -187,7 +175,6 @@ func TestPlasmaProposeHandsPromptToPython(t *testing.T) {
 		t.Errorf("坏行必须留下可见账目，notice = %q", notice.String())
 	}
 
-	// 2) 临时 workdir 已清理（--in 的父目录必须消失）。
 	rawArgs, err := os.ReadFile(argsFile)
 	if err != nil {
 		t.Fatalf("假 Python 没有记下 --in 路径: %v", err)
@@ -200,7 +187,6 @@ func TestPlasmaProposeHandsPromptToPython(t *testing.T) {
 		t.Errorf("临时 workdir 没有被清理：%v", err)
 	}
 
-	// 3) 产物只有 .md/.json，且**没有任何 *.prompt.md**（§6.9 的硬保证）。
 	entries, err := os.ReadDir(outDir)
 	if err != nil {
 		t.Fatalf("读提案目录失败: %v", err)
@@ -222,7 +208,6 @@ func TestPlasmaProposeHandsPromptToPython(t *testing.T) {
 		}
 	}
 
-	// 4) 提案 JSON 可解析、status 恒 pending；结果字段与信封同源。
 	proposalRaw, err := os.ReadFile(filepath.Join(outDir, "coding-fake.json"))
 	if err != nil {
 		t.Fatalf("提案 JSON 没落盘: %v", err)
@@ -244,7 +229,6 @@ func TestPlasmaProposeHandsPromptToPython(t *testing.T) {
 		t.Errorf("result.JSONPath = %q", result.JSONPath)
 	}
 
-	// 5) 目录权限是 0700 这一**事实**（提案里有 prompt 的 diff）。
 	dirInfo, err := os.Stat(outDir)
 	if err != nil {
 		t.Fatalf("stat 提案目录失败: %v", err)
@@ -254,7 +238,6 @@ func TestPlasmaProposeHandsPromptToPython(t *testing.T) {
 	}
 }
 
-// 默认 --out：取 [plasma] proposal_dir（空 ⇒ ~/.yagent/agents/proposals）。
 func TestPlasmaProposeDefaultsToConfiguredProposalDir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -295,7 +278,6 @@ func TestPlasmaProposeDefaultsToConfiguredProposalDir(t *testing.T) {
 		t.Errorf("默认提案目录没有被创建: %v", err)
 	}
 
-	// 假 Python 收到的 --out 必须是同一个值（不是在前一步被谁改写过的）。
 	raw, err := os.ReadFile(argsFile)
 	if err != nil {
 		t.Fatalf("读 args 记录失败: %v", err)
@@ -305,7 +287,6 @@ func TestPlasmaProposeDefaultsToConfiguredProposalDir(t *testing.T) {
 	}
 }
 
-// --json 的形状：数组 + 四个字段（agent/path/base_hash/status）。
 func TestPlasmaProposeJSONSummaryShape(t *testing.T) {
 	var buf bytes.Buffer
 	result := plasmaProposeOutput{

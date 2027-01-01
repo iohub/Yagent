@@ -23,7 +23,6 @@ func TestFromNilAndNilSpanSafe(t *testing.T) {
 		t.Fatal("无 span 时 SpanID 应为空串")
 	}
 
-	// nil *Span 的每个方法都必须安全 no-op。
 	var s *Span
 	s.End()
 	s.SetAttr("a", 1)
@@ -86,7 +85,6 @@ func TestParentChildTraceIDs(t *testing.T) {
 		t.Fatalf("孙 span 挂错：trace=%q parent=%q", grand.TraceID(), grand.ParentID)
 	}
 
-	// WithRoot 忽略 ctx 上的父 span，另起 trace。
 	_, other := Start(childCtx, "new_root", SpanKindInternal, WithRoot())
 	if other.TraceID() == parent.TraceID() {
 		t.Fatal("WithRoot 应另起 trace_id")
@@ -102,7 +100,6 @@ func TestParentChildTraceIDs(t *testing.T) {
 	if parent.IsRecording() {
 		t.Fatal("End 之后 IsRecording 应为 false")
 	}
-	// End 幂等：重复调用不 panic。
 	parent.End()
 }
 
@@ -119,7 +116,6 @@ func TestParallelSiblingSpansShareParent(t *testing.T) {
 	traceIDs := make([]string, n)
 	spans := make([]*Span, n)
 
-	// 并行工具批语义：每个 goroutine 从同一个父 ctx 里 Start，兄弟 span 的 ParentID 必须相同。
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
 		wg.Add(1)
@@ -147,7 +143,6 @@ func TestParallelSiblingSpansShareParent(t *testing.T) {
 		}
 	}
 
-	// 同一个 span 被多 goroutine 并发写 + 并发 End（-race 下验证互斥）。
 	var wg2 sync.WaitGroup
 	for i := 0; i < n; i++ {
 		wg2.Add(1)
@@ -184,7 +179,6 @@ func TestOffModeNoop(t *testing.T) {
 	if TraceID(out) != "" || SpanID(out) != "" {
 		t.Fatal("off 模式 TraceID/SpanID 应为空串")
 	}
-	// meter 在 off 模式退化为 no-op，不 panic 不阻塞。
 	AddCounter("test.counter", 1, map[string]string{"task_id": "t"})
 	RecordHistogram("test.histogram", 1, nil)
 	SetGauge("test.gauge", 1, nil)
@@ -200,7 +194,6 @@ func TestShutdownAfterCallsAreSafe(t *testing.T) {
 	if err := Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
-	// Shutdown 之后的调用不得 panic、不得阻塞。
 	AddCounter("test.after", 1, nil)
 	RecordHistogram("test.after", 1, nil)
 	SetGauge("test.after", 1, nil)

@@ -9,12 +9,6 @@ import (
 	"yagent/internal/messaging"
 )
 
-// 委派生命周期（P1-B，见 llm/delegate_lifecycle.go）在 TUI 侧的消费：
-//   - status_update(phase=delegate_running)：把排队/静默的那条 delegate_* 运行行切成
-//     「委派执行中 agent=… tool=… 已运行 …」，心跳刷新已运行时间，不新增行、不刷屏；
-//   - delegate_started：那条行立刻进入执行态（不必等第一次 30s 心跳）；
-//   - delegate_finished：清掉执行态，避免永远停在「已运行 …」。
-
 func delegateStartedEvent(agent, tool, delegationID string) *messaging.MessageEvent {
 	return buildEvent(llm.DelegateStartedEventType, "director",
 		llm.DelegateStartedPayload(agent, tool, delegationID, 128))
@@ -25,9 +19,6 @@ func delegateFinishedEvent(agent, tool, delegationID string, duration time.Durat
 		llm.DelegateFinishedPayload(agent, tool, delegationID, duration, 2048, llm.DelegateOutcomeSuccess, llm.DelegateStopKindUnknown))
 }
 
-// 喂一条 running_ms=252000 的 delegate_running 心跳 → 行上渲染出
-// 「委派执行中 agent=devops tool=delegate_devops 已运行 4m12s」；再喂一条 30s 后的
-// 心跳只刷新时间，不新增行、不落日志。
 func TestDelegateRunningStatusProgress(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true
@@ -60,7 +51,6 @@ func TestDelegateRunningStatusProgress(t *testing.T) {
 		}
 	}
 
-	// 第二条心跳（30s 后）：同一行刷新时间，不新建条目、不落日志。
 	m.Update(taskEventMsg{event: buildEvent(llm.StatusUpdateEventType, "director",
 		llm.DelegateRunningStatusPayload("devops", "delegate_devops", 282*time.Second))})
 	if len(m.timelineEntries) != 1 {
@@ -74,8 +64,6 @@ func TestDelegateRunningStatusProgress(t *testing.T) {
 	}
 }
 
-// 喂 delegate_finished → 「委派执行中」被清除、行回到普通 running 行（耗时由随后的
-// tool_call_result 落到 Duration）；且不得误清另一个并行的同名委派（按 delegation_id 定位）。
 func TestDelegateFinishedClearsRunningStatus(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true
@@ -87,7 +75,6 @@ func TestDelegateFinishedClearsRunningStatus(t *testing.T) {
 	m.addTimelineEntry(second)
 
 	beforeLogs := len(m.logEntries)
-	// delegate_started 让第一条立刻进入执行态（不等第一次 30s 心跳）。
 	m.Update(taskEventMsg{event: delegateStartedEvent("devops", "delegate_devops", "call_devops_1")})
 	if got := first.ProgressPhase; got != llm.DelegateRunningProgressPhase {
 		t.Fatalf("delegate_started 后 ProgressPhase = %q, want %q", got, llm.DelegateRunningProgressPhase)
@@ -95,7 +82,6 @@ func TestDelegateFinishedClearsRunningStatus(t *testing.T) {
 	if plain := stripANSI(renderTimelineRow(first, 120, false, nil)); !strings.Contains(plain, "委派执行中") {
 		t.Fatalf("delegate_started 后行里没有执行中文案：%q", plain)
 	}
-	// 第二条也进入执行态（模拟并行同名委派）。
 	m.Update(taskEventMsg{event: buildEvent(llm.StatusUpdateEventType, "director",
 		llm.DelegateRunningStatusPayload("devops", "delegate_devops", 10*time.Second))})
 	if got := second.ProgressPhase; got != llm.DelegateRunningProgressPhase {
@@ -127,9 +113,6 @@ func TestDelegateFinishedClearsRunningStatus(t *testing.T) {
 	}
 }
 
-// TUI 的事件订阅是 legacy MessageConsumer（dispatcher.RegisterConsumer）→ 广播全部事件类型，
-// 没有 eventType 白名单。这条钉住「delegate_started / delegate_finished 真的能到 TUI」：
-// 白名单若哪天被加进来而漏了这两个名字，这里就会挂。
 func TestDelegateLifecycleEventsSubscribed(t *testing.T) {
 	var _ messaging.MessageConsumer = (*tuiEventConsumer)(nil)
 
@@ -164,8 +147,6 @@ func TestDelegateLifecycleEventsSubscribed(t *testing.T) {
 			if string(ev.Type) != w.typ {
 				t.Fatalf("收到事件 %q，want %q（TUI 订阅不是全收？）", ev.Type, w.typ)
 			}
-			// 实测：payload 的 delegation_id 留在 Content 里；event.DelegationID 经 legacy
-			// 适配器后为空 —— 消费侧按 payload 键名读。
 			m, ok := ev.Content.(map[string]interface{})
 			if !ok {
 				t.Fatalf("%s 的 Content 不是 map：%T", w.typ, ev.Content)

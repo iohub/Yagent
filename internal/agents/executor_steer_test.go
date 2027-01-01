@@ -11,13 +11,6 @@ import (
 	"yagent/internal/tools"
 )
 
-// 子 Agent 循环的实时 steering：用户在委派执行期间提交的转向指令，必须在子 Agent 的
-// 下一次 LLM 调用里可见（Director 正卡在 delegate_* 那次工具调用里，它的 step 边界
-// 不会到来 —— 只有子 Agent 的循环在转）。断言落在**真正发给模型的那份 messages** 上，
-// 而不是某个 getter：注入没发出去等于这条路径在生产里不存在。
-
-// steeringCaptureLLM 记下每一次调用收到的 messages 快照，并允许在调用途中向邮箱投递 ——
-// 复现"用户趁 Agent 跑着的时候提交指令"的真实时序（mockLLM 只回放响应，看不到 messages）。
 type steeringCaptureLLM struct {
 	responses []*llm.Response
 	calls     [][]llm.Message
@@ -40,7 +33,6 @@ func (m *steeringCaptureLLM) Model() string { return "steering-capture" }
 
 func (m *steeringCaptureLLM) CloseIdleConnections() {}
 
-// steeringMessages 挑出某次调用里所有 steering 注入消息（判据用 steering.Format 的头部文案）。
 func steeringMessages(msgs []llm.Message) []llm.Message {
 	var out []llm.Message
 	for _, m := range msgs {
@@ -51,9 +43,6 @@ func steeringMessages(msgs []llm.Message) []llm.Message {
 	return out
 }
 
-// TestRunAgentLoopInjectsSteeringPostedWhileRunning 钉住主路径：第一次 LLM 调用期间
-// 投递的指令，在第二次调用的 messages 和交付用的 history 里都必须出现，且只出现一次，
-// 同时发一条 steer_injected 事件（TUI / 遥测按事件名消费）。
 func TestRunAgentLoopInjectsSteeringPostedWhileRunning(t *testing.T) {
 	mb := steering.NewMailbox()
 	ctx := steering.WithMailbox(context.Background(), mb)
@@ -105,11 +94,9 @@ func TestRunAgentLoopInjectsSteeringPostedWhileRunning(t *testing.T) {
 	if injected[0].Role != llm.RoleUser {
 		t.Errorf("注入角色 = %v, 要 user", injected[0].Role)
 	}
-	// history 是交付与 handoff 的取值来源：messages 里有、history 里没有等于白注入。
 	if len(steeringMessages(res.History)) != 1 {
 		t.Errorf("history 里 steering 消息数 = %d, 要 1", len(steeringMessages(res.History)))
 	}
-	// 事件：TUI 靠它知道指令已经落地。
 	foundEvent := false
 	for _, e := range publisher.snapshot() {
 		if e.evType != "steer_injected" {
@@ -129,10 +116,6 @@ func TestRunAgentLoopInjectsSteeringPostedWhileRunning(t *testing.T) {
 	}
 }
 
-// TestRunAgentLoopPendingSteeringPreemptsPlainTextReturn 钉住第二个注入点：
-// 模型想用纯文本收尾时若邮箱里还有未消费的指令，必须先注入并重新问一次模型 ——
-// 否则一次 plain_text 收尾就把用户刚说的转向指令吞掉了。这里 NoActionRetryLimit=0
-// （关掉"无动作提醒"），所以能拦住它的只可能是 steering。
 func TestRunAgentLoopPendingSteeringPreemptsPlainTextReturn(t *testing.T) {
 	mb := steering.NewMailbox()
 	ctx := steering.WithMailbox(context.Background(), mb)
@@ -181,8 +164,6 @@ func TestRunAgentLoopPendingSteeringPreemptsPlainTextReturn(t *testing.T) {
 	}
 }
 
-// TestRunAgentLoopCursorStartsAtMailboxCursor 钉住游标契约：本轮开始之前就在邮箱里的
-// 消息属于历史，不是"新指令"，不能被注入（否则每次续跑都会把上一轮的话重放一遍）。
 func TestRunAgentLoopCursorStartsAtMailboxCursor(t *testing.T) {
 	mb := steering.NewMailbox()
 	ctx := steering.WithMailbox(context.Background(), mb)

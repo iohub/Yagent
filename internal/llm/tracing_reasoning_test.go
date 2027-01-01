@@ -1,9 +1,6 @@
 package llm_test
 
-// tracing_reasoning_test.go — reasoning token 用量指标（设计文档 §8 的
-// "reasoning.output_tokens"，从 provider 响应补齐）的端到端断言。
 //
-// 遥测是进程级单例：本文件用例串行执行（不写 t.Parallel），每个用例自建自清。
 
 import (
 	"context"
@@ -14,7 +11,6 @@ import (
 	"yagent/internal/telemetry/genai"
 )
 
-// reasoningEngine 按给定的 ReasoningOutputTokens 回一条响应。
 func reasoningEngine(reasoningTokens int64) *scripted.Engine {
 	return scripted.NewForIdentity("coding", []scripted.Step{
 		func(_ []llm.Message, _ []llm.ToolDef) *llm.Response {
@@ -30,8 +26,6 @@ func reasoningEngine(reasoningTokens int64) *scripted.Engine {
 	})
 }
 
-// TestTracingEngine_ReasoningOutputTokens：provider 报了 reasoning token → 记一条 Histogram；
-// 没报（0）→ 该指标一条都不出现（0 是"不知道"，不是"消耗 0"）。
 func TestTracingEngine_ReasoningOutputTokens(t *testing.T) {
 	t.Run("报了 reasoning token", func(t *testing.T) {
 		dir := setupTelemetry(t)

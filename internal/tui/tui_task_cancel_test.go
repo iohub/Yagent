@@ -1,10 +1,5 @@
 package tui
 
-// 任务被取消时的 ctx 交接（docs/structured-concurrency-design.md §9 的一项）：
-// handleTaskCompleteMsg 会给同一个 Task 对象换上一份新 ctx（好让它能被复用），
-// 而旧的那份挂在 context.Background() 下 —— 没有上游会替它取消。
-// 覆盖 CancelFunc 而不调用它，等于每取消一次任务就漏一个永远活着的 context。
-
 import (
 	"context"
 	"syscall"
@@ -19,7 +14,8 @@ func TestSupersededTaskReleasesOldContext(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 
 	oldCtx, oldCancel := context.WithCancel(context.Background())
-	t.Cleanup(oldCancel) // 断言失败时不许把这条测试自己的 ctx 也漏出去
+	t.Cleanup(oldCancel)
+
 	m.currentTask = &http.Task{
 		ID:         "t1",
 		Status:     "running",
@@ -46,10 +42,6 @@ func TestSupersededTaskReleasesOldContext(t *testing.T) {
 	}
 }
 
-// TestCancelledTaskReplacementStaysUnderShutdownRoot 钉换上去的那份新 ctx 也在
-// shutdown.Root() 之下。挂在 Background 上就等于"这条任务从此不随信号取消"——
-// 而正常路径（http.NewTaskContext）已经在根上了，两处不一致就是 §11 坑 18 的形状。
-// 走真信号：shutdown.Install 装了处理器，所以 SIGTERM 不会把测试进程打死。
 func TestCancelledTaskReplacementStaysUnderShutdownRoot(t *testing.T) {
 	_, stopSignals := shutdown.Install(shutdown.Config{})
 	t.Cleanup(stopSignals)
@@ -80,9 +72,6 @@ func TestCancelledTaskReplacementStaysUnderShutdownRoot(t *testing.T) {
 	}
 }
 
-// TestQuitCancelsTasksAcrossAllTabs 钉 StartTUI 出口那一次收口（tui_helpers.go）：
-// 活动 tab 的任务还没写回 tab 结构，后台 tab 的任务则只存在于 tab 里 —— 两处都要取消。
-// 漏掉的表现不是崩溃，而是"退出时仍有 goroutine 在跑"加上一个没人杀的孤儿进程组。
 func TestQuitCancelsTasksAcrossAllTabs(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 

@@ -5,21 +5,16 @@ import (
 	"testing"
 )
 
-// 画像匹配是"谁能干什么"的唯一表达：Grant 白名单 → Deny 黑名单 → Audience
-// 受众 → Available 运行期探针。这四步的先后次序一旦改动，表现是某个 Agent
-// 悄悄多或少了一个工具 —— 而不是编译错误。
 //
-// 真实画像的解析结果由 internal/agents 的 golden（testdata/tool_surfaces.golden）
-// 钉住；这里钉的是**匹配算法本身**，用合成 Spec，这样每一条规则都能被单独证伪。
 
-// fixture 构造一份注册用的 Spec；只填匹配算法关心的字段。
 type fixture struct {
 	name     string
 	effect   Effect
 	audience []string
-	availOK  bool // Available 的返回值（availReason 为 ""）
-	freq     Frequency
-	brief    string
+	availOK  bool
+
+	freq  Frequency
+	brief string
 }
 
 func (f fixture) spec() Spec {
@@ -56,27 +51,22 @@ func TestMatch_GrantWhitelistAndDenyOrder(t *testing.T) {
 		fixture{name: "run_bash", effect: EffectShell, availOK: true}.spec(),
 	)
 
-	// Grant 之外的能力一个都不进工具面。
 	readOnly := Profile{Agent: "probe", Grant: EffectFSRead}
 	if got := joined(Match(readOnly, nil)); got != "read_file" {
 		t.Errorf("Grant=fs_read → %q, want read_file", got)
 	}
 
-	// Deny 在 Grant 之后生效：同族里排除整类。
 	writeDeny := Profile{Agent: "probe", Grant: EffectFSRead | EffectFSWrite | EffectShell, Deny: EffectShell}
 	if got := joined(Match(writeDeny, nil)); got != "create_file,read_file" {
 		t.Errorf("Grant=读+写+Shell Deny=shell → %q, want create_file,read_file", got)
 	}
 
-	// Deny 命中 Grant 之外的能力时不该有任何额外效果。
 	noopDeny := Profile{Agent: "probe", Grant: EffectFSRead | EffectFSWrite, Deny: EffectBrowserEval}
 	if got := joined(Match(noopDeny, nil)); got != "create_file,read_file" {
 		t.Errorf("Deny 了本来没 Grant 的能力 → %q, want create_file,read_file", got)
 	}
 }
 
-// Audience 是注册表里唯一允许出现 Agent 名字的地方，作用是"新增委派工具不会
-// 静默扩权"。它必须在 Grant 之后生效，且空 Audience = 不限受众。
 func TestMatch_AudienceRestrictsButEmptyMeansEveryone(t *testing.T) {
 	installRegistry(t,
 		fixture{name: "delegate_repo", effect: EffectDelegate, audience: []string{"director"}, availOK: true}.spec(),
@@ -96,15 +86,12 @@ func TestMatch_AudienceRestrictsButEmptyMeansEveryone(t *testing.T) {
 		t.Errorf("coding 的工具面 = %q, want 只拿到 audience 列了 coding 的 delegate_browser", got)
 	}
 
-	// 未列进 Audience 的画像一个委派工具都拿不到 —— 这就是"不会静默扩权"。
 	br := Match(Profile{Agent: "browser", Grant: grant}, nil)
 	if got := joined(br); got != "read_file" {
 		t.Errorf("browser 的工具面 = %q, want 只有不受受众限制的工具", got)
 	}
 }
 
-// Match 与 MatchAll 的不对称是本表最容易被"顺手统一掉"的地方：
-// Surface 需要 MatchAll（含不可用项）才能把"因为依赖没装配而消失的工具"记录下来。
 func TestMatch_VsMatchAll_AvailabilityFiltering(t *testing.T) {
 	installRegistry(t,
 		fixture{name: "read_file", effect: EffectFSRead, availOK: true}.spec(),
@@ -124,9 +111,6 @@ func TestMatch_VsMatchAll_AvailabilityFiltering(t *testing.T) {
 	}
 }
 
-// Available 拿到的必须是调用方传进来的 Deps —— 便签类工具靠 deps.HasBoard()
-// 判定，浏览器靠 deps.Browser，画像探针靠 deps 的默认配置。传错等于工具面
-// 与当前委派脱钩。
 func TestMatch_AvailableReceivesCallersDeps(t *testing.T) {
 	var seenBoard string
 	installRegistry(t, Spec{
@@ -158,10 +142,6 @@ func TestMatch_AvailableReceivesCallersDeps(t *testing.T) {
 	}
 }
 
-// AvailableFor(nil deps) 不能 panic：调用方（tools.NewSurface 之外的路径）
-// 可能压根没装配 Deps，而 Available 的写法清一色是解引用 d。
-// 实现把 nil 折成"空的 &Deps{}"再交给 hook —— 所以 hook 看到的永远是可解引用的，
-// 只是所有能力字段都是零值，于是判定自然落到"不可用"。
 func TestAvailableFor_NilDepsAndNilHook(t *testing.T) {
 	plain := baseSpec("read_file")
 	if ok, reason := plain.AvailableFor(nil); !ok || reason != "" {
@@ -171,7 +151,8 @@ func TestAvailableFor_NilDepsAndNilHook(t *testing.T) {
 	seen := "unset"
 	hooked := baseSpec("read_file")
 	hooked.Available = func(d *Deps) (bool, string) {
-		seen = d.BoardID // 直接解引用：deps 为 nil 时这里就 panic 了
+		seen = d.BoardID
+
 		return d.HasBoard(), "没有便签板"
 	}
 	if ok, reason := hooked.AvailableFor(nil); ok || reason != "没有便签板" {
@@ -182,8 +163,6 @@ func TestAvailableFor_NilDepsAndNilHook(t *testing.T) {
 	}
 }
 
-// Names 非空 = Custom Agent 的按名装配路径：不做能力展开，所以 Grant/Deny 完全不参与；
-// 但运行期可用性仍然算 —— 否则给它一个必然失败的工具。
 func TestMatch_ByNamesIgnoresGrantButHonorsAvailability(t *testing.T) {
 	installRegistry(t,
 		fixture{name: "read_file", effect: EffectFSRead, availOK: true}.spec(),
@@ -191,15 +170,12 @@ func TestMatch_ByNamesIgnoresGrantButHonorsAvailability(t *testing.T) {
 		fixture{name: "browser_click", effect: EffectBrowserAct, availOK: false}.spec(),
 	)
 
-	// Grant 是只读，但清单里点了 run_bash —— 按名路径照给。
-	// （权限由 MatchNames 的 Palette 校验负责，不在这里。）
 	p := Profile{Agent: "custom", Grant: EffectFSRead, Names: []string{"run_bash", "read_file", "browser_click", "no_such", " ", "read_file"}}
 	got := joined(Match(p, &Deps{}))
 	if want := "read_file,run_bash"; got != want {
 		t.Errorf("按名装配 = %q, want %q（Grant 不参与；不可用项与未注册名与空白项被剔除；重复被去掉）", got, want)
 	}
 
-	// MatchAll 同样保留不可用项，供 Surface 记录跳过原因。
 	if got := joined(MatchAll(p, &Deps{})); got != "browser_click,read_file,run_bash" {
 		t.Errorf("按名 MatchAll = %q, want 含不可用项", got)
 	}
@@ -215,8 +191,6 @@ func TestMatch_ResultIsSorted(t *testing.T) {
 	}
 }
 
-// ---------- MatchNames：Meta 设计的 Custom Agent ----------
-
 func TestMatchNames_PaletteGating(t *testing.T) {
 	installRegistry(t,
 		fixture{name: "read_file", effect: EffectFSRead, availOK: true}.spec(),
@@ -226,7 +200,6 @@ func TestMatchNames_PaletteGating(t *testing.T) {
 
 	palette := EffectFSRead | EffectShell | EffectFlow
 	sel, unknown, rejected := MatchNames([]string{"run_bash", "ghost_tool", "read_file"}, palette, nil)
-	// palette 含 flow → 收尾工具被自动补上。
 	if got := joined(sel); got != "agent_exit,read_file,run_bash" {
 		t.Errorf("selected = %q, want palette 命中的两项 + 自动补上的 agent_exit", got)
 	}
@@ -237,7 +210,6 @@ func TestMatchNames_PaletteGating(t *testing.T) {
 		t.Errorf("rejected = %v, want 空", rejected)
 	}
 
-	// palette 不含 Shell：run_bash 进 rejected，Custom Agent 拿不到 Director 没有的能力。
 	sel, _, rejected = MatchNames([]string{"run_bash", "read_file"}, EffectFSRead|EffectFlow, nil)
 	if strings.Join(rejected, ",") != "run_bash" {
 		t.Errorf("rejected = %v, want [run_bash]", rejected)
@@ -247,8 +219,6 @@ func TestMatchNames_PaletteGating(t *testing.T) {
 	}
 }
 
-// agent_exit 必须自动补上（收尾工具），但 palette 排除 flow 时不能补 ——
-// 否则等于给 Custom Agent 一个它没有权限的流程控制工具。
 func TestMatchNames_AutoAppendsExitUnlessPaletteExcludesIt(t *testing.T) {
 	installRegistry(t,
 		fixture{name: "read_file", effect: EffectFSRead, availOK: true}.spec(),
@@ -265,15 +235,12 @@ func TestMatchNames_AutoAppendsExitUnlessPaletteExcludesIt(t *testing.T) {
 		t.Errorf("palette 不含 flow → %q, want 不补 agent_exit", got)
 	}
 
-	// 清单里已经点了 agent_exit：不能重复出现两次。
 	sel, _, _ = MatchNames([]string{"agent_exit", "read_file"}, EffectFSRead|EffectFlow, nil)
 	if got := names(sel); len(got) != 2 || got[0] != "agent_exit" || got[1] != "read_file" {
 		t.Errorf("selected = %v, want 恰好两项（agent_exit 不重复补挂）", got)
 	}
 }
 
-// MatchNames 不做运行期可用性判定（那是 Surface 的活），混进来的话
-// "权限不够"和"这个 Agent 没接 Shell"就分不开，排障时会误判。
 func TestMatchNames_DoesNotFilterOnAvailability(t *testing.T) {
 	installRegistry(t,
 		fixture{name: "semantic_search", effect: EffectCodeSemantic, availOK: false}.spec(),
@@ -302,10 +269,6 @@ func TestMatchNames_TrimsAndDedupes(t *testing.T) {
 	}
 }
 
-// ---------- 频率档与 deferred 目录 ----------
-
-// Promote/Demote 是画像级的调档：Promote 先查，所以同名同时出现在两个列表时
-// Promote 赢 —— 而 ValidateProfile 会把这种自相矛盾的调档报成问题。
 func TestTierResolution_PromoteBeatsDemote(t *testing.T) {
 	installRegistry(t,
 		fixture{name: "read_file", effect: EffectFSRead, availOK: true, freq: Cold, brief: "读文件"}.spec(),
@@ -343,7 +306,6 @@ func TestDeferredAndAdvertiseSpecs(t *testing.T) {
 		t.Errorf("AdvertiseSpecs = %q, want 每步带全量声明的两个", got)
 	}
 
-	// 取回 schema 之后 Cold 转为每步可见（materialize 是 append-only 的）。
 	mat := map[string]bool{"read_file": true}
 	if got := joined(p.DeferredSpecs(deps, mat)); got != "" {
 		t.Errorf("materialized 后 DeferredSpecs = %q, want 空", got)
@@ -353,8 +315,6 @@ func TestDeferredAndAdvertiseSpecs(t *testing.T) {
 	}
 }
 
-// Deferred/Advertise 必须只覆盖 Match 的结果：不可用的 Cold 工具不该出现在
-// 目录里骗模型去 load_tool。
 func TestDeferredSpecs_SkipsUnavailable(t *testing.T) {
 	installRegistry(t,
 		fixture{name: "read_file", effect: EffectFSRead, availOK: true, freq: Cold, brief: "读文件"}.spec(),
@@ -384,13 +344,11 @@ func TestValidateProfile(t *testing.T) {
 		t.Errorf("匹配不到任何工具的画像 = %q, want 报 0 个工具", got)
 	}
 
-	// RequiresExit 但被 Deny 排除掉 flow：收尾工具不在场 → 该 Agent 永远跑不完一轮。
 	noExit := Profile{Agent: "probe", Grant: EffectFSRead | EffectFlow, Deny: EffectFlow, RequiresExit: true}
 	if got := ValidateProfile(noExit); !containsProblem(got, "agent_exit") {
 		t.Errorf("Deny 掉收尾工具 = %q, want 指出 agent_exit 被排除", got)
 	}
 
-	// 不要求收尾工具时不该报（Chat 之外也可能有人这么配）。
 	if got := ValidateProfile(Profile{Agent: "probe", Grant: EffectFSRead}); len(got) != 0 {
 		t.Errorf("RequiresExit=false 的画像报出 %q, want 无问题", got)
 	}
@@ -409,14 +367,11 @@ func TestProfileEffectSummary(t *testing.T) {
 	if got := p.EffectSummary(); got != want {
 		t.Errorf("EffectSummary() = %q, want %q", got, want)
 	}
-	// 空画像也必须给出可解析的形状（golden 文件按这两个方括号做 diff）。
 	if got := (Profile{}).EffectSummary(); got != "grant=[] deny=[]" {
 		t.Errorf("空画像 EffectSummary() = %q, want grant=[] deny=[]", got)
 	}
 }
 
-// ProbeDeps 是 golden 的输入：它把 Available 的运行期变量固定下来。
-// 一旦某个字段没填，对应工具就会从 golden 里蒸发，而 diff 看起来像"画像改了"。
 func TestProbeDepsIsCapabilityComplete(t *testing.T) {
 	deps := Profile{Agent: "coding"}.ProbeDeps()
 	if deps == nil {
@@ -453,12 +408,9 @@ func TestProbeDepsIsCapabilityComplete(t *testing.T) {
 	}
 }
 
-// 探针 Deps 必须能走通所有 Available：它不注入真实实现，只让 nil 检查通过。
-// 若某个工具的 Available 要求探针没提供的字段，Match 会当场少一个工具。
 func TestProbeDepsPassesEveryAvailabilityHook(t *testing.T) {
 	probe := Profile{Agent: "probe"}.ProbeDeps()
 
-	// 便签类与浏览器类都靠 Deps 字段判定，这里用注册表里真实存在的形状复现。
 	board := baseSpec("read_note")
 	board.Effect = EffectContext
 	board.Available = func(d *Deps) (bool, string) { return d.HasBoard(), "无板" }

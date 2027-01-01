@@ -8,8 +8,6 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// 两个信息对话框的宽度/高度矩阵：行数与每行宽度都不得超过终端。
-// 断言的是精确单元格宽度而不是子串（internal/tui/AGENTS.md 的约定）。
 func TestInfoDialog_SizeMatrix(t *testing.T) {
 	widths := []int{30, 40, 60, 88, 120, 240}
 	heights := []int{18, 24, 40}
@@ -42,7 +40,8 @@ func TestInfoDialog_SizeMatrix(t *testing.T) {
 				tc.d.offset = 0
 				out := tc.d.View()
 				if out == "" {
-					continue // 尺寸守卫：窄于 40 列或矮于 5 行不渲染
+					continue
+
 				}
 				lines := strings.Split(out, "\n")
 				if len(lines) > h {
@@ -58,7 +57,6 @@ func TestInfoDialog_SizeMatrix(t *testing.T) {
 	}
 }
 
-// 尺寸过小时不渲染，而不是画一个破框（与 model_select_dialog 的守卫同形）。
 func TestInfoDialog_SizeGuard(t *testing.T) {
 	d := NewSkillsDialog([]SkillRow{{Name: "a", Description: "b", Source: "c", FrontMatter: "none"}})
 	d.SetBounds(20, 10)
@@ -69,7 +67,6 @@ func TestInfoDialog_SizeGuard(t *testing.T) {
 	if got := d.View(); got != "" {
 		t.Errorf("height=4 时渲染了 %q，want 空串", got)
 	}
-	// 边界是"固定 chrome + 至少一行列表"：9 行装不下 chrome 本身，10 行才够一行内容。
 	d.SetBounds(80, infoDialogChrome)
 	if got := d.View(); got != "" {
 		t.Errorf("height=%d（= chrome）时渲染了 %q，want 空串", infoDialogChrome, got)
@@ -80,10 +77,6 @@ func TestInfoDialog_SizeGuard(t *testing.T) {
 	}
 }
 
-// 滚动必须能到列表末尾，且滚动指示行不会把总高撑破。
-//
-// 按的是 HandleInfoKey —— 生产里 model 把 KeyMsg 单独摘出来走 handleDialogStackKey，
-// 不会把按键送进对话框的 Update。测 Update 等于钉一条没人走的路（根 AGENTS.md §11 坑 33）。
 func TestInfoDialog_ScrollsToEnd(t *testing.T) {
 	var rows []SkillRow
 	for i := 0; i < 40; i++ {
@@ -118,13 +111,11 @@ func TestInfoDialog_ScrollsToEnd(t *testing.T) {
 		t.Errorf("滚到底之后 %d 行，超过终端高度", n)
 	}
 
-	// 滚动键之外，Esc/q 必须回报"该退了"（Pop 由 model 做）。
 	for _, k := range []string{"esc", "q", "Q"} {
 		if !d.HandleInfoKey(keyPress(k)) {
 			t.Errorf("%q 没有回报关闭", k)
 		}
 	}
-	// 与面板无关的按键既不滚动也不关：交给 model 吞掉，绝不能漏进编辑模式。
 	if d.HandleInfoKey(keyPress("x")) {
 		t.Error("x 不该关掉面板")
 	}
@@ -133,7 +124,6 @@ func TestInfoDialog_ScrollsToEnd(t *testing.T) {
 	}
 }
 
-// MCP 空态必须说清楚"没有 server"，而不是一个空表。
 func TestMCPDialog_EmptyExplains(t *testing.T) {
 	d := NewMCPDialog(nil, "mcp: no servers configured")
 	d.SetBounds(100, 24)

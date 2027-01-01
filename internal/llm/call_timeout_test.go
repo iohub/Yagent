@@ -12,10 +12,6 @@ import (
 	"yagent/internal/config"
 )
 
-// 这些断言钉住引擎层曾经的一处静默收窄：timeout 取到全局/局部值之后**无条件**套一层
-// WithTimeout，于是调用方给的更长预算（deepthinking 的 [tools.llm.deepthinking].timeout）
-// 会被二次砍断，慢速模型永远跑不完一次长分析。
-
 func TestApplyCallTimeout_NoDeadlineGetsConfigured(t *testing.T) {
 	ctx, cancel := ApplyCallTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
@@ -29,7 +25,6 @@ func TestApplyCallTimeout_NoDeadlineGetsConfigured(t *testing.T) {
 	}
 }
 
-// 引擎层修复的回归保护：调用方预算 30m + 全局默认 10m → 必须是 30m。
 func TestApplyCallTimeout_CallerDeadlineWins(t *testing.T) {
 	parent, cancelParent := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancelParent()
@@ -46,7 +41,6 @@ func TestApplyCallTimeout_CallerDeadlineWins(t *testing.T) {
 	}
 }
 
-// 更短的调用方 deadline 也不许被拉长：配置值是上限，不是"至少"。
 func TestApplyCallTimeout_ShorterCallerDeadlineKept(t *testing.T) {
 	parent, cancelParent := context.WithTimeout(context.Background(), time.Second)
 	defer cancelParent()
@@ -60,17 +54,16 @@ func TestApplyCallTimeout_ShorterCallerDeadlineKept(t *testing.T) {
 	}
 }
 
-// configured ≤0 且调用方没给预算 = 不设超时；cancel 仍必须可安全调用（调用方直接 defer）。
 func TestApplyCallTimeout_NoBudgetAnywhere(t *testing.T) {
 	ctx, cancel := ApplyCallTimeout(context.Background(), 0)
 	if _, ok := ctx.Deadline(); ok {
 		t.Fatal("configured=0 且无调用方 deadline 时不该有超时")
 	}
-	cancel() // 不许 panic：返回值恒为可调用的 cancel
+	cancel()
+
 	cancel()
 }
 
-// 慢一步的假 provider：delay 内被取消就退出，否则 delay 之后回 body。
 func slowLLMServer(t *testing.T, delay time.Duration, body string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -86,8 +79,6 @@ func slowLLMServer(t *testing.T, delay time.Duration, body string) *httptest.Ser
 	return srv
 }
 
-// requireNoGlobalTimeout：本组用例的判据是"局部配置不得收紧调用方 deadline"，
-// 而全局值优先级高于局部配置；被别的用例污染成非 0 时判据就不成立，宁可当场报出来。
 func requireNoGlobalTimeout(t *testing.T) {
 	t.Helper()
 	if g := config.GlobalLLMTimeout(); g > 0 {
@@ -95,8 +86,6 @@ func requireNoGlobalTimeout(t *testing.T) {
 	}
 }
 
-// 服务端 200ms 才回，局部配置 40ms，调用方给 5s：
-// 修复前请求会在 40ms 处被砍断（err != nil），修复后必须拿到成功响应。
 func TestOpenAIEngine_CallerDeadlineBeatsConfiguredTimeout(t *testing.T) {
 	requireNoGlobalTimeout(t)
 	const serverDelay = 200 * time.Millisecond
@@ -143,9 +132,6 @@ func TestAnthropicEngine_CallerDeadlineBeatsConfiguredTimeout(t *testing.T) {
 	}
 }
 
-// 反方向的一半：调用方给 20ms、配置 1h，请求必须立刻以 DeadlineExceeded 结束，
-// 而不是干等那一小时。两个引擎各一条，防止"尊重调用方"被写成"忽略调用方"。
-// 服务端延迟取 300ms（= 调用方预算的 15 倍）：修复缺席时这条会等满它，断言 2s 上限即红。
 func TestEngines_RespectShortCallerDeadline(t *testing.T) {
 	requireNoGlobalTimeout(t)
 	const configured = time.Hour

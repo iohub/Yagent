@@ -14,16 +14,11 @@ import (
 	"yagent/internal/memory"
 )
 
-// ~/.yagent/tasks/{taskID}.jsonl 是任务记忆的落盘副本（rollout 才是断点续跑的
-// 事实来源，见 AGENTS.md §6.7）。这里的契约是"写下去的字节 = 内存里的消息序列"：
-// 增量追加不能变全量、条数变少必须全量重写、防抖 timer 不能被删除后的任务复活。
-
-// newTestDataManager 直接构造实例而不走 NewDataManager：后者把目录钉在真实
-// 用户主目录上，还会异步 reconcile 别人的历史任务。
 func newTestDataManager(t *testing.T) *DataManager {
 	t.Helper()
 	root := t.TempDir()
-	dir := filepath.Join(root, "tasks") // indexPath() 取父目录，模拟 .yagent 布局
+	dir := filepath.Join(root, "tasks")
+
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
@@ -37,8 +32,6 @@ func newTestDataManager(t *testing.T) *DataManager {
 	return dm
 }
 
-// shrinkDebounce 把防抖窗口缩到几十毫秒：耗时由测试自己负责，
-// 而不是让整套套件等 5 秒 timer。
 func shrinkDebounce(t *testing.T, d time.Duration) {
 	t.Helper()
 	prev := taskFlushDebounce
@@ -94,10 +87,6 @@ func contents(t *testing.T, path string) []string {
 	return out
 }
 
-// ---------- 写入模式 ----------
-
-// 追加语义：第二次 SaveTaskMemory 只能追加新消息，不能重写已有行。
-// 写成全量重写的实现同样"看起来对"，但会丢掉前一次 flush 之后由别的进程写入的内容。
 func TestSaveTaskMemory_AppendsOnlyNewMessages(t *testing.T) {
 	dm := newTestDataManager(t)
 	path := dm.GetTaskMemoryPath("t1")
@@ -113,7 +102,6 @@ func TestSaveTaskMemory_AppendsOnlyNewMessages(t *testing.T) {
 		t.Fatalf("第一轮之后 = %q, want q1,a1", got)
 	}
 
-	// 同一条消息序列里长出的一条新消息：只应追加它。
 	if err := dm.SaveTaskMemory("t1", mem(
 		human("q1", base), ai("a1", base.Add(time.Second)), human("q2", base.Add(2*time.Second)))); err != nil {
 		t.Fatalf("SaveTaskMemory: %v", err)
@@ -125,7 +113,6 @@ func TestSaveTaskMemory_AppendsOnlyNewMessages(t *testing.T) {
 		t.Errorf("追加之后 = %q, want q1,a1,q2（重复写入或漏写都说明增量游标坏了）", got)
 	}
 
-	// 没有新消息时不该再写一行（重复行会污染 /history 的 MessageCount）。
 	if err := dm.SaveTaskMemory("t1", mem(
 		human("q1", base), ai("a1", base.Add(time.Second)), human("q2", base.Add(2*time.Second)))); err != nil {
 		t.Fatalf("SaveTaskMemory: %v", err)
@@ -137,7 +124,6 @@ func TestSaveTaskMemory_AppendsOnlyNewMessages(t *testing.T) {
 		t.Errorf("重复保存之后有 %d 行, want 3", n)
 	}
 
-	// 落盘内容必须能被 LoadTaskMemory 原样读回。
 	back, err := dm.LoadTaskMemory("t1")
 	if err != nil {
 		t.Fatalf("LoadTaskMemory: %v", err)
@@ -147,8 +133,6 @@ func TestSaveTaskMemory_AppendsOnlyNewMessages(t *testing.T) {
 	}
 }
 
-// 条数变少（压缩/重置）必须触发全量重写。留着追加语义的话，磁盘上会留下
-// 已被裁掉的消息，下一次 /resume 就重建出一个"记忆比实际长"的会话。
 func TestSaveTaskMemory_RewritesWhenMessageCountShrinks(t *testing.T) {
 	dm := newTestDataManager(t)
 	path := dm.GetTaskMemoryPath("t2")
@@ -165,7 +149,6 @@ func TestSaveTaskMemory_RewritesWhenMessageCountShrinks(t *testing.T) {
 		t.Fatalf("基线 = %d 行, want 4", n)
 	}
 
-	// 压缩后 memory 只剩 [system, one user]。
 	compacted := mem(human("摘要：此前讨论了 q1/q2", base))
 	if err := dm.SaveTaskMemory("t2", compacted); err != nil {
 		t.Fatalf("SaveTaskMemory after compaction: %v", err)
@@ -182,7 +165,6 @@ func TestSaveTaskMemory_RewritesWhenMessageCountShrinks(t *testing.T) {
 		t.Errorf("内容 = %q, want 摘要行", got[0])
 	}
 
-	// 重写之后增量游标必须重新对准：再追加一条应该得到 2 行。
 	if err := dm.SaveTaskMemory("t2", mem(
 		human("摘要：此前讨论了 q1/q2", base), ai("a3", base))); err != nil {
 		t.Fatalf("SaveTaskMemory: %v", err)
@@ -195,7 +177,6 @@ func TestSaveTaskMemory_RewritesWhenMessageCountShrinks(t *testing.T) {
 	}
 }
 
-// 防抖：一次任务里高频保存不该每次都落盘，但最终必须落盘且内容完整。
 func TestSaveTaskMemory_DebouncesAndFlushesEventually(t *testing.T) {
 	shrinkDebounce(t, 40*time.Millisecond)
 	dm := newTestDataManager(t)
@@ -251,8 +232,6 @@ func readLinesQuiet(path string) []string {
 	return out
 }
 
-// 删除任务后，先前 SaveTaskMemory 排下的 timer 绝不能把文件再写回来
-// （/history 里会冒出一个用户已经删掉的会话）。
 func TestDeleteTaskMemoryCancelsPendingFlush(t *testing.T) {
 	shrinkDebounce(t, 60*time.Millisecond)
 	dm := newTestDataManager(t)
@@ -272,7 +251,6 @@ func TestDeleteTaskMemoryCancelsPendingFlush(t *testing.T) {
 		t.Errorf("stat: %v", err)
 	}
 
-	// writer 状态也必须一起清掉，否则同名任务会继承旧的 lastFlushedCount。
 	dm.mu.Lock()
 	_, still := dm.writers["t4"]
 	dm.mu.Unlock()
@@ -300,21 +278,16 @@ func TestFlushAll(t *testing.T) {
 		}
 	}
 
-	// 没有待写入内容时 FlushAll 必须无害（空 writers 也不报错）。
 	if err := dm.FlushAll(); err != nil {
 		t.Errorf("二次 FlushAll: %v", err)
 	}
-	// 未知任务的 FlushTaskMemory 是 no-op 而不是错误。
 	if err := dm.FlushTaskMemory("never-saved"); err != nil {
 		t.Errorf("FlushTaskMemory(未知任务) = %v, want nil", err)
 	}
 }
 
-// 写入失败必须被报告而不是吞掉：任务记忆是 /history 与恢复的数据源。
 func TestFlushReportsWriteErrors(t *testing.T) {
 	dm := newTestDataManager(t)
-	// SaveTaskMemory 在登记时就固化了 filePath，所以必须在保存之前把目录
-	// 指向一个不存在的位置 —— 否则 os.Create 会成功，这条错误路径根本没被走到。
 	dm.dataDir = filepath.Join(dm.dataDir, "missing", "nested")
 
 	if err := dm.SaveTaskMemory("t", mem(human("q", time.Now()))); err != nil {
@@ -327,9 +300,6 @@ func TestFlushReportsWriteErrors(t *testing.T) {
 	}
 }
 
-// ---------- 读取 ----------
-
-// 坏行必须被跳过而不是让整个文件读不出来（进程被杀时最后一行常是半截 JSON）。
 func TestLoadTaskMemorySkipsCorruptLines(t *testing.T) {
 	dm := newTestDataManager(t)
 	path := dm.GetTaskMemoryPath("t5")
@@ -352,8 +322,8 @@ func TestLoadTaskMemorySkipsCorruptLines(t *testing.T) {
 		t.Errorf("内容 = %q", []string{mem.Snapshot()[0].Content, mem.Snapshot()[1].Content})
 	}
 
-	// 超大行不能把 scanner 撑爆（默认 64KB 上限会让长工具结果整段读丢）。
-	big := strings.Repeat("很长", 200000) // 40 万字符
+	big := strings.Repeat("很长", 200000)
+
 	if err := os.WriteFile(path, []byte(mustMarshalLine(t, human(big, time.Now()))+"\n"), 0o600); err != nil {
 		t.Fatalf("write: %v", err)
 	}
@@ -379,13 +349,10 @@ func mustMarshalLine(t *testing.T, m memory.ChatMessage) string {
 	return string(b)
 }
 
-// ---------- 历史列表 ----------
-
 func TestListTaskHistoryOrdersAndIgnoresNonTaskFiles(t *testing.T) {
 	dm := newTestDataManager(t)
 	base := time.Now()
 
-	// 三个任务：正常 / 无人类消息（标题回落文件名）/ 超长标题（按 rune 截断）
 	long := strings.Repeat("字", 40)
 	if err := dm.SaveTaskMemory("normal", mem(human("普通任务", base), ai("答", base.Add(time.Minute)))); err != nil {
 		t.Fatalf("save: %v", err)
@@ -396,7 +363,6 @@ func TestListTaskHistoryOrdersAndIgnoresNonTaskFiles(t *testing.T) {
 	if err := dm.SaveTaskMemory("long", mem(human(long, base.Add(2*time.Minute)))); err != nil {
 		t.Fatalf("save: %v", err)
 	}
-	// 干扰项：非 jsonl 与子目录必须被忽略。
 	if err := os.WriteFile(filepath.Join(dm.dataDir, "notes.txt"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("write: %v", err)
 	}
@@ -414,7 +380,6 @@ func TestListTaskHistoryOrdersAndIgnoresNonTaskFiles(t *testing.T) {
 	if len(items) != 3 {
 		t.Fatalf("历史 = %d 条, want 3: %+v", len(items), items)
 	}
-	// 按 UpdatedAt 倒序：long(2m) > normal(1m) > nohuman(0m)
 	if items[0].TaskID != "long" || items[1].TaskID != "normal" || items[2].TaskID != "nohuman" {
 		t.Errorf("排序 = %v, want [long normal nohuman]", historyIDs(items))
 	}
@@ -448,8 +413,6 @@ func historyIDs(items []TaskHistoryItem) []string {
 	return out
 }
 
-// 索引路径与全量扫描必须给出同一份历史：TUI 走索引、降级走扫描，
-// 两边不一致的表现是"同一个任务在 /history 里换了名字或条数"。
 func TestListTaskHistoryFastMatchesFullScan(t *testing.T) {
 	dm := newTestDataManager(t)
 	base := time.Now()
@@ -493,7 +456,6 @@ func TestListTaskHistoryFastMatchesFullScan(t *testing.T) {
 		t.Errorf("索引排序 = %v, want 最新在前", ids)
 	}
 
-	// limit 语义与全量扫描一致。
 	limited, err := dm.ListTaskHistoryFast(2)
 	if err != nil {
 		t.Fatalf("ListTaskHistoryFast(2): %v", err)
@@ -503,7 +465,6 @@ func TestListTaskHistoryFastMatchesFullScan(t *testing.T) {
 	}
 }
 
-// 索引损坏 / 版本不符 / 缺 tasks 时必须重建而不是启动失败。
 func TestIndexRebuildsFromDiskWhenUnusable(t *testing.T) {
 	cases := map[string]string{
 		"坏 JSON":      `{"version":1,"tasks":{`,
@@ -525,7 +486,6 @@ func TestIndexRebuildsFromDiskWhenUnusable(t *testing.T) {
 				t.Fatalf("write index: %v", err)
 			}
 
-			// 重新加载：ensureIndex 必须走重建而不是报错。
 			dm.indexMu.Lock()
 			dm.indexLoaded = false
 			dm.index = nil
@@ -541,7 +501,6 @@ func TestIndexRebuildsFromDiskWhenUnusable(t *testing.T) {
 			if items[0].Title != "留在磁盘上的任务" {
 				t.Errorf("重建出的标题 = %q, want 留在磁盘上的任务", items[0].Title)
 			}
-			// 重建必须把新索引写回磁盘（否则下次启动再走一遍全量扫描）。
 			_, err = dm.loadIndexFromDisk()
 			if err != nil {
 				t.Errorf("重建后的索引没有落盘: %v", err)
@@ -550,7 +509,6 @@ func TestIndexRebuildsFromDiskWhenUnusable(t *testing.T) {
 	}
 }
 
-// 索引里残留已删除任务的条目必须被 reconcile 清掉，否则 /history 会显示幽灵会话。
 func TestReconcileDropsEntriesForMissingFiles(t *testing.T) {
 	dm := newTestDataManager(t)
 	base := time.Now()
@@ -586,10 +544,6 @@ func TestReconcileDropsEntriesForMissingFiles(t *testing.T) {
 	}
 }
 
-// ---------- 并发 ----------
-
-// 多个任务并发保存：writer 是按 taskID 分状态的，不能互相污染。
-// 同一任务并发保存则由 ws.mu 串行化，落盘必须是完整行（半行会让坏行被跳过=丢消息）。
 func TestConcurrentSavesStaySeparated(t *testing.T) {
 	dm := newTestDataManager(t)
 	base := time.Now()

@@ -1,10 +1,6 @@
 package tui
 
-// tui_resume_restore_test.go — 会话恢复落地（applyRestoredMemory / applyRolloutRunState）测试。
 //
-// 核心验收点是「恢复出的条目与实时路径同构」：此前恢复用的是 user_input/tool_result
-// 这类实时路径不存在的 eventType，全部落到 formatLogEntry 的 default 分支，渲染成
-// "● tool_result …" 单行文本，丢失用户消息框、工具卡片、状态图标与 diff。
 
 import (
 	"encoding/json"
@@ -28,7 +24,8 @@ import (
 
 func restoreTestModel(t *testing.T) *model {
 	t.Helper()
-	testLang(t) // 状态栏文案依赖全局 langManager，测试环境需显式初始化（走生产入口）
+	testLang(t)
+
 	m := newTestModel()
 	m.taskManager = http.NewTaskManager(nil, 0)
 	m.toolCallEntries = make(map[string]*ToolEntry)
@@ -67,7 +64,6 @@ func restoreToolResult(id, content string, meta map[string]interface{}) memory.C
 	}
 }
 
-// syntheticMeta 复刻 rollout reader 为悬空调用合成占位输出时打的标记。
 func syntheticMeta() map[string]interface{} {
 	return map[string]interface{}{"synthetic": true, "synthetic_reason": "missing_tool_output"}
 }
@@ -78,10 +74,6 @@ func restoreMemory(msgs ...memory.ChatMessage) *memory.ConversationMemory {
 	return mem
 }
 
-// ─── 条目形状 ───
-
-// TestApplyRestoredMemory_EntryShapeMatchesLivePath 恢复出的 eventType 必须是实时
-// 路径的同名类型，且一次工具调用只产一条条目（结果就地并入，不另起 tool_call_result）。
 func TestApplyRestoredMemory_EntryShapeMatchesLivePath(t *testing.T) {
 	m := restoreTestModel(t)
 	mem := restoreMemory(
@@ -113,7 +105,6 @@ func TestApplyRestoredMemory_EntryShapeMatchesLivePath(t *testing.T) {
 	if tool.toolName != "read_file" || tool.toolCallID != "c1" {
 		t.Errorf("tool identity = %q/%q, want read_file/c1", tool.toolName, tool.toolCallID)
 	}
-	// 结果就地并入 start 条目（对齐实时路径 tool_call_result 分支的更新语义）
 	if !strings.Contains(tool.content, "package main") {
 		t.Errorf("tool content = %q, want result merged in", tool.content)
 	}
@@ -128,7 +119,6 @@ func TestApplyRestoredMemory_EntryShapeMatchesLivePath(t *testing.T) {
 	}
 }
 
-// entryTypes 返回条目类型序列，便于失败信息定位。
 func entryTypes(entries []logEntry) []string {
 	out := make([]string, len(entries))
 	for i, e := range entries {
@@ -137,8 +127,6 @@ func entryTypes(entries []logEntry) []string {
 	return out
 }
 
-// TestApplyRestoredMemory_NoDefaultBranchRendering 直接验收用户可见的 bug：
-// 恢复出的条目渲染后不得出现 default 分支的 "● <eventType>" 前缀。
 func TestApplyRestoredMemory_NoDefaultBranchRendering(t *testing.T) {
 	m := restoreTestModel(t)
 	mem := restoreMemory(
@@ -157,7 +145,6 @@ func TestApplyRestoredMemory_NoDefaultBranchRendering(t *testing.T) {
 				t.Errorf("entry %q rendered via default branch (%q found)", e.eventType, bad)
 			}
 		}
-		// system prompt 不得进日志（实时路径从不渲染 system 消息）
 		if strings.Contains(rendered, "SYS PROMPT") {
 			t.Error("system prompt leaked into the log — 会刷屏 15k 字符")
 		}
@@ -167,10 +154,6 @@ func TestApplyRestoredMemory_NoDefaultBranchRendering(t *testing.T) {
 	}
 }
 
-// ─── 断点：悬空调用 ───
-
-// TestApplyRestoredMemory_DanglingCallMarkedCanceled reader 为无输出的调用合成占位，
-// 恢复后必须标为 Canceled（而非 Success）——这正是断点位置。
 func TestApplyRestoredMemory_DanglingCallMarkedCanceled(t *testing.T) {
 	m := restoreTestModel(t)
 	mem := restoreMemory(
@@ -203,16 +186,11 @@ func TestApplyRestoredMemory_DanglingCallMarkedCanceled(t *testing.T) {
 	}
 }
 
-// ─── 时间线重建 ───
-
-// TestApplyRestoredMemory_TimelineRebuildAndMerge 时间线条目要按实时路径的合并规则重建，
-// 否则恢复后 20 次 read_file 显示 20 行、而实时只显示 1 行合并组。
 func TestApplyRestoredMemory_TimelineRebuildAndMerge(t *testing.T) {
 	m := restoreTestModel(t)
 	msgs := []memory.ChatMessage{
 		{Type: memory.MessageTypeHuman, Content: "go", Timestamp: time.Now()},
 	}
-	// 3 次可合并的 read_file + 1 次不可合并的 run_bash
 	for i, name := range []string{"read_file", "read_file", "read_file"} {
 		id := string(rune('a' + i))
 		msgs = append(msgs,
@@ -251,7 +229,6 @@ func timelineNames(entries []*TimelineEntry) []string {
 	return out
 }
 
-// TestApplyRestoredMemory_ToolErrorStatus Error: 前缀的结果要标为错误状态。
 func TestApplyRestoredMemory_ToolErrorStatus(t *testing.T) {
 	m := restoreTestModel(t)
 	mem := restoreMemory(
@@ -267,8 +244,6 @@ func TestApplyRestoredMemory_ToolErrorStatus(t *testing.T) {
 		t.Error("IsError = false, want true")
 	}
 }
-
-// ─── 重复恢复不叠加 ───
 
 func TestApplyRestoredMemory_SecondRestoreReplacesState(t *testing.T) {
 	m := restoreTestModel(t)
@@ -294,8 +269,6 @@ func TestApplyRestoredMemory_SecondRestoreReplacesState(t *testing.T) {
 		t.Errorf("currentTask = %+v, want task-b", m.currentTask)
 	}
 }
-
-// ─── thinklink 重建 ───
 
 func TestApplyRestoredMemory_ThinklinkRebuilt(t *testing.T) {
 	m := restoreTestModel(t)
@@ -332,16 +305,12 @@ func TestApplyRestoredMemory_ThinklinkRebuilt(t *testing.T) {
 	}
 }
 
-// ─── rollout 运行态 ───
-
 func TestApplyRolloutRunState(t *testing.T) {
 	m := restoreTestModel(t)
-	// 模拟上一个会话的残留用量，验证会被覆盖而非叠加
 	m.inputTokens = 999
 	m.outputTokens = 999
 	m.tokenUsagePerAgent["stale-agent"] = &AgentTokenUsage{AgentName: "stale-agent", InputTokens: 1}
 
-	// 走真实调用顺序：restoreFromRollout 先 applyRestoredMemory（负责清残留）再落运行态
 	applyRestoredMemory(m, restoreMemory(
 		memory.ChatMessage{Type: memory.MessageTypeHuman, Content: "q", Timestamp: time.Now()},
 	), "task-tokens", "/repo", "Resumed")
@@ -359,7 +328,6 @@ func TestApplyRolloutRunState(t *testing.T) {
 		t.Errorf("tokens = in:%d out:%d cached:%d, want 592667/6554/522240",
 			m.inputTokens, m.outputTokens, m.cacheReadInputTokens)
 	}
-	// provider 口径总输入 = input + cacheRead（cache_creation 未落盘）
 	if m.totalInputTokens != 592667+522240 {
 		t.Errorf("totalInputTokens = %d, want %d", m.totalInputTokens, 592667+522240)
 	}
@@ -381,19 +349,15 @@ func TestApplyRolloutRunState(t *testing.T) {
 	if u, ok := m.tokenUsagePerAgent["director"]; !ok || u.InputTokens != 592667 {
 		t.Errorf("per-agent usage = %+v, want director/592667", m.tokenUsagePerAgent)
 	}
-	// 缓存被失效（View 会按需重算），重算结果必须带上恢复出的用量。
 	if m.tokenDashboardValid {
 		t.Error("tokenDashboardValid = true, want invalidated so View recomputes")
 	}
-	// Σ 用归一化输入：input+cached = 1114907，再加 output 6554 → 1.12m。
-	// 旧断言钉的是 592.7k（只算 inputTokens），那正是 Anthropic 路径漏掉缓存的口径 bug。
 	m.termWidth = 100
 	if dash := m.renderFooterTokenPanel(); !strings.Contains(dash, "1.12m") {
 		t.Errorf("dashboard = %q, want it to contain the restored total", dash)
 	}
 }
 
-// TestApplyRolloutRunState_SubAgentName sub-agent 会话的 agent 名要保留（token 面板按 agent 分色）。
 func TestApplyRolloutRunState_SubAgentName(t *testing.T) {
 	m := restoreTestModel(t)
 	applyRolloutRunState(m, memory.RolloutInfo{Model: "m"}, "coding")
@@ -405,8 +369,6 @@ func TestApplyRolloutRunState_SubAgentName(t *testing.T) {
 	}
 }
 
-// TestApplyRolloutRunState_StatusBarShowsRestoredIdentity 恢复出的 model/agent 要出现在
-// 状态栏——这是用户判断"接上了哪个会话"的主要视觉线索。
 func TestApplyRolloutRunState_StatusBarShowsRestoredIdentity(t *testing.T) {
 	m := restoreTestModel(t)
 	m.termWidth = 160
@@ -419,15 +381,11 @@ func TestApplyRolloutRunState_StatusBarShowsRestoredIdentity(t *testing.T) {
 			t.Errorf("status bar missing %q:\n%s", want, bar)
 		}
 	}
-	// 宽度必须与终端一致，否则会与 viewport/滚动条拼接错位
 	if got := lipgloss.Width(bar); got != m.termWidth {
 		t.Errorf("status bar width = %d, want %d", got, m.termWidth)
 	}
 }
 
-// ─── 恢复态 vs 实时态渲染一致性 ───
-
-// liveEventEntry 用实时路径（formatEventAsEntry）构造等价条目，作为保真度对照基准。
 func liveEventEntry(eventType, from string, content interface{}, ts time.Time) logEntry {
 	return formatEventAsEntry(&messaging.MessageEvent{
 		Type:      messaging.EventType(eventType),
@@ -437,9 +395,6 @@ func liveEventEntry(eventType, from string, content interface{}, ts time.Time) l
 	})
 }
 
-// TestApplyRestoredMemory_RenderParityWithLivePath A2 的核心契约：同样内容下，恢复出的
-// 条目与实时事件构造的条目必须渲染成同一串字符。此前恢复走的是 user_input/tool_result
-// 等实时路径不存在的 eventType，落到 default 分支渲染成 "● tool_result …"。
 func TestApplyRestoredMemory_RenderParityWithLivePath(t *testing.T) {
 	ts := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
 	m := restoreTestModel(t)
@@ -467,8 +422,6 @@ func TestApplyRestoredMemory_RenderParityWithLivePath(t *testing.T) {
 		liveEventEntry("user_message", "", userText, ts),
 		liveEventEntry("ai_response", "Assistant", aiText, ts),
 		func() logEntry {
-			// 实时路径：start 条目 + result 就地并入（见 handleTaskEventMsg 的
-			// tool_call_result 分支），恢复路径必须落到同一终态
 			e := liveEventEntry("tool_call_start", "Assistant", map[string]interface{}{
 				"tool_name":    toolName,
 				"tool_call_id": "c1",
@@ -496,8 +449,6 @@ func TestApplyRestoredMemory_RenderParityWithLivePath(t *testing.T) {
 	}
 }
 
-// TestApplyRestoredMemory_RenderWidthSweepNoPanic 各宽度下渲染不得 panic，
-// 且时间线面板不得出现格式化错误。
 func TestApplyRestoredMemory_RenderWidthSweepNoPanic(t *testing.T) {
 	m := restoreTestModel(t)
 	mem := restoreMemory(
@@ -521,14 +472,11 @@ func TestApplyRestoredMemory_RenderWidthSweepNoPanic(t *testing.T) {
 		if strings.Contains(panel, "%!") {
 			t.Errorf("width=%d timeline render has format errors: %q", width, panel)
 		}
-		// 悬空调用在面板里要有可见标记，不能静默显示成已完成
 		if !strings.Contains(panel, "delegate") && !strings.Contains(panel, "run_bash") {
 			t.Errorf("width=%d timeline missing tool names: %q", width, panel)
 		}
 	}
 }
-
-// ─── B3: 一键续跑确认框 ──────────────────────────────────────────────────────
 
 func TestPushResumeDialog(t *testing.T) {
 	interrupted := memory.RolloutInfo{
@@ -610,12 +558,10 @@ func TestUnfinishedPlanItems(t *testing.T) {
 		t.Errorf("unfinishedPlanItems = %v, want %v", got, want)
 	}
 
-	// 全部完成 → nil
 	donePlan := "* [x] 1. [已完成] 全部做完"
 	if got := unfinishedPlanItems([]ThinklinkEntry{{Kind: "thought_plan", Content: donePlan}}); got != nil {
 		t.Errorf("all-done plan → %v, want nil", got)
 	}
-	// 无计划块 → nil
 	if got := unfinishedPlanItems([]ThinklinkEntry{{Kind: "user_input", Content: "hi"}}); got != nil {
 		t.Errorf("no plan block → %v, want nil", got)
 	}
@@ -632,8 +578,6 @@ func TestBuildResumeContinuationPrompt(t *testing.T) {
 	}
 }
 
-// TestRestoreFromRollout_ThinklinkFromEvents B4：rollout 落盘的 thinklink 条目
-// 优先于消息块重解析；无落盘条目的存量文件保持重解析回退。
 func TestRestoreFromRollout_ThinklinkFromEvents(t *testing.T) {
 	newMem := func() *memory.ConversationMemory {
 		mem := memory.NewConversationMemory(10)
@@ -668,7 +612,6 @@ func TestRestoreFromRollout_ThinklinkFromEvents(t *testing.T) {
 		m := restoreTestModel(t)
 		info := memory.RolloutInfo{SessionID: "sess-tl-legacy", Finished: true}
 		restoreFromRollout(m, newMem(), info, "/fake/sess-tl-legacy.jsonl", "director")
-		// 回退路径：human 消息 → user_input，assistant 的 Thought & Plan 块 → thought_plan
 		var kinds []string
 		for _, e := range m.thinklinkEntries {
 			kinds = append(kinds, e.Kind)
@@ -678,8 +621,6 @@ func TestRestoreFromRollout_ThinklinkFromEvents(t *testing.T) {
 		}
 	})
 }
-
-// ─── B5: resume 列表按 taskID 归并 ───────────────────────────────────────────
 
 func mkItem(path, taskID, agent string, mod time.Time) memory.RolloutSessionInfo {
 	return memory.RolloutSessionInfo{
@@ -691,19 +632,18 @@ func mkItem(path, taskID, agent string, mod time.Time) memory.RolloutSessionInfo
 func TestBuildResumeGroups(t *testing.T) {
 	base := time.Now()
 	items := []memory.RolloutSessionInfo{
-		mkItem("/r/new_sub_coder.jsonl", "T1", "coder", base), // 子文件先出现在清单里
+		mkItem("/r/new_sub_coder.jsonl", "T1", "coder", base),
+
 		mkItem("/r/new_director.jsonl", "T1", "director", base.Add(time.Second)),
-		mkItem("/r/legacy.jsonl", "", "", base.Add(2*time.Second)), // 存量：自成组
+		mkItem("/r/legacy.jsonl", "", "", base.Add(2*time.Second)),
 	}
 	groups := buildResumeGroups(items)
 	if len(groups) != 2 {
 		t.Fatalf("groups len = %d, want 2", len(groups))
 	}
-	// 组间按 head mtime 倒序：legacy（最新）在前
 	if groups[0].key != "file:/r/legacy.jsonl" {
 		t.Errorf("groups[0].key = %q, want legacy file key first", groups[0].key)
 	}
-	// T1 组：head 应为主会话文件（尽管子文件先到），成员为子文件
 	var g1 resumeGroup
 	for _, g := range groups {
 		if g.key == "task:T1" {
@@ -720,9 +660,6 @@ func TestBuildResumeGroups(t *testing.T) {
 
 func TestResumeExpandAndRows(t *testing.T) {
 	base := time.Now()
-	// 每个子测试拿自己的 model：旧写法四个子测试串用同一个 m 且严格依赖执行顺序
-	// （折叠→展开→点成员→收起），顺序一变就会掩盖失败。
-	// expanded 就是"上一条子测试留下的状态"，现在改成显式前置条件。
 	newRowsModel := func(t *testing.T, expanded bool) *model {
 		t.Helper()
 		m := restoreTestModel(t)
@@ -759,7 +696,8 @@ func TestResumeExpandAndRows(t *testing.T) {
 	})
 
 	t.Run("enter_on_member_loads_file", func(t *testing.T) {
-		m := newRowsModel(t, true) // 第一行是组头，第二行是成员
+		m := newRowsModel(t, true)
+
 		m.resumeCursor = 1
 		m, _ = resumeHandleKey(tea.KeyPressMsg{Code: tea.KeyEnter}, m)
 		if !m.resumeLoading {
@@ -777,12 +715,6 @@ func TestResumeExpandAndRows(t *testing.T) {
 	})
 }
 
-// ─── 恢复更短的历史 ──────────────────────────────────────────────────────────
-
-// TestApplyRestoredMemory_ShorterHistoryAfterLongerOne 恢复一个条目比当前会话更少的历史：
-// applyRestoredMemory 清了 logEntries，但排版缓存 contentParts 与行索引是按上一批条目建的，
-// 不清就是"条目 2 条、缓存 6 条"的失配现场。生产里的崩溃点是 View 纠正视口宽度之后的
-// 第一次 bodySync —— 修前 index out of range [2] with length 2。
 func TestApplyRestoredMemory_ShorterHistoryAfterLongerOne(t *testing.T) {
 	defer failOnPanic(t)
 
@@ -817,7 +749,6 @@ func TestApplyRestoredMemory_ShorterHistoryAfterLongerOne(t *testing.T) {
 		t.Errorf("dirtyEntryIndices=%v：残留的脏下标属于另一批条目", m.dirtyEntryIndices)
 	}
 
-	// 复刻 View 的首次排版：按 bodyLayout 纠正宽度，然后 bodySync（tui_view.go 的那对调用）。
 	m.viewport.SetWidth(m.viewport.Width() - 6)
 	m.bodySync()
 
@@ -834,9 +765,6 @@ func TestApplyRestoredMemory_ShorterHistoryAfterLongerOne(t *testing.T) {
 	}
 }
 
-// TestApplyRestoredMemory_ViewMatrix 把恢复接进完整的那条生产链：View() 才是崩溃现场
-// （bodyTotalLines → bodySync → bodyBlockFor）。长 / 短 / 更长 / 空四种形状各渲染两次，
-// 每一帧的行数必须正好等于终端高度，且不许留着上一个会话的条目。
 func TestApplyRestoredMemory_ViewMatrix(t *testing.T) {
 	defer failOnPanic(t)
 
@@ -862,7 +790,6 @@ func TestApplyRestoredMemory_ViewMatrix(t *testing.T) {
 		{"empty", restoreMemory()},
 		{"long-again", long},
 	} {
-		// 每轮都从"已经恢复了一个长会话"的 model 起步：那才是会留下排版缓存残留的现场。
 		m := chromeTestModel(t, 120, 36)
 		m.taskManager = http.NewTaskManager(nil, 0)
 		applyRestoredMemory(m, long, "task-seed", "/repo", "Resumed")
@@ -871,7 +798,6 @@ func TestApplyRestoredMemory_ViewMatrix(t *testing.T) {
 		if len(m.contentParts) != len(m.logEntries) {
 			t.Errorf("%s: contentParts=%d，logEntries=%d", s.name, len(m.contentParts), len(m.logEntries))
 		}
-		// 连续两帧：第一帧重排，第二帧走缓存 —— 两步都不许崩，行数也不许漂。
 		for frame := 0; frame < 2; frame++ {
 			lines := strings.Split(m.View().Content, "\n")
 			if len(lines) != 36 {

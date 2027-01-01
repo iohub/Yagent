@@ -1,21 +1,8 @@
 package agents
 
-// director_telemetry_tree_test.go — 设计文档 §10 P0 第 5 条点名的「端到端 span 树断言」：
-// 用 internal/llm/scripted 的可编程引擎跑一局 Director → delegate_repo → 子 Agent，
-// 再把 jsonl 里的**全部** span 读回来，按「一棵树」而不是「几个点」来断言。
 //
-// 与 director_telemetry_chain_test.go 的分工：那条用例用手写 mock 队列钉相邻两跳的父子链
-// （root → delegate_repo → invoke_agent repo → list_dir）；这条用例钉整棵树的**完整性与
-// 计数**：root 恰好 1 个、chat ≥ 2、execute_tool ≥ 1、子 invoke_agent ≥ 1、无孤儿 span、
-// span_id 唯一、全树同一条 trace_id、并行批的兄弟 span 同父。
 //
-// 为什么必须套 llm.NewTracingEngine：chat span 的唯一来源就是它（§7 埋点 #2）。夹具把引擎
-// 直接交给 Director 时不会经过生产装配 wrapEngine，所以这里显式套上同一个装饰器 ——
-// 断言的对象是「生产装饰链下 span 树长什么样」，不是「夹具自己伸手造几个 span」。
 //
-// 不写 t.Parallel()：遥测是进程级单例，Init 会替换全局 store，并行用例会互相打桩。
-// 默认 off 由 main_test.go 的 TestMain 设置（YAGENT_TELEMETRY=off），这里用
-// telemetry.Init 的显式字段打开它 —— 显式字段优先于环境变量。
 
 import (
 	"context"
@@ -28,7 +15,6 @@ import (
 	"yagent/internal/telemetry/genai"
 )
 
-// treeSpanKinds 是 telemetry.SpanKind 的全集小写名（jsonl 里 kind 字段的合法取值）。
 var treeSpanKinds = map[string]bool{
 	"internal": true, "client": true, "server": true, "producer": true, "consumer": true,
 }
@@ -45,10 +31,6 @@ func TestE2E_ScriptedTelemetrySpanTree(t *testing.T) {
 		t.Fatalf("write main.go: %v", err)
 	}
 
-	// 剧本（scripted 按 Agent 身份分派，不看全局调用序号）：
-	//   director：委派 repo 一次，然后纯文本收尾；
-	//   repo：一轮里发两个只读工具（并行批的兄弟），再用 agent_exit 收尾
-	//         （ProfileRepo.RequiresExit —— repo.prompt.md 的交付契约挂在 agent_exit 上）。
 	engine := newScripted(map[string][]scriptStep{
 		"director": {
 			toolCallStep("delegate_repo", map[string]interface{}{"task": "分析项目结构"}),
@@ -60,7 +42,6 @@ func TestE2E_ScriptedTelemetrySpanTree(t *testing.T) {
 		},
 	})
 
-	// chat span 走 TracingEngine（与生产 wrapEngine 同层：Tracing 贴真实调用层）。
 	traced := llm.NewTracingEngine(engine, "scripted")
 	director := newFullChainDirector(t, workDir, traced)
 	director.SetBoardScope("e2e-session-telemetry-tree", "e2e-task-telemetry-tree")
@@ -70,7 +51,6 @@ func TestE2E_ScriptedTelemetrySpanTree(t *testing.T) {
 	if _, err := director.Run(ctx, "请分析项目结构"); err != nil {
 		t.Fatalf("director.Run: %v", err)
 	}
-	// 读文件之前必须先把缓冲 flush 干净（Shutdown 幂等，Cleanup 里那次是兜底）。
 	if err := telemetry.Shutdown(context.Background()); err != nil {
 		t.Fatalf("telemetry.Shutdown: %v", err)
 	}
@@ -80,7 +60,6 @@ func TestE2E_ScriptedTelemetrySpanTree(t *testing.T) {
 		t.Fatal("遥测落盘了但一条 span 都没有 —— 埋点或落盘没生效")
 	}
 
-	// ── root：恰好 1 个、parent_id 为空、name 是 director 的 invoke_agent ──────────
 	root := treeRoot(t, spans)
 	rootID, _ := root["span_id"].(string)
 	rootTrace, _ := root["trace_id"].(string)
@@ -97,7 +76,6 @@ func TestE2E_ScriptedTelemetrySpanTree(t *testing.T) {
 		t.Errorf("root.name = %v, want %v", got, want)
 	}
 
-	// ── 全树不变量：span_id 唯一、name 非空、kind 合法、同一个 trace_id ──────────
 	byID := make(map[string]map[string]any, len(spans))
 	for i, sp := range spans {
 		id, _ := sp["span_id"].(string)
@@ -122,7 +100,6 @@ func TestE2E_ScriptedTelemetrySpanTree(t *testing.T) {
 		}
 	}
 
-	// ── 无孤儿 span：除 root 外每个 span 的 parent_id 都必须在本次集合里 ──────────
 	orphans := 0
 	for _, sp := range spans {
 		pid, _ := sp["parent_id"].(string)
@@ -139,7 +116,6 @@ func TestE2E_ScriptedTelemetrySpanTree(t *testing.T) {
 		}
 	}
 
-	// ── 计数类断言（§10 P0 第 5 条）：chat ≥ 2、execute_tool ≥ 1、子 invoke_agent ≥ 1 ──
 	var chats, tools int
 	var subAgents []map[string]any
 	for _, sp := range spans {
@@ -169,7 +145,6 @@ func TestE2E_ScriptedTelemetrySpanTree(t *testing.T) {
 		t.Fatalf("没有任何子 invoke_agent span；已落 span：%s", treeSpanNames(spans))
 	}
 
-	// ── 子 invoke_agent：不是 director、不冒充 root、父必须是某个 execute_tool ──────
 	for _, sub := range subAgents {
 		attrs := treeAttrs(sub)
 		name, _ := attrs[genai.AttrAgentName].(string)
@@ -193,7 +168,6 @@ func TestE2E_ScriptedTelemetrySpanTree(t *testing.T) {
 		pid, _ := sub["parent_id"].(string)
 		parent, ok := byID[pid]
 		if !ok {
-			// 上面「无孤儿」已经报过；这里不重复刷屏，但也不能当没发生。
 			continue
 		}
 		if got := treeOperation(parent); got != genai.OperationExecuteTool {
@@ -206,8 +180,6 @@ func TestE2E_ScriptedTelemetrySpanTree(t *testing.T) {
 		}
 	}
 
-	// ── chat 的两处来源：Director 根 span 下至少一次、子 Agent span 下至少一次 ─────
-	// 「chat ≥ 2」本身分不清"两个都在 Director 上"，这条把它钉死。
 	var rootChats, subChats int
 	for _, sp := range spans {
 		if treeOperation(sp) != genai.OperationChat {
@@ -230,14 +202,7 @@ func TestE2E_ScriptedTelemetrySpanTree(t *testing.T) {
 		t.Error("子 invoke_agent span 下没有 chat span（子 Agent 的 LLM 调用没挂到它自己那棵子树上）")
 	}
 
-	// ── 并行批的兄弟 span：同一步里两个只读工具的 execute_tool 必须同父 ────────────
-	// 设计文档 §6 要点 3：toolbatch.RunWithHooks 把父 ctx 传给每个元素，元素各自 Start
-	// → 天然兄弟，不需要任何额外 bookkeeping。这里就钉这件事：有 ≥2 个 execute_tool 共享
-	// 同一个 parent（等于子 invoke_agent 的 span_id）。
 	//
-	// 注：并行段的并发度由 YAGENT_CONCURRENCY（默认开）与 MaxParallelReadOnlyTools 决定，
-	// 关掉并发时走串行快路径 —— 但两条路径的父 ctx 都是同一个 invoke_agent，所以这条断言
-	// 在两种路径下都必须成立；它钉的是父子关系，不是"真的并发跑过"。
 	groups := map[string][]string{}
 	for _, sp := range spans {
 		if treeOperation(sp) != genai.OperationExecuteTool {
@@ -265,9 +230,6 @@ func TestE2E_ScriptedTelemetrySpanTree(t *testing.T) {
 	t.Logf("span 树：%s", treeSpanNames(spans))
 }
 
-// treeTwoReadOnlyCallsStep 让子 Agent 在**一步**里发两个只读工具调用 —— 并行批（toolbatch）
-// 的典型形态：两个 execute_tool span 应当挂成兄弟。两个工具都是 profile 允许的真工具
-// （list_dir / read_file），且都不写任何东西。
 func treeTwoReadOnlyCallsStep() scriptStep {
 	return func([]llm.Message, []llm.ToolDef) *llm.Response {
 		return &llm.Response{Choices: []llm.Choice{{
@@ -285,7 +247,6 @@ func treeTwoReadOnlyCallsStep() scriptStep {
 	}
 }
 
-// treeSpans 从 jsonl 行里摘出全部 span 载荷（顺序 = 落盘顺序 = span 结束顺序）。
 func treeSpans(t *testing.T, lines []map[string]any) []map[string]any {
 	t.Helper()
 	var out []map[string]any
@@ -302,8 +263,6 @@ func treeSpans(t *testing.T, lines []map[string]any) []map[string]any {
 	return out
 }
 
-// treeRoot 返回唯一的根 span（attrs 里 genai.AttrAgentInvocationRoot == true）。
-// 0 个或多个都当场失败 —— 「恰好 1 个」本身就是 §10 P0 第 5 条的一条断言。
 func treeRoot(t *testing.T, spans []map[string]any) map[string]any {
 	t.Helper()
 	var roots []map[string]any
@@ -319,7 +278,6 @@ func treeRoot(t *testing.T, spans []map[string]any) map[string]any {
 	return roots[0]
 }
 
-// treeAttrs 取 span 的 attrs（可能缺失：返回空 map，调用方不用先判空）。
 func treeAttrs(sp map[string]any) map[string]any {
 	if a, ok := sp["attrs"].(map[string]any); ok && a != nil {
 		return a
@@ -327,14 +285,11 @@ func treeAttrs(sp map[string]any) map[string]any {
 	return map[string]any{}
 }
 
-// treeOperation 取 genai.AttrOperationName（缺失返回 ""）。
 func treeOperation(sp map[string]any) string {
 	s, _ := treeAttrs(sp)[genai.AttrOperationName].(string)
 	return s
 }
 
-// treeAssertChatShape 钉 chat span 的形状：kind=client、有 request.model、name 是
-// "chat <model>"。名字与属性对不上是"改名只改了一半"的典型症状。
 func treeAssertChatShape(t *testing.T, sp map[string]any) {
 	t.Helper()
 	attrs := treeAttrs(sp)
@@ -351,8 +306,6 @@ func treeAssertChatShape(t *testing.T, sp map[string]any) {
 	}
 }
 
-// treeAssertExecuteToolShape 钉 execute_tool span 的形状：kind=internal、有 tool.name、
-// name 是 "execute_tool <tool>"。
 func treeAssertExecuteToolShape(t *testing.T, sp map[string]any) {
 	t.Helper()
 	attrs := treeAttrs(sp)
@@ -369,7 +322,6 @@ func treeAssertExecuteToolShape(t *testing.T, sp map[string]any) {
 	}
 }
 
-// treeSpanNames 把整棵树的 span 拼成一行，供失败现场用（name[kind] parent→id）。
 func treeSpanNames(spans []map[string]any) string {
 	var b strings.Builder
 	for _, sp := range spans {

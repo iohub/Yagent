@@ -4,9 +4,6 @@ import (
 	"testing"
 )
 
-// TestExtractWordAtCursorRunes 是 extractWordAtCursorRunes 的唯一表驱动测试：
-// 合并了旧的 TestExtractWordAtCursor / TestExtractWordAtCursorRunes /
-// TestExtractWordAtCursor_Integration 三份同函数用例。
 func TestExtractWordAtCursorRunes(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -31,7 +28,6 @@ func TestExtractWordAtCursorRunes(t *testing.T) {
 		{name: "word with special char stops", content: "hello-world", cursorPos: 11, wantWord: "world"},
 		{name: "tab character stops", content: "hello\tworld", cursorPos: 11, wantWord: "world"},
 		{name: "newline stops", content: "hello\nworld", cursorPos: 11, wantWord: "world"},
-		// 集成路径：中英混排串的三个游标位（旧 TestExtractWordAtCursor_Integration）
 		{name: "mixed tail: end of hello", content: "hello world 测试", cursorPos: 5, wantWord: "hello"},
 		{name: "mixed tail: end of world", content: "hello world 测试", cursorPos: 11, wantWord: "world"},
 		{name: "mixed tail: end of 测试", content: "hello world 测试", cursorPos: 14, wantWord: "测试"},
@@ -47,8 +43,6 @@ func TestExtractWordAtCursorRunes(t *testing.T) {
 	}
 }
 
-// TestSplitLogicalLines 是 splitLogicalLines 的唯一表驱动测试：
-// 合并了旧的 TestSplitLogicalLines / TestSplitLogicalLines_EdgeCases。
 func TestSplitLogicalLines(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -89,9 +83,6 @@ func TestSplitLogicalLines(t *testing.T) {
 	}
 }
 
-// TestHasPrefixIgnoreCase 是 hasPrefixIgnoreCase 的唯一表驱动测试：
-// 合并了旧的 TestHasPrefixIgnoreCase / TestHasPrefixIgnoreCase_ASCIIOnly。
-// 注意：该函数只做 ASCII 大小写折叠，非 ASCII 按原样比较。
 func TestHasPrefixIgnoreCase(t *testing.T) {
 	tests := []struct {
 		name   string

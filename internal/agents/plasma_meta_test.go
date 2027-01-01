@@ -14,17 +14,9 @@ import (
 	"yagent/internal/tools"
 )
 
-// 本文件是 P9a 的闸门，钉两件事：
 //
-//  1. delegate_meta 的驱动器（Generate → Link → 5a → Ratchet → Store.Put → 注册 → 执行）
-//     的**接线**：判定结论有没有真的被用上、执行参数有没有登记、失败文案指不指得到下一步；
-//  2. 生成器不可用 ⇒ delegate_meta 从工具面消失，且原因可在 Surface.Skipped 里读到（ADR-15）。
 //
-// 为什么用假生成器而不起 Python 子进程：生成质量属 P10 与 5b 夹具，这里钉的是 Go 侧
-// 的装配事务；起子进程只会让这组用例依赖解释器与 zipapp 的部署状态。
 
-// plasmaSpecReadOnly 是一条能干净通过 Compile 的最小 spec（只读能力，提示里点名了工具
-// 与 agent_exit）。与 plasma 包的 golden 用例同形，改这里等于改"什么算合法 bundle"。
 const plasmaSpecReadOnly = `{
   "thinking": "需要只读审计能力",
   "agent_name": "Security Auditor",
@@ -33,7 +25,6 @@ const plasmaSpecReadOnly = `{
   "task_for_agent": "审计 internal/foo 的注入风险"
 }`
 
-// fakePlasmaGenerator 是生成器的假实现：只回答"这次拿到哪个 bundle"。
 type fakePlasmaGenerator struct {
 	bundle *plasma.Bundle
 	report *plasma.Report
@@ -53,7 +44,6 @@ func (g *fakePlasmaGenerator) Generate(_ context.Context, task, contextNote stri
 	return &TrampolineResult{Bundle: g.bundle, Report: g.report}, nil
 }
 
-// fakeFixtureRunner 桩掉 5a：这些用例要的是"5a 的结论如何进入判定"，不是重跑执行循环。
 type fakeFixtureRunner struct {
 	failID string
 	reason string
@@ -70,7 +60,6 @@ func (r fakeFixtureRunner) RunBehavioral(_ context.Context, _ *plasma.LinkPlan, 
 	return plasma.Outcome{FixtureID: f.ID, Passed: true}, nil
 }
 
-// mustElaborate 把最小 spec 走一遍扩充，得到一份能交给 Link 的 bundle。
 func mustElaborate(t *testing.T, spec string) *plasma.Bundle {
 	t.Helper()
 	b, err := plasma.Elaborate([]byte(spec), plasma.DefaultDefaults())
@@ -80,8 +69,6 @@ func mustElaborate(t *testing.T, spec string) *plasma.Bundle {
 	return b
 }
 
-// newPlasmaDirector 装配一个"生成器已接上"的 Director：产物仓与夹具执行器都指到测试内，
-// 否则一次调用会把 bundle 写进用户 home（~/.yagent/agents）。
 func newPlasmaDirector(t *testing.T, gen PlasmaGenerator, runner plasma.FixtureRunner) *DirectorAgent {
 	t.Helper()
 	gctx := newTestGlobalCtx(t.TempDir())
@@ -91,7 +78,6 @@ func newPlasmaDirector(t *testing.T, gen PlasmaGenerator, runner plasma.FixtureR
 	return a
 }
 
-// delegateAdapter 按名字取 Director 当前工具面上的一个执行器。
 func delegateAdapter(t *testing.T, a *DirectorAgent, name string) *tools.Adapter {
 	t.Helper()
 	for _, ad := range a.surface.Adapters() {
@@ -103,7 +89,6 @@ func delegateAdapter(t *testing.T, a *DirectorAgent, name string) *tools.Adapter
 	return nil
 }
 
-// callDelegateMeta 调一次 delegate_meta 并把结果解回字符串（Adapter.Call 返回的是 JSON 编码值）。
 func callDelegateMeta(t *testing.T, ad *tools.Adapter, payload string) (string, error) {
 	t.Helper()
 	raw, err := ad.Call(context.Background(), payload)
@@ -117,8 +102,6 @@ func callDelegateMeta(t *testing.T, ad *tools.Adapter, payload string) (string, 
 	return out, nil
 }
 
-// TestDelegateMeta_RegistersAndRunsGeneratedAgent 钉完整事务：注册（可当场委派）、
-// 执行参数来自 LinkPlan、产物落盘、结果文案说明 grade 与 hash。
 func TestDelegateMeta_RegistersAndRunsGeneratedAgent(t *testing.T) {
 	gen := &fakePlasmaGenerator{bundle: mustElaborate(t, plasmaSpecReadOnly)}
 	director := newPlasmaDirector(t, gen, fakeFixtureRunner{})
@@ -162,8 +145,6 @@ func TestDelegateMeta_RegistersAndRunsGeneratedAgent(t *testing.T) {
 	}
 }
 
-// TestDelegateMeta_DuplicateRegistrationPrevented 钉"同名不覆盖"：bundle 不可变，
-// 工具执行器也不能被悄悄换掉。
 func TestDelegateMeta_DuplicateRegistrationPrevented(t *testing.T) {
 	gen := &fakePlasmaGenerator{bundle: mustElaborate(t, plasmaSpecReadOnly)}
 	director := newPlasmaDirector(t, gen, fakeFixtureRunner{})
@@ -189,8 +170,6 @@ func TestDelegateMeta_DuplicateRegistrationPrevented(t *testing.T) {
 	}
 }
 
-// TestDelegateMeta_GenerateFailureIsActionable 钉错误文案：生成失败必须把原因与
-// 下一步带出来，且**不许**再出现只说"格式不对"的历史文案。
 func TestDelegateMeta_GenerateFailureIsActionable(t *testing.T) {
 	gen := &fakePlasmaGenerator{err: errors.New("python 退出码 1：PLS-201 tools[0] 越权")}
 	director := newPlasmaDirector(t, gen, fakeFixtureRunner{})
@@ -212,8 +191,6 @@ func TestDelegateMeta_GenerateFailureIsActionable(t *testing.T) {
 	}
 }
 
-// TestDelegateMeta_LinkRejectsEscalatedTools 钉"越权工具在装配复核前就被拦住"：
-// run_bash 在 PlasmaPalette 之外（ADR-4），错误要带诊断头与修复方向。
 func TestDelegateMeta_LinkRejectsEscalatedTools(t *testing.T) {
 	spec := strings.Replace(plasmaSpecReadOnly, `["read_file", "search_by_regex"]`, `["read_file", "run_bash"]`, 1)
 	gen := &fakePlasmaGenerator{bundle: mustElaborate(t, spec)}
@@ -236,8 +213,6 @@ func TestDelegateMeta_LinkRejectsEscalatedTools(t *testing.T) {
 	}
 }
 
-// TestDelegateMeta_StructuralFixtureFailureBlocksRegistration 钉 5a 是**在线必跑**：
-// 结构夹具红 ⇒ 不注册、不落盘、错误里带夹具原因。
 func TestDelegateMeta_StructuralFixtureFailureBlocksRegistration(t *testing.T) {
 	gen := &fakePlasmaGenerator{bundle: mustElaborate(t, plasmaSpecReadOnly)}
 	reason := "stop_kind = max_steps，want agent_exit（提示里没有 agent_exit 契约？）"
@@ -259,14 +234,7 @@ func TestDelegateMeta_StructuralFixtureFailureBlocksRegistration(t *testing.T) {
 	}
 }
 
-// TestDelegateMeta_GatedByPlasmaAvailability 是 ADR-15 的闸门：生成器不可用 ⇒
-// delegate_meta **不进工具面**，且原因必须能在 Surface.Skipped 里读到（不许只进 Debug 日志）。
-//
-// 反面对照（同一份断言结构、只把生成器接上）证明"消失"确实来自可用性判定，
-// 而不是别的副产物 —— 只写前半段的话，一条"delegate_meta 被谁误删"的改动也会让它变绿。
 func TestDelegateMeta_GatedByPlasmaAvailability(t *testing.T) {
-	// 降级理由由**真实判据**生成，不手写字符串：这样 plasmaAvailableWith 退化成
-	// 恒 true、或文案丢掉"怎么修"，这条测试都会红（P10 把 P9a 的占位文案换掉了）。
 	interp := filepath.Join(t.TempDir(), "python3")
 	if err := os.WriteFile(interp, []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatalf("准备解释器桩失败：%v", err)
@@ -315,8 +283,6 @@ func TestDelegateMeta_GatedByPlasmaAvailability(t *testing.T) {
 	}
 }
 
-// TestPlasmaAvailableWith_ReasonsAreActionable 把判据本身钉死：三条降级原因各说一句话，
-// 且每条都带"怎么修"。没有这组用例，plasmaAvailable 退化成恒 true 也无人发现。
 func TestPlasmaAvailableWith_ReasonsAreActionable(t *testing.T) {
 	interp := filepath.Join(t.TempDir(), "python3")
 	if err := os.WriteFile(interp, []byte("#!/bin/sh\n"), 0o700); err != nil {
@@ -349,7 +315,6 @@ func TestPlasmaAvailableWith_ReasonsAreActionable(t *testing.T) {
 		})
 	}
 
-	// 三项齐备 ⇒ 可用，且没有原因（否则降级理由会一直挂在工具面上）。
 	ok, reason := plasmaAvailableWith(config.PlasmaConfig{Enable: true, Python: interp},
 		func() (string, error) { return interp, nil })
 	if !ok || reason != "" {

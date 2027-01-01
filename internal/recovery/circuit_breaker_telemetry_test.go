@@ -1,14 +1,7 @@
 package recovery
 
-// circuit_breaker_telemetry_test.go — yagent.circuit_breaker.open.count 的 hermetic 闸门（设计文档 §8）。
 //
-// 熔断器跃迁到 open 在 Failure() 里有两处：closed→open（失败数到阈值）与 half-open→open（探针
-// 失败，立刻重新熔断）。两处都要各自 +1 —— 少记一处，"恢复失败又被打回去"这件事在指标上就看不
-// 见了。用例钉住两条跃迁各记一次，且该 counter 不带标签（低基数纪律：没有"熔断器名"这个维度键，
-// 调用方传的 name 只做占位）。
 //
-// 遥测是进程级单例：本包没有 TestMain 把默认模式关掉，所以用例自己 Init（显式字段优先于 env）、
-// 用完 Shutdown，再读本地 jsonl 里的 metric 行。
 
 import (
 	"context"
@@ -27,13 +20,13 @@ func TestCircuitBreakerOpenRecordsMetricOnBothTransitions(t *testing.T) {
 	t.Cleanup(func() { _ = telemetry.Shutdown(context.Background()) })
 
 	cb := NewCircuitBreaker(1, time.Minute)
-	cb.Failure() // closed→open（failures 1 ≥ threshold 1）
+	cb.Failure()
+
 	if got := cb.State(); got != "open" {
 		t.Fatalf("state = %q, want open（用例前提：第一次失败就熔断）", got)
 	}
-	cb.Failure() // 已经 open：switch 里没有 open 分支，不该再加计数
+	cb.Failure()
 
-	// 把状态摆到 half-open（等价于 Allow() 在 resetTimeout 之后放行的那个瞬间），再失败一次。
 	cb.mu.Lock()
 	cb.state = "half-open"
 	cb.mu.Unlock()
@@ -57,7 +50,6 @@ func TestCircuitBreakerOpenRecordsMetricOnBothTransitions(t *testing.T) {
 	}
 }
 
-// readRecoveryTelemetryLines 逐行解析 dir 下全部 *.jsonl（读之前必须先 Shutdown flush）。
 func readRecoveryTelemetryLines(t *testing.T, dir string) []map[string]any {
 	t.Helper()
 	lines, err := telemetry.ReadTraceLines(dir)
@@ -70,7 +62,6 @@ func readRecoveryTelemetryLines(t *testing.T, dir string) []map[string]any {
 	return lines
 }
 
-// recoveryMetricValues 按落盘顺序取出某个指标的全部取值。
 func recoveryMetricValues(t *testing.T, lines []map[string]any, name string) []float64 {
 	t.Helper()
 	var out []float64

@@ -1,13 +1,6 @@
 package memory
 
-// rollout_writer_queue_test.go — C2 的闸门（docs/structured-concurrency-design.md §7）。
 //
-// 落盘从"每条一次 write(2)"改成"入队即返回 + 攒批刷盘"之后，唯一要紧的事是：
-//   ① 一条都不能丢（rollout 是 /resume 唯一的事实来源）；
-//   ② 顺序不能乱（重放按文件顺序重建消息）；
-//   ③ **读回之前必须排干**（检查点指纹由读侧对整份文件重算，队列没空就会少算几条，
-//      而少算的那份指纹不会报错 —— 它让本来能重放的会话被判定成损坏、静默降级）。
-// 每个用例都自己 isolateHome：AGENTS.md §11 坑 23 记过"扫目录再计数"的测试共享真实 ~/.yagent 的后果。
 
 import (
 	"context"
@@ -22,7 +15,6 @@ import (
 	"yagent/internal/llm"
 )
 
-// writeItems 把 msgs 逐条写成 response_item（与两个生产写入点同一套调用形状）。
 func writeItems(t *testing.T, w *RolloutWriter, msgs []llm.Message) {
 	t.Helper()
 	for _, m := range msgs {
@@ -42,7 +34,6 @@ func userMsgs(n int, format string) []llm.Message {
 	return out
 }
 
-// 队列容量是 256，这里刻意写到远超它：既测"一条不丢"，也测背压（队满时阻塞生产者而不是丢）。
 func TestRolloutQueuePreservesOrderUnderLoad(t *testing.T) {
 	isolateHome(t)
 	const total = 1200
@@ -74,7 +65,6 @@ func TestRolloutQueuePreservesOrderUnderLoad(t *testing.T) {
 	}
 }
 
-// 多个生产者同时写（并行委派 + 同域 writer 的真实形状）：一条都不能少，一条都不能重复。
 func TestRolloutConcurrentProducersAllLand(t *testing.T) {
 	isolateHome(t)
 	const producers, perProducer = 8, 60
@@ -121,12 +111,6 @@ func TestRolloutConcurrentProducersAllLand(t *testing.T) {
 	}
 }
 
-// 承重的那一条：写完不做任何显式 flush，直接走 WriteCheckpoint，
-// 检查点里的指纹与消息数必须仍然与整份文件一致。
-//
-// 这条测试存在的理由就是 §7.3 那个耦合：落盘批量之后，"内存里已经写完"与"盘上看得见"
-// 之间出现了窗口；指纹又必须由读侧算（否则触发过压缩的会话一律对不上号），
-// 所以窗口里的读回等于把可用会话判成损坏。变异 M2 就是把 flush 那一行删掉。
 func TestCheckpointDigestSeesQueuedRecords(t *testing.T) {
 	isolateHome(t)
 
@@ -138,10 +122,8 @@ func TestCheckpointDigestSeesQueuedRecords(t *testing.T) {
 	if err := w.WriteSessionMeta(SessionMeta{ID: w.SessionID(), SessionID: w.SessionID(), Cwd: cwd}); err != nil {
 		t.Fatalf("meta: %v", err)
 	}
-	// 200 条：远超攒批阈值(32)与 20ms 定时器，保证其中至少一部分此刻确实还压在队列里。
 	writeItems(t, w, userMsgs(200, "queued-%04d"))
 
-	// 不 Flush、不 Close —— 只走生产的写检查点入口。
 	WriteCheckpoint(context.Background(), w, CheckpointInput{
 		AgentName: "coding", StopKind: StopKindCancelled, Steps: 3, MaxSteps: 10,
 	})
@@ -172,7 +154,6 @@ func TestCheckpointDigestSeesQueuedRecords(t *testing.T) {
 	}
 }
 
-// Flush 的语义是"排干并回报落盘错误"：排干之后再读，必须已经看得见全部记录。
 func TestFlushMakesQueuedRecordsReadable(t *testing.T) {
 	isolateHome(t)
 
@@ -197,7 +178,6 @@ func TestFlushMakesQueuedRecordsReadable(t *testing.T) {
 	}
 }
 
-// Flush 必须尊重 ctx：调用方（取消路径上的收尾）不该被它挂住。
 func TestFlushHonoursCancelledContext(t *testing.T) {
 	isolateHome(t)
 
@@ -212,7 +192,6 @@ func TestFlushHonoursCancelledContext(t *testing.T) {
 	if err := w.Flush(ctx); err == nil {
 		t.Error("已取消的 ctx 下 Flush 仍然成功返回，说明它没有尊重调用方的取消")
 	}
-	// 取消 Flush 之后，writer 本身必须还能正常收尾（记录不能因为这次取消就丢）。
 	if err := w.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
@@ -225,7 +204,6 @@ func TestFlushHonoursCancelledContext(t *testing.T) {
 	}
 }
 
-// Close 之后写入必须安静地不生效：不 panic、不 hang、也不往已关闭的文件里塞东西。
 func TestWriteAfterCloseIsInert(t *testing.T) {
 	isolateHome(t)
 
@@ -239,7 +217,6 @@ func TestWriteAfterCloseIsInert(t *testing.T) {
 	}
 	before, _ := os.ReadFile(w.FilePath())
 
-	// 二次 Close 也必须幂等（生产里 delegateTo 的 defer 与显式收尾可能都调）。
 	if err := w.Close(); err != nil {
 		t.Errorf("second Close returned %v, want nil", err)
 	}
@@ -254,8 +231,6 @@ func TestWriteAfterCloseIsInert(t *testing.T) {
 	}
 }
 
-// 未启用的 writer（目录建不出来 / 打开失败的两条返回路径）必须全程 no-op：
-// 它没有队列也没有写循环，任何一次 nil channel 操作都会让调用点 hang。
 func TestDisabledWriterIsNoOp(t *testing.T) {
 	w := &RolloutWriter{enabled: false, sessionID: "s", agentName: "coding"}
 
@@ -282,8 +257,6 @@ func TestDisabledWriterIsNoOp(t *testing.T) {
 	}
 }
 
-// R9 的回归：计数器原来被 atomic 与锁两套同步管同一个字段。
-// 这条在 -race 下才真正有意义，平时它只验"ID 不重复"。
 func TestMessageIDsAreUniqueUnderConcurrency(t *testing.T) {
 	isolateHome(t)
 
@@ -328,9 +301,6 @@ func TestMessageIDsAreUniqueUnderConcurrency(t *testing.T) {
 	}
 }
 
-// 这两条基准是给设计稿 §11.3 的 G3（"落盘不在 step 关键路径上"）拿数的：
-// Enqueue 是改造后热路径的真实成本，EnqueuePlusFlushEach 近似改造前
-// "每条记录一次 write(2)"的行为。差多少就是每条记录从关键路径上省掉多少。
 func benchmarkRolloutWriter(b *testing.B) *RolloutWriter {
 	b.Helper()
 	b.Setenv("HOME", b.TempDir())
@@ -379,8 +349,6 @@ func BenchmarkRolloutEnqueuePlusFlushEach(b *testing.B) {
 	w.Close()
 }
 
-// 并行委派下多个 goroutine 同时往同一份记忆里追加（Director 的注入跑在工作线程上，
-// planner 在主线程上写）。这条在 -race 下才有牙齿：没有锁时它报的是竞态而不是错数。
 func TestConversationMemoryConcurrentAppendKeepsEveryMessage(t *testing.T) {
 	mem := NewConversationMemory(10000)
 
@@ -399,7 +367,6 @@ func TestConversationMemoryConcurrentAppendKeepsEveryMessage(t *testing.T) {
 			}
 		}(w)
 	}
-	// 同时有读者：Snapshot 必须是某个完整瞬间，而不是写了一半的底层数组
 	stop := make(chan struct{})
 	var readers sync.WaitGroup
 	for r := 0; r < 4; r++ {
@@ -427,7 +394,6 @@ func TestConversationMemoryConcurrentAppendKeepsEveryMessage(t *testing.T) {
 	}
 }
 
-// JSON 往返必须在字段不导出之后仍然成立（{"messages":[…],"max_size":n}）。
 func TestConversationMemoryJSONRoundTrip(t *testing.T) {
 	mem := NewConversationMemory(42)
 	mem.AddSystemMessage("sys")

@@ -44,7 +44,6 @@ func TestWriteNoteCarriesHandoff(t *testing.T) {
 	if note.Handoff.Degraded != "" {
 		t.Errorf("Degraded = %q, want empty", note.Handoff.Degraded)
 	}
-	// Summary 是 v1 读者的兼容位：值等于结论，不再是另一份摘要。
 	if note.Summary != note.Handoff.Conclusion {
 		t.Errorf("Summary = %q, want Conclusion %q", note.Summary, note.Handoff.Conclusion)
 	}
@@ -56,7 +55,6 @@ func TestWriteNoteCarriesHandoff(t *testing.T) {
 	}
 }
 
-// 系统侧的 ArtifactIDs 覆盖 LLM 自报的 id——后者从未被验证存在过。
 func TestWriteNoteArtifactIDsWinOverHandoffArtifacts(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("YAGENT_NOTES_ROOT", root)
@@ -103,13 +101,11 @@ func TestWriteNoteWithoutHandoffFallsBackToSummary(t *testing.T) {
 	if note.Handoff.Degraded != DegradedAbsent {
 		t.Errorf("Degraded = %q, want %q", note.Handoff.Degraded, DegradedAbsent)
 	}
-	// 正文为空时用 handoff 渲染兜底，绝不留空白便签。
 	if !strings.Contains(note.Body, "只有摘要的老路径") {
 		t.Errorf("Body = %q, want the rendered handoff", note.Body)
 	}
 }
 
-// v1 存量便签（front-matter 里没有 handoff 键）必须还能读，并合成出降级 Handoff。
 func TestReadV1NoteSynthesizesHandoff(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("YAGENT_NOTES_ROOT", root)
@@ -194,7 +190,6 @@ func TestListNotesMetaCarriesConclusion(t *testing.T) {
 	if byAgent["repo_agent"].Degraded != "" {
 		t.Errorf("repo_agent Degraded = %q, want empty", byAgent["repo_agent"].Degraded)
 	}
-	// 没给 handoff 的那条：Conclusion 来自 Summary，且标降级。
 	devops := byAgent["devops_agent"]
 	if devops.Conclusion != "v1 风格摘要" || devops.Degraded != DegradedAbsent {
 		t.Errorf("devops_agent meta = %+v, want Summary-derived conclusion + absent", devops)

@@ -16,24 +16,14 @@ import (
 	"yagent/internal/config"
 )
 
-// 这组测试钉住"流式读循环不会永久阻塞"这件事本身。
 //
-// 判据取自三处，缺一条都可能是假通过：
-//  1. 错误里有 `stream stalled`（否则上层看到的又是一句 context canceled）；
-//  2. errors.Is(err, ErrStreamStalled)（否则分不出"静默"与"用户取消"）；
-//  3. 假服务端**自己**观察到请求 ctx 结束（否则只是客户端放弃读，连接还挂在那里）。
 //
-// 阈值一律在用例里设成几百毫秒 —— 不许出现真的等 90s 的测试。
 
 const (
-	// stallIdle 是测试用空闲阈值；远小于生产默认 90s，也远大于本机调度抖动。
-	stallIdle = 200 * time.Millisecond
-	// stallBudget 是总预算：它必须比阈值大得多，否则"预算先到"会掩盖看门狗没生效。
+	stallIdle   = 200 * time.Millisecond
 	stallBudget = 20 * time.Second
 )
 
-// silentAfterSSE 返回一个"先吐 prefix 个 SSE 事件，然后永久静默"的假服务端，
-// 并记录自己是否观察到请求 ctx 结束（handler 返回即代表客户端断开了）。
 func silentAfterSSE(t *testing.T, body string) (*httptest.Server, *atomic.Bool) {
 	t.Helper()
 	var clientGone atomic.Bool
@@ -49,7 +39,6 @@ func silentAfterSSE(t *testing.T, body string) (*httptest.Server, *atomic.Bool) 
 		_, _ = io.WriteString(w, body)
 		flusher.Flush()
 
-		// 静默：不再写一个字节，只看客户端会不会主动走开。
 		select {
 		case <-r.Context().Done():
 			clientGone.Store(true)
@@ -68,7 +57,6 @@ func collectStream() (*strings.Builder, StreamHandler) {
 	}
 }
 
-// 核心用例：OpenAI 协议下"3 个 chunk 之后永久静默"必须在阈值附近被判死。
 func TestOpenAIEngine_StreamIdleWatchdogStalls(t *testing.T) {
 	srv, clientGone := silentAfterSSE(t, sseChunks(t,
 		`{"choices":[{"index":0,"delta":{"content":"He"}}]}`,
@@ -99,7 +87,6 @@ func TestOpenAIEngine_StreamIdleWatchdogStalls(t *testing.T) {
 	if !strings.Contains(err.Error(), stallIdle.String()) {
 		t.Errorf("错误文本 = %q, want 含阈值 %s（日志里要能对上配置值）", err, stallIdle)
 	}
-	// 阈值附近判死：等满 20s 预算就是没修好，秒回则说明根本没等看门狗。
 	if elapsed < stallIdle/2 {
 		t.Errorf("只用了 %v 就失败：看门狗不该这么快触发（阈值 %s）", elapsed, stallIdle)
 	}
@@ -110,7 +97,6 @@ func TestOpenAIEngine_StreamIdleWatchdogStalls(t *testing.T) {
 		t.Errorf("handler 收到的增量 = %q, want Hello（判死前的内容不该丢）", got)
 	}
 
-	// 请求必须真的被中止，而不是客户端单方面放弃读。
 	deadline := time.Now().Add(3 * time.Second)
 	for !clientGone.Load() && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -120,7 +106,6 @@ func TestOpenAIEngine_StreamIdleWatchdogStalls(t *testing.T) {
 	}
 }
 
-// Anthropic 协议一侧同一条判据（SSE 是自研解析，不能只测 SDK 那条路）。
 func TestAnthropicEngine_StreamIdleWatchdogStalls(t *testing.T) {
 	prefix := strings.Join([]string{
 		"event: message_start",
@@ -172,8 +157,6 @@ func TestAnthropicEngine_StreamIdleWatchdogStalls(t *testing.T) {
 	}
 }
 
-// 反向的一半：只要还有数据到，看门狗就必须一直续期。
-// 总时长（≈360ms）刻意超过阈值（200ms），单次间隔（60ms）刻意小于阈值。
 func TestOpenAIEngine_StreamIdleWatchdogKeepsAlive(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -210,7 +193,6 @@ func TestOpenAIEngine_StreamIdleWatchdogKeepsAlive(t *testing.T) {
 	}
 }
 
-// 流式失败 → 非流式回退这一跳必须对用户可见（旧行为：UI 上只是"卡住"，然后超时）。
 func TestOpenAIEngine_StreamFallbackIsVisibleToHandler(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -219,7 +201,6 @@ func TestOpenAIEngine_StreamFallbackIsVisibleToHandler(t *testing.T) {
 		var body map[string]any
 		_ = json.Unmarshal(raw, &body)
 		if streaming, _ := body["stream"].(bool); streaming {
-			// 流式这一发直接 500：isRetriableError → 回退非流式。
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = io.WriteString(w, `{"error":{"message":"boom","type":"server_error"}}`)
@@ -253,8 +234,6 @@ func TestOpenAIEngine_StreamFallbackIsVisibleToHandler(t *testing.T) {
 	}
 }
 
-// 重试也必须可见：退避从 10s 起跳，那段时间没有任何别的信号。
-// 这里用极小的总预算把退避钳到 0，避免测试真的 sleep 10s（AGENTS.md 的耗时规矩）。
 func TestOpenAIEngine_RetryNoticeIsVisibleToHandler(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -278,11 +257,6 @@ func TestOpenAIEngine_RetryNoticeIsVisibleToHandler(t *testing.T) {
 	}
 }
 
-// 首字节（ResponseHeaderTimeout）只能落在流式那份 transport 上。
-//
-// 这一条钉的是一个真实会流血的取舍：非流式响应要**等整轮生成完才开始写响应头**，
-// 把同一个 60s 套到非流式上，等于给"整轮生成"设了 60s 上限 —— 一条正常跑几分钟的
-// 调用会在 60s 被杀，而错误里说的是"等响应头超时"，方向都指错。
 func TestOpenAIEngine_FirstByteTimeoutOnlyAppliesToStreaming(t *testing.T) {
 	const headerDelay = 400 * time.Millisecond
 	const firstByte = 150 * time.Millisecond
@@ -293,7 +267,6 @@ func TestOpenAIEngine_FirstByteTimeoutOnlyAppliesToStreaming(t *testing.T) {
 		_ = json.Unmarshal(raw, &body)
 		streaming, _ := body["stream"].(bool)
 
-		// 无论流式与否，都晚 headerDelay 才写响应头（掩盖住"非流式更快"的差别）。
 		time.Sleep(headerDelay)
 
 		w.Header().Set("Content-Type", "application/json")
@@ -328,8 +301,6 @@ func TestOpenAIEngine_FirstByteTimeoutOnlyAppliesToStreaming(t *testing.T) {
 		if !strings.Contains(streamed.String(), "已回退到非流式") {
 			t.Errorf("handler 收到的 = %q，want 含回退提示", streamed.String())
 		}
-		// 若流式那份没有首字节超时，第一次尝试会等满 headerDelay 才拿到头（不可能
-		// 回退），总耗时就会 ≥ headerDelay×2。
 		if elapsed >= 2*headerDelay {
 			t.Errorf("用了 %v：流式尝试没有被首字节超时砍断（want ≈%s 后回退）", elapsed, firstByte)
 		}
@@ -350,7 +321,6 @@ func TestOpenAIEngine_FirstByteTimeoutOnlyAppliesToStreaming(t *testing.T) {
 	})
 }
 
-// 看门狗自身的生命周期：续期、release、以及 release 之后不再复活。
 func TestIdleWatchdogLifecycle(t *testing.T) {
 	t.Run("release 取消 ctx 且不留计时器", func(t *testing.T) {
 		ctx, wd := newIdleWatchdog(context.Background(), stallIdle)
@@ -375,7 +345,6 @@ func TestIdleWatchdogLifecycle(t *testing.T) {
 			t.Error("release 没有清掉计时器引用（Stop 路径没走完）")
 		}
 
-		// release 之后再 touch 不许把已停的计时器复活。
 		wd.touch()
 		time.Sleep(3 * stallIdle)
 		if err := wd.err(); err != nil {
@@ -412,14 +381,12 @@ func TestIdleWatchdogLifecycle(t *testing.T) {
 		if !errors.Is(err, ErrStreamStalled) {
 			t.Fatalf("err() = %v, want ErrStreamStalled", err)
 		}
-		// 不包裹 context.Canceled：否则"用户取消"与"网络静默"会被混成同一类。
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("stall 错误不该暴露 context.Canceled/DeadlineExceeded 语义: %v", err)
 		}
 	})
 }
 
-// withAttemptTimeout：配置值是上限，不是"至少"；0 = 不额外限制。
 func TestWithAttemptTimeout(t *testing.T) {
 	t.Run("0 = 不额外限制", func(t *testing.T) {
 		parent := context.Background()
@@ -455,7 +422,6 @@ func TestWithAttemptTimeout(t *testing.T) {
 	})
 }
 
-// 提示文案只在流式通道里出现，且 handler 的错误不能中断流程。
 func TestNotifyStreamNeverFailsTheRequest(t *testing.T) {
 	var mu sync.Mutex
 	var got []string

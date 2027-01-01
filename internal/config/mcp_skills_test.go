@@ -1,12 +1,6 @@
 package config
 
-// mcp_test.go / skills_test.go 共用的部分：两组配置各有一条"改值必须变"的断言链。
 //
-// 每一条都对应一个"错了不报错"的形状：
-//   - enable 缺省"开"而零值是 false（坑 26）；
-//   - server 名字要进工具名前缀，拼错只是"工具名对不上"；
-//   - inject_into 写不认识的名字必须 warn 后丢掉，不能静默当没写；
-//   - kill-switch 只认精确的 "0"。
 
 import (
 	"reflect"
@@ -63,7 +57,6 @@ func TestMCPConfigDefaultsWhenSectionAbsent(t *testing.T) {
 	}
 }
 
-// 段写了但没写 enable：仍然必须是"开"（归一化有 !Section 与 !Enable 两条路径）。
 func TestMCPConfigEnableFalseIsHonored(t *testing.T) {
 	loadMCPCfg(t, "\n[mcp]\nmax_tools_per_server = 12\n")
 	if !GlobalMCP().Enable {
@@ -145,7 +138,6 @@ func TestMCPServerNameValidation(t *testing.T) {
 		})
 	}
 
-	// 反向：合法条目必须过，字段原样到达。
 	cfg := loadMCPCfg(t, `
 [mcp]
 [[mcp.servers]]
@@ -173,7 +165,6 @@ request_timeout = 9
 	if !s.AllowWrite || len(s.ReadOnly) != 1 || len(s.Tools) != 1 || len(s.Exclude) != 1 {
 		t.Errorf("策略字段 = %+v, want 原样到达", s)
 	}
-	// enabled 缺省是 true：没写这个键的条目必须启用。
 	cfg = loadMCPCfg(t, "\n[mcp]\n[[mcp.servers]]\nname = \"plain\"\ncommand = \"x\"\n")
 	if !cfg.MCP.Servers[0].IsEnabled() {
 		t.Error("没写 enabled 的 server 被当成禁用")
@@ -200,7 +191,6 @@ func TestSkillsConfigDefaultsWhenSectionAbsent(t *testing.T) {
 	}
 }
 
-// inject_into 已从 [skills] 删除：写了也不再改变注入名单，且必须被 removedKeyReports 点名。
 func TestSkillsRemovedKeysAreReportedAndIgnored(t *testing.T) {
 	loadSkillsCfg(t, "\n[skills]\ninject_into = []\ncatalog_max_tokens = 5\nbody_max_tokens = 7\n")
 	active := GlobalSkills()
@@ -214,7 +204,6 @@ func TestSkillsRemovedKeysAreReportedAndIgnored(t *testing.T) {
 	}
 }
 
-// 每个键改值都必须逐字到达消费者（"写了没人读"由 template_test 与这条一起拦）。
 func TestSkillsConfigEachKeyChangesBehavior(t *testing.T) {
 	loadSkillsCfg(t, `
 [skills]

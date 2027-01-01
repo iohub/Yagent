@@ -15,10 +15,6 @@ import (
 	"yagent/internal/supervise"
 )
 
-// —— 测试替身 ——
-
-// testClient 是 ACP Client 侧的替身：记录收到的 session/update，并按编排回
-// session/request_permission。其余 Client 方法本适配器一个都不调，返回零值即可。
 type testClient struct {
 	mu           sync.Mutex
 	updates      []acpsdk.SessionUpdate
@@ -104,8 +100,6 @@ func (c *testClient) permissionRequests() []acpsdk.RequestPermissionRequest {
 	return append([]acpsdk.RequestPermissionRequest(nil), c.permissions...)
 }
 
-// joinMessageTexts 把一串更新里 agent_message_chunk 的正文按到达顺序拼起来 ——
-// 流式正文是一段段发的，整轮长什么样只有拼起来才看得出来。
 func joinMessageTexts(updates []acpsdk.SessionUpdate) string {
 	var b strings.Builder
 	for _, u := range updates {
@@ -116,7 +110,6 @@ func joinMessageTexts(updates []acpsdk.SessionUpdate) string {
 	return b.String()
 }
 
-// fakeRunner 是 Runner 的替身：只做测试编排，不碰 LLM。
 type fakeRunner struct {
 	fn func(ctx context.Context, s *Session, text string) (string, error)
 }
@@ -129,7 +122,6 @@ type consumerFunc func(*messaging.MessageEvent) error
 
 func (f consumerFunc) Consume(evt *messaging.MessageEvent) error { return f(evt) }
 
-// testHarness 经 net.Pipe 把真实的两端接起来（agent 端与 client 端各执一端）。
 type testHarness struct {
 	client *testClient
 	conn   *acpsdk.ClientSideConnection
@@ -155,7 +147,6 @@ func newTestHarness(t *testing.T, runner Runner) *testHarness {
 	return &testHarness{client: client, conn: clientConn, agent: agent}
 }
 
-// newSessionOverProtocol 走完整协议建一个会话（NewSession 的 cwd 必须是绝对路径）。
 func (h *testHarness) newSessionOverProtocol(t *testing.T, ctx context.Context) acpsdk.SessionId {
 	t.Helper()
 	resp, err := h.conn.NewSession(ctx, acpsdk.NewSessionRequest{
@@ -179,13 +170,10 @@ func requestErrorCode(err error) int {
 	return 0
 }
 
-// —— 用例 A：Initialize → NewSession → Prompt ——
-
 func TestInitializeNewSessionPrompt(t *testing.T) {
 	runner := fakeRunner{fn: func(_ context.Context, s *Session, text string) (string, error) {
 		switch text {
 		case "stream":
-			// director 的两段正文 + 一段思考 + 一次工具调用；外加一段子 Agent 的流（必须被丢）。
 			s.HandleEvent(messaging.NewMessageEvent("ai_chunk", map[string]interface{}{
 				"content": "你好，", "agent": "director",
 			}, "director"))
@@ -206,7 +194,6 @@ func TestInitializeNewSessionPrompt(t *testing.T) {
 			}, "Coding"))
 			return "", nil
 		case "plain":
-			// 非流式引擎：只有一条 ai_response，正文得从返回值补发。
 			return "非流式回答", nil
 		}
 		return "", nil
@@ -241,7 +228,6 @@ func TestInitializeNewSessionPrompt(t *testing.T) {
 		t.Errorf("image/audio 不该被广告：%+v", init.AgentCapabilities.PromptCapabilities)
 	}
 
-	// 相对路径 cwd 必须被拒（-32602 invalid params）
 	if _, err := h.conn.NewSession(ctx, acpsdk.NewSessionRequest{
 		Cwd:        "relative/path",
 		McpServers: []acpsdk.McpServer{},
@@ -253,7 +239,6 @@ func TestInitializeNewSessionPrompt(t *testing.T) {
 
 	sid := h.newSessionOverProtocol(t, ctx)
 
-	// 流式那一轮：五条更新，子 Agent 的那条不在里面
 	resp, err := h.conn.Prompt(ctx, acpsdk.PromptRequest{
 		SessionId: sid,
 		Prompt:    []acpsdk.ContentBlock{acpsdk.TextBlock("stream")},
@@ -291,7 +276,6 @@ func TestInitializeNewSessionPrompt(t *testing.T) {
 		t.Errorf("工具调用更新 = %+v，期望 read 类", updates[3].ToolCall)
 	}
 
-	// 非流式那一轮：没有 ai_chunk，收尾要补一条 agent_message_chunk
 	resp, err = h.conn.Prompt(ctx, acpsdk.PromptRequest{
 		SessionId: sid,
 		Prompt:    []acpsdk.ContentBlock{acpsdk.TextBlock("plain")},
@@ -334,10 +318,6 @@ func TestPromptUnknownSession(t *testing.T) {
 	}
 }
 
-// TestPromptUnknownSessionDeterministicWhenCtxCanceled 钉住 Prompt 的入口顺序：
-// session/内容校验在取 turn 锁之前，所以连接已取消（例如 stdin 立即 EOF 让连接 ctx
-// 先被取消）时，未知会话也必须每次都返回 -32002，而不是 select 随机选到 ctx.Done()
-// 分支的 stopReason=cancelled。重复多次是为了让"随机选"的旧实现稳定暴露。
 func TestPromptUnknownSessionDeterministicWhenCtxCanceled(t *testing.T) {
 	agent := NewAgent(fakeRunner{fn: func(context.Context, *Session, string) (string, error) {
 		return "", nil
@@ -359,13 +339,12 @@ func TestPromptUnknownSessionDeterministicWhenCtxCanceled(t *testing.T) {
 	}
 }
 
-// —— 用例 B：取消 ——
-
 func TestPromptCancelStopsTurn(t *testing.T) {
 	started := make(chan struct{})
 	runner := fakeRunner{fn: func(ctx context.Context, _ *Session, _ string) (string, error) {
 		close(started)
-		<-ctx.Done() // 任务 ctx 被取消才算停住：验的是"SDK ctx → 任务 ctx"那条联动
+		<-ctx.Done()
+
 		return "", ctx.Err()
 	}}
 	h := newTestHarness(t, runner)
@@ -409,23 +388,18 @@ func TestPromptCancelStopsTurn(t *testing.T) {
 	}
 }
 
-// TestPromptRendersThoughtBlocksAsMarkdown 钉住"IDE 里不出现裸 <thought> 标签"：
-// 流式（标签跨 chunk 边界 + 模型漏写闭合标签）与非流式全文都渲染成 markdown 引用块。
 func TestPromptRendersThoughtBlocksAsMarkdown(t *testing.T) {
 	runner := fakeRunner{fn: func(_ context.Context, s *Session, text string) (string, error) {
 		switch text {
 		case "stream":
-			// 开标签被切成两半，块内文同理：半截标签绝不能漏给客户端
 			s.HandleEvent(chunkEvent("ai_chunk", directorAgentName, "<tho"))
 			s.HandleEvent(chunkEvent("ai_chunk", directorAgentName, "ught>goal: 流式目标\nreason: 流式理由\n</thought>"))
 			s.HandleEvent(chunkEvent("ai_chunk", directorAgentName, "正文回答"))
 			return "", nil
 		case "unclosed":
-			// 模型忘了写 </thought>：收尾 flush 必须把缓冲渲染出来，不能整段丢
 			s.HandleEvent(chunkEvent("ai_chunk", directorAgentName, "<thought>goal: 漏了闭合"))
 			return "", nil
 		case "plain":
-			// 非流式引擎：整段全文从 Prompt 的收尾补发路径出去
 			return "前言\n<thought>goal: 非流式目标\nreason: 非流式理由</thought>\n后记", nil
 		}
 		return "", nil
@@ -451,7 +425,6 @@ func TestPromptRendersThoughtBlocksAsMarkdown(t *testing.T) {
 		return h.client.lastUpdates()[before:]
 	}
 
-	// 流式：拼起来看整轮正文，原始标签一个不许剩
 	streamUpdates := prompt("stream")
 	got := joinMessageTexts(streamUpdates)
 	want := "> **🧠 思考**\n>\n> **Goal:** 流式目标\n> **Reason:** 流式理由\n\n正文回答"
@@ -465,22 +438,18 @@ func TestPromptRendersThoughtBlocksAsMarkdown(t *testing.T) {
 		t.Errorf("流式正文泄漏了原始 thought 标签：%q", got)
 	}
 
-	// 漏写闭合标签：收尾 flush 渲染残留块
 	got = joinMessageTexts(prompt("unclosed"))
 	wantUnclosed := "> **🧠 思考**\n>\n> **Goal:** 漏了闭合"
 	if got != wantUnclosed {
 		t.Errorf("未闭合块的冲刷结果 = %q，期望 %q", got, wantUnclosed)
 	}
 
-	// 非流式：收尾补发的全文里同样不能有裸标签
 	got = joinMessageTexts(prompt("plain"))
 	wantPlain := "前言\n\n> **🧠 思考**\n>\n> **Goal:** 非流式目标\n> **Reason:** 非流式理由\n\n后记"
 	if got != wantPlain {
 		t.Errorf("非流式正文 = %q，期望 %q", got, wantPlain)
 	}
 }
-
-// —— 用例 C：权限回路（user_help_needed → request_permission → user_help_response）——
 
 func TestPermissionRoundTrip(t *testing.T) {
 	h := newTestHarness(t, fakeRunner{fn: func(context.Context, *Session, string) (string, error) {
@@ -559,7 +528,6 @@ func TestPermissionRoundTrip(t *testing.T) {
 		t.Errorf("request_permission 必须带标题（问题原文），实际 %q", title)
 	}
 
-	// input 流问不出来：不发 request_permission，直接回 cancelled 防挂死
 	if err := pc.Consume(messaging.NewMessageEvent("user_help_needed", map[string]interface{}{
 		"question":         "你的名字是？",
 		"interaction_type": "input",

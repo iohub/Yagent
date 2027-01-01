@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// writeListFixture 用指定 ID 直接落一份 v2 artifact（write 内部走正常序列化 +
-// 原子写，只是跳过 Save 的随机 ID 生成，让排序断言可确定）。
 func writeListFixture(t *testing.T, s *Store, projectID, id string) {
 	t.Helper()
 	if err := s.write(projectID, Artifact{
@@ -24,7 +22,6 @@ func writeListFixture(t *testing.T, s *Store, projectID, id string) {
 	}
 }
 
-// TestListReturnsEmptyForMissingDir 不存在的项目目录：空切片、非 error。
 func TestListReturnsEmptyForMissingDir(t *testing.T) {
 	s := mustDefaultStore(t)
 	got, err := s.List("no_such_project")
@@ -39,8 +36,6 @@ func TestListReturnsEmptyForMissingDir(t *testing.T) {
 	}
 }
 
-// TestListOrderDescendingAndMetaOnly 多文件按时间倒序（ID 字典序倒序），
-// 且返回的是元数据（FullText 恒为空）。
 func TestListOrderDescendingAndMetaOnly(t *testing.T) {
 	s := mustDefaultStore(t)
 	writeListFixture(t, s, "p", "20260101-000001-aaaaaaaa")
@@ -78,7 +73,6 @@ func TestListOrderDescendingAndMetaOnly(t *testing.T) {
 	}
 }
 
-// TestListSkipsInvalidNamesAndDirs 非法文件名、目录（哪怕长得像 artifact）一律跳过。
 func TestListSkipsInvalidNamesAndDirs(t *testing.T) {
 	s := mustDefaultStore(t)
 	writeListFixture(t, s, "p", "20260101-000001-aaaaaaaa")
@@ -89,7 +83,6 @@ func TestListSkipsInvalidNamesAndDirs(t *testing.T) {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
-	// 名字形态合法但它是目录：不能当 artifact 读。
 	if err := os.Mkdir(filepath.Join(dir, "20260102-000000-dddddddd.json"), 0o700); err != nil {
 		t.Fatalf("mkdir decoy: %v", err)
 	}
@@ -103,7 +96,6 @@ func TestListSkipsInvalidNamesAndDirs(t *testing.T) {
 	}
 }
 
-// TestListSkipsSymlink symlink 文件不跟随、不计入结果（哪怕指向合法 artifact）。
 func TestListSkipsSymlink(t *testing.T) {
 	s := mustDefaultStore(t)
 	writeListFixture(t, s, "p", "20260101-000001-aaaaaaaa")
@@ -123,7 +115,6 @@ func TestListSkipsSymlink(t *testing.T) {
 	}
 }
 
-// TestListSkipsBrokenFile 单个坏文件（内容不是合法 artifact）被跳过，不影响其它条目。
 func TestListSkipsBrokenFile(t *testing.T) {
 	s := mustDefaultStore(t)
 	writeListFixture(t, s, "p", "20260101-000001-aaaaaaaa")
@@ -147,7 +138,6 @@ func TestListSkipsBrokenFile(t *testing.T) {
 	}
 }
 
-// TestListInvalidProjectIDRejected projectID 白名单：穿越形态被拒（不是静默空列表）。
 func TestListInvalidProjectIDRejected(t *testing.T) {
 	s := mustDefaultStore(t)
 	for _, pid := range []string{"../evil", "a/b", "a b", "p\x00"} {
@@ -159,7 +149,6 @@ func TestListInvalidProjectIDRejected(t *testing.T) {
 	}
 }
 
-// TestListProjectDirSymlinkRejected 项目目录本身是 symlink 时拒绝枚举（与读路径同一取向）。
 func TestListProjectDirSymlinkRejected(t *testing.T) {
 	s := mustDefaultStore(t)
 	realDir := filepath.Join(t.TempDir(), "real")
@@ -176,8 +165,6 @@ func TestListProjectDirSymlinkRejected(t *testing.T) {
 	}
 }
 
-// TestListAfterSave 端到端：Save 落盘的两份都能被 List 枚举到，且顺序为新的在前
-// （ID 时间戳秒级精度，两份若同秒由 hex 排序；这里只断言集合与 FullText 为空）。
 func TestListAfterSave(t *testing.T) {
 	s := mustDefaultStore(t)
 	var ids []string

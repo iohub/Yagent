@@ -1,14 +1,7 @@
 package memory
 
-// rollout_writer_git_test.go — P0.3 的闸门（docs/pause-resume-design.md §2 R8、§5.2）。
 //
-// SessionMeta.Git 这个字段在 rollout_types.go 里声明了好几年，两个写入点
-//（executor 的子 Agent 会话、planner 的 Director 会话）都没填过，全仓唯一构造
-// GitInfo 的地方是本包自己的测试。于是恢复侧读到的永远是"不知道仓库是哪来的"。
 //
-// 补齐动作放在 WriteSessionMeta 的兜底里（与 task_id / board_id 同一套约定），
-// 所以本测试断言的是"调用点什么都没传，盘上却有身份"——它同时钉住 writer 的兜底
-// 与 reader 的回读，缺一半都测不到恢复路径真正需要的东西。
 
 import (
 	"bytes"
@@ -23,8 +16,6 @@ import (
 	"yagent/internal/llm"
 )
 
-// isolateHomeForRolloutTest 把 $HOME 指到临时目录，避免把测试文件写进真实的
-// ~/.yagent/data/rollout（本包没有 TestMain 做这件事，见文件末注释）。
 func isolateHomeForRolloutTest(t *testing.T) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
@@ -54,7 +45,6 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(stdout.String())
 }
 
-// testRepo 建一个有一次提交、带 origin 的仓库，返回 (目录, HEAD sha)。
 func testRepo(t *testing.T) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -76,7 +66,6 @@ func TestWriteSessionMeta_BackfillsGitIdentity(t *testing.T) {
 	if err != nil || !w.Enabled() {
 		t.Skipf("rollout writer unavailable: %v", err)
 	}
-	// 调用点只传 Cwd —— 生产里两个写入点正是如此。
 	if err := w.WriteSessionMeta(SessionMeta{
 		ID:        w.SessionID(),
 		SessionID: w.SessionID(),
@@ -95,7 +84,6 @@ func TestWriteSessionMeta_BackfillsGitIdentity(t *testing.T) {
 		t.Fatalf("Close: %v", cerr)
 	}
 
-	// 盘上直接看 envelope，确认写出的键名就是 reader 认的那些。
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read rollout: %v", err)
@@ -122,7 +110,6 @@ func TestWriteSessionMeta_BackfillsGitIdentity(t *testing.T) {
 		t.Errorf("written git.origin_url = empty, want the remote (cross-machine resume keys on it)")
 	}
 
-	// 读回：恢复侧真正消费的是 RolloutInfo 的三个字段。
 	_, info, err := ReadRolloutMemory(path, DefaultRolloutReadOptions())
 	if err != nil {
 		t.Fatalf("ReadRolloutMemory: %v", err)
@@ -148,12 +135,10 @@ func TestWriteSessionMeta_KeepsExplicitGit(t *testing.T) {
 	}
 	defer w.Close()
 
-	// 调用点显式传了值就必须原样落盘：兜底不能把"我告诉你的"覆盖成"我自己猜的"。
 	want := GitInfo{SHA: "deadbeef", Branch: "detached-probe", OriginURL: "ssh://explicit"}
 	if err := w.WriteSessionMeta(SessionMeta{Cwd: repo, Git: want}); err != nil {
 		t.Fatalf("WriteSessionMeta: %v", err)
 	}
-	// 落盘是批量的：读回自己的 writer 之前必须先排干（生产侧同一条规则见 WriteCheckpoint）。
 	if err := w.Flush(context.Background()); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
@@ -184,7 +169,6 @@ func TestWriteSessionMeta_NonRepoCwdStaysEmpty(t *testing.T) {
 	}
 	defer w.Close()
 
-	// 非仓库工作区是合法运行形态（yagent 不要求 git）。既不能报错，也不能编造身份。
 	if err := w.WriteSessionMeta(SessionMeta{Cwd: t.TempDir()}); err != nil {
 		t.Fatalf("WriteSessionMeta on a non-repo cwd returned an error: %v", err)
 	}
@@ -209,9 +193,6 @@ func TestWriteSessionMeta_NonRepoCwdStaysEmpty(t *testing.T) {
 	}
 }
 
-// TestWriteSessionMeta_MissingCwdProbesNothing 钉住"context.WithoutCancel + 子进程"
-// 不会在缺少 cwd 时悄悄跑一次探测。Cwd 为空时 os/exec 会在**测试二进制自己的**
-// 工作目录里执行 git —— 那会把 yagent 仓库的身份写进一份本该没有身份的 rollout。
 func TestWriteSessionMeta_MissingCwdProbesNothing(t *testing.T) {
 	isolateHomeForRolloutTest(t)
 

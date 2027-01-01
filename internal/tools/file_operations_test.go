@@ -9,10 +9,6 @@ import (
 	"testing"
 )
 
-// TestExecuteListDirTruncatesEntries 大目录只列前 maxListDirEntries 条：
-// 现场事故是一条 list_dir 列出 6439 个文件 = 422,512 字节 JSON 原样进了 messages，
-// 下一步 input_tokens 从 12K 冲到 194K。count 必须与 files 自洽，total/omitted/truncated
-// 如实 —— 模型才知道还有多少没被列出来。
 func TestExecuteListDirTruncatesEntries(t *testing.T) {
 	tmpDir := t.TempDir()
 	const n = maxListDirEntries + 37
@@ -36,7 +32,6 @@ func TestExecuteListDirTruncatesEntries(t *testing.T) {
 	if len(files) != maxListDirEntries {
 		t.Errorf("len(files) = %d, want %d（只列前 %d 条）", len(files), maxListDirEntries, maxListDirEntries)
 	}
-	// count 与 files 必须自洽（老契约是 count == len(files)，这里不许变成 total）。
 	if count, _ := m["count"].(int); count != len(files) {
 		t.Errorf("count = %d, len(files) = %d —— 两者必须自洽", count, len(files))
 	}
@@ -55,7 +50,6 @@ func TestExecuteListDirTruncatesEntries(t *testing.T) {
 	}
 }
 
-// TestExecuteListDirSmallDirNotTruncated 小目录不受封顶影响：没有省略字段的噪音。
 func TestExecuteListDirSmallDirNotTruncated(t *testing.T) {
 	tmpDir := t.TempDir()
 	for _, name := range []string{"a.txt", "b.txt"} {

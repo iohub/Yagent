@@ -10,10 +10,9 @@ import (
 	"yagent/internal/supervise"
 )
 
-// harness 接管两个副作用：信号从哪来、进程退出怎么办。
-// 真发信号会打断整个测试二进制，真 os.Exit 会直接杀掉它。
 type harness struct {
-	sink      chan<- os.Signal // signalSeam 交出来的那条，也就是看门狗在读的那条
+	sink chan<- os.Signal
+
 	notices   chan string
 	hardExit  chan struct{}
 	exitCodes chan int
@@ -44,7 +43,6 @@ func (h *harness) send(t *testing.T, sig os.Signal) {
 	h.sink <- sig
 }
 
-// 放在最前：Root() 在被装过之前必须就是 Background。
 func TestRootWithoutInstallIsBackground(t *testing.T) {
 	if Root() != context.Background() {
 		t.Fatalf("没装过信号处理器时 Root() 应该是 context.Background()，实际 = %p", Root())
@@ -79,7 +77,6 @@ func TestFirstSignalCancelsTaskRoot(t *testing.T) {
 		t.Fatal("OnSignal 没被调用：操作者按了 Ctrl+C 连一句话都收不到")
 	}
 
-	// 第一次只停任务，不硬退出。看门狗此刻正等在第二个 select 上，所以这是确定的空检查。
 	select {
 	case <-h.hardExit:
 		t.Error("第一次信号就跑了硬退出钩子")
@@ -99,8 +96,6 @@ func TestSecondSignalRunsHardExitHookThenExits(t *testing.T) {
 	h.send(t, syscall.SIGINT)
 	h.send(t, syscall.SIGTERM)
 
-	// 顺序是这条路径的全部意义：钩子必须先于 os.Exit —— 硬退出跳过所有 defer，
-	// 不在钩子里杀掉自己起的进程组，留下的就是孤儿。
 	select {
 	case <-h.hardExit:
 	case <-time.After(2 * time.Second):
@@ -133,7 +128,6 @@ func TestStopRetiresWatcherAndRestoresRoot(t *testing.T) {
 	if ctx.Err() != nil {
 		t.Errorf("收尾不该取消任务 root（那是留给真信号的动作）：%v", ctx.Err())
 	}
-	// 看门狗必须真的退掉，否则每次正常退出都会在 Drain 里多报一条泄漏。
 	if leaked := supervise.Root().Drain(2 * time.Second); len(leaked) != 0 {
 		t.Errorf("收尾后根域里还有 goroutine：%v", supervise.LeaseNames(leaked))
 	}

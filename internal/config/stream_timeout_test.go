@@ -8,12 +8,6 @@ import (
 	"time"
 )
 
-// 这三个旋钮都有一条"配错了会静默变坏"的路径：
-//   - stream_idle_timeout 写成裸整数（90）会被解码成 90 **纳秒**，每个流当场判死；
-//   - 0 / 负数没有"关掉"的语义（关掉就等于恢复永久阻塞）；
-//   - retry_attempt_timeout 的 0 反而有语义（不额外限制），判据必须与前三者分开。
-// 所以缺省归一化与"写错单位"的告警都必须在 validate() 里有一条可钉的判据。
-
 func TestLoadFromFile_StreamTimeouts(t *testing.T) {
 	cases := []struct {
 		name                string
@@ -62,7 +56,6 @@ func TestLoadFromFile_StreamTimeouts(t *testing.T) {
 			if cfg.LLM.StreamIdleTimeout != tc.wantIdle {
 				t.Errorf("StreamIdleTimeout = %v, want %v", cfg.LLM.StreamIdleTimeout, tc.wantIdle)
 			}
-			// first_byte_timeout / retry_attempt_timeout 已从 TOML 删除，只能取默认值。
 			if cfg.LLM.FirstByteTimeout != tc.wantFirst {
 				t.Errorf("FirstByteTimeout = %v, want %v", cfg.LLM.FirstByteTimeout, tc.wantFirst)
 			}
@@ -73,10 +66,6 @@ func TestLoadFromFile_StreamTimeouts(t *testing.T) {
 	}
 }
 
-// saveStreamGlobals 保存并在用后恢复两个全局值，同时把当前值归零 ——
-// 读取口"没有全局值时回落默认"的那条判据只有在全局值确实为 0 时才成立，
-// 而 Go 测试是并发不可控的：不隔离就会变成"跑第二条用例时上一条的值还在"
-// （-count=2 会当场抓到）。0 在 Set* 里有"拒绝"语义，所以这里直接动原子量。
 func saveStreamGlobals(t *testing.T) {
 	t.Helper()
 	prevIdle := globalStreamIdleTimeoutNS.Load()
@@ -89,7 +78,6 @@ func saveStreamGlobals(t *testing.T) {
 	globalFirstByteTimeoutNS.Store(0)
 }
 
-// 读取口必须恒返回正数：引擎直接把它交给看门狗，拿到 0 就等于把看门狗关掉。
 func TestEffectiveStreamTimeoutsNeverReturnZero(t *testing.T) {
 	saveStreamGlobals(t)
 
@@ -110,7 +98,6 @@ func TestEffectiveStreamTimeoutsNeverReturnZero(t *testing.T) {
 	}
 }
 
-// 全局值的写入口拒绝 0/负数，并保留现值（理由同 SetGlobalLLMTimeout）。
 func TestSetGlobalStreamTimeoutsRefusesDisable(t *testing.T) {
 	saveStreamGlobals(t)
 
@@ -127,18 +114,14 @@ func TestSetGlobalStreamTimeoutsRefusesDisable(t *testing.T) {
 		t.Errorf("GlobalFirstByteTimeout() = %v, want 15s", got)
 	}
 
-	// 没配显式值时全局值参与兜底……
 	if got := EffectiveStreamIdleTimeout(0); got != 30*time.Second {
 		t.Errorf("EffectiveStreamIdleTimeout(0) = %v, want 全局值 30s（零值 LLMConfig 的兜底路径）", got)
 	}
-	// ……但显式配置优先：全局值只服务"引擎拿到零值 LLMConfig"的路径。
 	if got := EffectiveStreamIdleTimeout(7 * time.Second); got != 7*time.Second {
 		t.Errorf("EffectiveStreamIdleTimeout(显式值) = %v, want 7s（全局值不得覆盖显式配置）", got)
 	}
 }
 
-// 参考模板是用户发现这些键存在的唯一入口；template_test.go 只保证"写了能被解析"。
-// 首启模板（default_config.toml）是精简版，只有 [llm] 与少数几个键，不要求这个旋钮。
 func TestStreamTimeoutsAreInTemplates(t *testing.T) {
 	path := filepath.Join("..", "..", "config", "config.toml")
 	raw, err := os.ReadFile(path)
@@ -150,7 +133,6 @@ func TestStreamTimeoutsAreInTemplates(t *testing.T) {
 	if !strings.Contains(body, "stream_idle_timeout") {
 		t.Errorf("%s 里没有 stream_idle_timeout（写了没人读/能读但没人发现都算静默）", path)
 	}
-	// 另外两个旋钮已从 TOML 删除，模板里也不该再出现。
 	for _, gone := range []string{"first_byte_timeout", "retry_attempt_timeout"} {
 		if strings.Contains(body, gone) {
 			t.Errorf("%s 里还留着已删除的键 %s", path, gone)

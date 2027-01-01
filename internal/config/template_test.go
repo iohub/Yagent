@@ -9,12 +9,9 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// 两份模板必须与 schema 同源：写了没人读的键，用户改完只会得到"我改了它但什么都没发生"。
-// 这条测试同时覆盖内嵌模板（首次运行生成的就是它）与仓库里的 config/config.toml（人读的参考）。
 func TestTemplatesDecodeCompletelyAndValidate(t *testing.T) {
 	repoTemplate := filepath.Join("..", "..", "config", "config.toml")
 
-	// 内嵌模板先落到临时文件，再走与真实启动相同的加载路径。
 	embedded := filepath.Join(t.TempDir(), "config.toml")
 	created, err := EnsureConfigExists(embedded)
 	if err != nil {
@@ -37,8 +34,6 @@ func TestTemplatesDecodeCompletelyAndValidate(t *testing.T) {
 			name = name + "@" + filepath.Dir(path)
 		}
 		t.Run(name, func(t *testing.T) {
-			// 解码目标是 raw 层（raw.go）：Config 已不再直接被 TOML 解码，
-			// 只有 raw 层能如实回答"这个键 schema 认不认"。
 			md, err := toml.DecodeFile(path, &rawConfig{})
 			if err != nil {
 				t.Fatalf("template does not decode: %v", err)
@@ -50,7 +45,6 @@ func TestTemplatesDecodeCompletelyAndValidate(t *testing.T) {
 				}
 				t.Errorf("模板里有 schema 不认识的键（写了没人读）：%s", strings.Join(keys, ", "))
 			}
-			// 校验必须过：首启生成一份"启动即失败"的模板是最糟的首屏。
 			if _, err := LoadFromFile(path); err != nil {
 				t.Errorf("LoadFromFile(模板) 失败: %v", err)
 			}
@@ -58,8 +52,6 @@ func TestTemplatesDecodeCompletelyAndValidate(t *testing.T) {
 	}
 }
 
-// 模板的密钥位必须是占位符：NeedsSetup 靠它把新用户领进引导页。
-// 哪天真发布了一份带可用 key 的模板，这条会红 —— 那时要删的是引导判据，不是这条断言。
 func TestTemplateShipsPlaceholderKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	if _, err := EnsureConfigExists(path); err != nil {
@@ -78,7 +70,6 @@ func TestTemplateShipsPlaceholderKey(t *testing.T) {
 	}
 }
 
-// NeedsSetup 的四种判据都必须能响：少一种就等于某类新机器没人被领进引导页。
 func TestNeedsSetupCoversEveryTrigger(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	if _, err := EnsureConfigExists(path); err != nil {
@@ -101,7 +92,6 @@ func TestNeedsSetupCoversEveryTrigger(t *testing.T) {
 		t.Errorf("detail = %q, want 原样带上加载阶段的错误文本（%q）", detail, os.ErrNotExist.Error())
 	}
 
-	// 填好密钥后必须不再打扰：首启判据反过来测，否则"每次都弹引导"没人发现。
 	filled := strings.Replace(string(mustRead(t, path)), `api_key = "your-key"`, `api_key = "sk-real-value"`, 1)
 	good := filepath.Join(t.TempDir(), "filled.toml")
 	if err := os.WriteFile(good, []byte(filled), 0o600); err != nil {
@@ -115,7 +105,6 @@ func TestNeedsSetupCoversEveryTrigger(t *testing.T) {
 		t.Errorf("可用配置被判成 %v (%s)，会反复弹引导", reason, detail)
 	}
 
-	// api_key_env 指向已设置的变量 = 可用；未设置 = 加载阶段就失败并点名变量。
 	t.Setenv("YAGENT_TEST_KEY_ENV", "sk-from-env")
 	envCfg := filepath.Join(t.TempDir(), "env.toml")
 	envBody := strings.Replace(filled, `api_key = "sk-real-value"`, `api_key_env = "YAGENT_TEST_KEY_ENV"`, 1)
@@ -154,14 +143,12 @@ func mustRead(t *testing.T, path string) []byte {
 	return data
 }
 
-// 占位符表要覆盖模板与文档里真实出现过的写法 —— 漏一个，那台机器就静默走到第一次任务才炸。
 func TestIsPlaceholderKeyCoversShippedPlaceholders(t *testing.T) {
 	for _, s := range []string{"", "your-key", "sk-your-key", "sk-ant-your-key", "changeme", "REPLACE_ME", "dummy-key", "xxx", "XXXX"} {
 		if !IsPlaceholderKey(s) {
 			t.Errorf("IsPlaceholderKey(%q) = false, want true", s)
 		}
 	}
-	// 反向同样致命：误判会把能用的人锁在引导页外面。
 	for _, s := range []string{"sk-1a2b3c4d5e6f", "short-but-real", "excalidraw-key"} {
 		if IsPlaceholderKey(s) {
 			t.Errorf("IsPlaceholderKey(%q) = true, want false（真实密钥被误判）", s)

@@ -5,24 +5,13 @@ import (
 	"testing"
 )
 
-// thinkingTestBody 走 View() 的那一步：事件路径只标脏，正文缓存由 View 落地，
-// 不先 rebuild 就会读到合并之前那一帧的旧 contentParts（而不是"渲染错了"）。
 func thinkingTestBody(m *model) string {
 	m.rebuildContentCache()
 	return stripANSI(m.bodyText(0, m.bodyTotalLines()))
 }
 
-// ── 折叠态的 thinking 契约（docs/thinking-collapse-design.md §2）──────────────
 //
-// 旧契约是"一段思考一行、同段后续行走缩进续行"，续行没有图标 —— 于是 💭 次数
-// 与条目数不相等，且合并进来的后续段落根本渲染不出来。新契约：
-// ① 每个 thinking 条目恰好一行，行首恒为 "💭 ×N │ "（N = 段数）；
-// ② 空白 part（ai_stream 占位）不产生任何行；
-// ③ 展开态（thinkDetailOpen）才逐段编号折行。
 
-// TestThinkingMerge_ContinuousThinkingWithVerboseInterleaved：
-// 连续 thinking 被 verbose 条目（llm_call_start/end）打断时各成一条目，
-// 折叠态每条一行、每行一个 💭，段与段之间不产生空行。
 func TestThinkingMerge_ContinuousThinkingWithVerboseInterleaved(t *testing.T) {
 	m := newTestModel()
 	m.anim = NewAnim(10)
@@ -61,9 +50,6 @@ func TestThinkingMerge_ContinuousThinkingWithVerboseInterleaved(t *testing.T) {
 	}
 }
 
-// TestThinkingMerge_AdjacentThinkingMergesIntoOneEntryCount：
-// 相邻同 Agent 的 thinking 合并成一条目，折叠态仍是一行，但 ×N 必须数出段数 ——
-// 这是"信息没丢、只是收起来"的唯一可见凭据。
 func TestThinkingMerge_AdjacentThinkingMergesIntoOneEntryCount(t *testing.T) {
 	m := newTestModel()
 	m = feedEvent(m, buildEvent("thinking", "director", "思考一"))
@@ -74,7 +60,6 @@ func TestThinkingMerge_AdjacentThinkingMergesIntoOneEntryCount(t *testing.T) {
 		t.Fatalf("logEntries = %d, want 1（相邻 thinking 必须合并）", n)
 	}
 	plain := thinkingTestBody(m)
-	// 行宽 = 视口内宽，preview 放得下时整段首行原样出现在同一行上。
 	if !strings.Contains(plain, "💭 ×3 │ 思考一") {
 		t.Errorf("折叠行应数出 3 段并只露首段\n%q", plain)
 	}
@@ -83,7 +68,6 @@ func TestThinkingMerge_AdjacentThinkingMergesIntoOneEntryCount(t *testing.T) {
 	}
 }
 
-// TestThinkingMerge_DifferentFromNotMerged 验证不同 from 的 thinking 不应合并（应显示 badge）。
 func TestThinkingMerge_DifferentFromNotMerged(t *testing.T) {
 	m := newTestModel()
 	m.anim = NewAnim(10)
@@ -102,8 +86,6 @@ func TestThinkingMerge_DifferentFromNotMerged(t *testing.T) {
 	}
 }
 
-// TestThinkingMerge_EmptyPartBetweenThinking 验证空 part（ai_stream 占位条目）
-// 不产生行：三条 thinking 各占一行，中间没有空行。
 func TestThinkingMerge_EmptyPartBetweenThinking(t *testing.T) {
 	m := newTestModel()
 	m.logEntries = []logEntry{
@@ -128,9 +110,6 @@ func TestThinkingMerge_EmptyPartBetweenThinking(t *testing.T) {
 	}
 }
 
-// TestThinkingMerge_BlankPartBetweenThinking 验证 thinking 之间穿插纯空白 ai_stream
-// 占位条目时正文不出现空行：事件驱动路径（chunk 累积成 "\n\n"、" "）与
-// TestThinkingMerge_EmptyPartBetweenThinking 的直接构造路径互补。
 func TestThinkingMerge_BlankPartBetweenThinking(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -163,7 +142,6 @@ func TestThinkingMerge_BlankPartBetweenThinking(t *testing.T) {
 	}
 }
 
-// TestThinkingMerge_DirectBlankPart 直接用构造路径验证排版块对空白 part 的处理。
 func TestThinkingMerge_DirectBlankPart(t *testing.T) {
 	m := newTestModel()
 	m.logEntries = []logEntry{
@@ -186,7 +164,6 @@ func TestThinkingMerge_DirectBlankPart(t *testing.T) {
 	}
 }
 
-// TestThinkingMerge_DirectSingleSpaceBlank 验证单个空格作为 ai_stream part 也被跳过。
 func TestThinkingMerge_DirectSingleSpaceBlank(t *testing.T) {
 	m := newTestModel()
 	m.logEntries = []logEntry{

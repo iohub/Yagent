@@ -9,8 +9,6 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// decodeProviderKey 用真正的 TOML 解码器验证写出的文件语法有效，
-// 并取出目标段里的那个键（读写往返验证）。
 func decodeProviderKey(t *testing.T, path, section, key string) string {
 	t.Helper()
 	var raw map[string]any
@@ -29,7 +27,6 @@ func decodeProviderKey(t *testing.T, path, section, key string) string {
 	return v
 }
 
-// writePersistConfig 写临时配置文件并返回其路径。
 func writePersistConfig(t *testing.T, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.toml")
@@ -39,22 +36,17 @@ func writePersistConfig(t *testing.T, content string) string {
 	return path
 }
 
-// TestPersistUseProvider 表驱动覆盖文本级精确更新的核心行为：
-// 每个用例同时断言 ① 全文除目标行外逐字节保留；② BurntSushi 可正常解码且
-// 值往返正确；③ 目录中无临时文件残留。
-//
-// 新 schema 里 provider 选择落在 [llm] use_provider 与 [llm.agents] / [llm.tools]
-// 两张 map 上；调用点仍可能传旧段落名（global.llm / agents.llm.x / tools.llm.x），
-// 那份换算单独由 TestPersistUseProvider_LegacySectionNames 守。
 func TestPersistUseProvider(t *testing.T) {
 	tests := []struct {
 		name     string
 		initial  string
 		section  string
 		provider string
-		want     string // 期望的完整文件内容
-		wantSec  string // 往返解码时查哪个段
-		wantKey  string // 往返解码时查哪个键
+		want     string
+
+		wantSec string
+
+		wantKey string
 	}{
 		{
 			name: "替换已有键_保留行内注释与等号空格",
@@ -212,7 +204,6 @@ name = "e1"
 			if got := string(data); got != tt.want {
 				t.Errorf("file content mismatch\n--- got ---\n%q\n--- want ---\n%q", got, tt.want)
 			}
-			// 读写往返：TOML 解码有效且目标值正确
 			var raw map[string]any
 			if _, err := toml.DecodeFile(path, &raw); err != nil {
 				t.Fatalf("written config is not valid TOML: %v", err)
@@ -230,7 +221,6 @@ name = "e1"
 					t.Errorf("decoded llm.%s.%s = %q, want %q", tt.wantKey, sub, v, tt.provider)
 				}
 			}
-			// 无临时文件残留
 			entries, err := os.ReadDir(filepath.Dir(path))
 			if err != nil {
 				t.Fatalf("read dir: %v", err)
@@ -244,9 +234,6 @@ name = "e1"
 	}
 }
 
-// TestPersistUseProvider_LegacySectionNames：internal/llm 的 PersistProviderChoice 与
-// TUI 引导页传的仍是旧段落名，它们必须被换算到新 schema 的位置，而不是写出一段
-// 已经没有人读的 [global.llm] / [agents.llm.x] / [tools.llm.x]。
 func TestPersistUseProvider_LegacySectionNames(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -294,8 +281,6 @@ func TestPersistUseProvider_LegacySectionNames(t *testing.T) {
 	}
 }
 
-// TestPersistUseProvider_NoTrailingNewline 源文件结尾无换行时，追加段前先补齐
-// 换行，保证新段不会被粘到上一行。
 func TestPersistUseProvider_NoTrailingNewline(t *testing.T) {
 	path := writePersistConfig(t, "[llm]\nuse_provider = \"openai\"")
 	if err := PersistUseProvider(path, "llm.tools.deepthinking", "localai"); err != nil {
@@ -308,7 +293,6 @@ func TestPersistUseProvider_NoTrailingNewline(t *testing.T) {
 	}
 }
 
-// TestPersistUseProvider_PreservesFileMode 原子写入后文件权限继承原文件。
 func TestPersistUseProvider_PreservesFileMode(t *testing.T) {
 	path := writePersistConfig(t, "[llm]\nuse_provider = \"openai\"\n")
 	if err := os.Chmod(path, 0o600); err != nil {
@@ -326,7 +310,6 @@ func TestPersistUseProvider_PreservesFileMode(t *testing.T) {
 	}
 }
 
-// TestPersistUseProvider_Errors 参数与文件错误应有明确报错。
 func TestPersistUseProvider_Errors(t *testing.T) {
 	if err := PersistUseProvider(filepath.Join(t.TempDir(), "c.toml"), "", "p"); err == nil {
 		t.Error("empty section should fail")
@@ -337,14 +320,11 @@ func TestPersistUseProvider_Errors(t *testing.T) {
 	if err := PersistUseProvider(filepath.Join(t.TempDir(), "c.toml"), "llm", "p"); err == nil {
 		t.Error("missing config file should fail")
 	}
-	// 认不出的段落必须报错而不是猜一个段落写进去。
 	if err := PersistUseProvider(writePersistConfig(t, "[llm]\n"), "wherever", "p"); err == nil {
 		t.Error("unknown section should fail")
 	}
 }
 
-// TestPersistRoutingMode 覆盖 [llm.routing] mode 键的写回：替换已有键、段缺失时追加、
-// 键缺失时插入，均验证结果可被 TOML 解码且 mode 值往返正确。
 func TestPersistRoutingMode(t *testing.T) {
 	tests := []struct {
 		name    string

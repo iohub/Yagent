@@ -8,20 +8,11 @@ import (
 	"time"
 )
 
-// delegate_total_timeout 的三态语义（P1-B）：
-//
-//	未配 / 0 → 回填 DefaultDelegateTotalTimeout（20m）
-//	正数     → 用配置值
-//	负值     → 显式禁用总上限（原样保留 + warn，会无限等待）
-//
-// 为什么默认不再是"不限"：执行期有 activity 心跳，idle 看门狗会被一直续期、永不触发，
-// 不设总上限的话一个"每轮都能推进但永不收尾"的子 Agent 可以无限占着一格并发槽。
 func TestDelegateTotalTimeoutDefault(t *testing.T) {
 	if DefaultDelegateTotalTimeout != 20*time.Minute {
 		t.Fatalf("DefaultDelegateTotalTimeout = %v, want 20m", DefaultDelegateTotalTimeout)
 	}
 
-	// 未配 → 默认 20m（键不写与写 0 是同一条路径：分析出来都是零值）。
 	for _, arm := range []struct {
 		name string
 		body string
@@ -38,7 +29,6 @@ func TestDelegateTotalTimeoutDefault(t *testing.T) {
 		}
 	}
 
-	// 显式正数 → 用配置值，不被默认覆盖。
 	explicit, err := LoadFromFile(writeCfg(t, twoProviders+"[agent]\ndelegate_total_timeout = \"7m\"\n"))
 	if err != nil {
 		t.Fatalf("load: %v", err)
@@ -47,8 +37,6 @@ func TestDelegateTotalTimeoutDefault(t *testing.T) {
 		t.Errorf("显式 delegate_total_timeout = %v, want 7m", got)
 	}
 
-	// 显式禁用：负值必须原样保留（0 已经表示"取默认 20m"了，钳成 0 等于静默加上限），
-	// 并且必须打一条 warn —— 无限等待会卡住一格并发槽，不能静默生效。
 	var buf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
@@ -70,8 +58,6 @@ func TestDelegateTotalTimeoutDefault(t *testing.T) {
 	}
 }
 
-// 默认的 20m 与派生 idle（max(10m, llm timeout+5m)）不冲突：默认 llm timeout 10m →
-// 派生 idle 15m < 20m，不该有"总上限先于空闲阈值触发"的告警。
 func TestDelegateTotalTimeoutDefaultDoesNotTripIdleWarning(t *testing.T) {
 	var buf bytes.Buffer
 	prev := slog.Default()

@@ -11,17 +11,6 @@ import (
 	"yagent/internal/config"
 )
 
-// tool_call 的 arguments 有两个边界会被写成"不能用的形状"：provider 压根不发
-// arguments（读回来是空串），以及截断/幻觉产出的非法 JSON 与字面量 null。
-// 这里的基线钉三件事：
-//  1. 读进来的空串补成 "{}"（与 engine_anthropic.go 的两处兜底对称）；
-//  2. 发出去的不可用参数折成 "{}"（网关收到 "arguments": "" 或 "input": null 直接 400，
-//     一次幻觉因此永久毒化上下文）；
-//  3. 交进来的 llm.Message 与 provider 原字节一个都不许改（AGENTS.md 硬约束 13：
-//     rollout 指纹与 llm 日志吃的是原字节）。
-
-// ---------- Layer 0：唯一判据 ----------
-
 func TestUsableToolArguments_Table(t *testing.T) {
 	cases := []struct {
 		name string
@@ -46,10 +35,6 @@ func TestUsableToolArguments_Table(t *testing.T) {
 	}
 }
 
-// ---------- Layer 1：OpenAI 响应侧空串兜底 ----------
-
-// 流式：provider 一个 arguments 分片都不发时，累加结果恒为空串。兜底必须在收尾装配
-// 处 —— 在分片 += 处补 "{}" 会被后续分片当前缀继续拼接。
 func TestOpenAIStream_EmptyArguments_BecomesEmptyObject(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -85,14 +70,11 @@ func TestOpenAIStream_EmptyArguments_BecomesEmptyObject(t *testing.T) {
 	if calls[0].ID != "call-1" || calls[0].Function.Name != "agent_exit" {
 		t.Errorf("tool_call = %+v, want id/name 来自首个分片", calls[0])
 	}
-	// 只补空串：有真实分片的调用必须原样拼回，不能被收尾兜底碰到。
 	if got := calls[1].Function.Arguments; got != `{"target_file":"a.go"}` {
 		t.Errorf("arguments = %q, want 跨分片拼接后的完整 JSON", got)
 	}
 }
 
-// 非流式：provider 省略 arguments 字段时同样是空串。非法 JSON 原样留着（诊断信息
-// 属于工具层与截断标记，不在读取侧抹掉）。
 func TestOpenAINonStream_EmptyArguments_BecomesEmptyObject(t *testing.T) {
 	srv, _ := newFakeLLM(t, func(capturedRequest) (int, string) {
 		return 200, `{"id":"c1","object":"chat.completion","model":"mimo-x","choices":[{"index":0,
@@ -124,9 +106,6 @@ func TestOpenAINonStream_EmptyArguments_BecomesEmptyObject(t *testing.T) {
 	}
 }
 
-// ---------- Layer 2：请求出口防毒化 ----------
-
-// firstToolCallArguments 从假服务捕获的请求体里取第一条 tool_call 的 arguments。
 func firstToolCallArguments(t *testing.T, body map[string]any) string {
 	t.Helper()
 	msgs, _ := body["messages"].([]any)
@@ -145,8 +124,6 @@ func firstToolCallArguments(t *testing.T, body map[string]any) string {
 	return ""
 }
 
-// 历史里的空/非法 arguments 经 resume 回放发出去时必须是个合法对象，
-// 而且交进来的那份 llm.Message 不能被改写（ToolCalls 与 history/rollout 共享底层数组）。
 func TestOpenAIRequest_InvalidArguments_SentAsEmptyObject_SourceUnchanged(t *testing.T) {
 	cases := []struct {
 		name string
@@ -179,11 +156,9 @@ func TestOpenAIRequest_InvalidArguments_SentAsEmptyObject_SourceUnchanged(t *tes
 				t.Fatalf("GenerateContent: %v", err)
 			}
 
-			// (a) 发出去的必须是空对象，不能是原样的空串/非法 JSON。
 			if out := firstToolCallArguments(t, got.Body); out != "{}" {
 				t.Errorf("请求体 arguments = %q, want {} —— 原样发出去会让网关 400 并永久毒化上下文", out)
 			}
-			// (b) 原字节未改写。
 			if still := messages[1].ToolCalls; len(still) != 1 {
 				t.Fatalf("源消息的 tool_calls 被规范化掉了: %+v", still)
 			}
@@ -194,8 +169,6 @@ func TestOpenAIRequest_InvalidArguments_SentAsEmptyObject_SourceUnchanged(t *tes
 	}
 }
 
-// Anthropic 请求侧：字面量 null 会 unmarshal 成功并留下 nil map，原样 marshal 就是
-// "input": null —— tool_use.input 必须是对象，一个空参数因此让整次请求 400。
 func TestAnthropicRequest_NullInput_SentAsEmptyObject(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 	messages := []Message{{
@@ -222,13 +195,11 @@ func TestAnthropicRequest_NullInput_SentAsEmptyObject(t *testing.T) {
 	if err := json.Unmarshal(blocks[0].Input, &input); err != nil || input == nil {
 		t.Errorf("tool_use.input 不是可用对象: %s (%v)", blocks[0].Input, err)
 	}
-	// 原字节不改写：与 OpenAI 出口同一套原则。
 	if got := messages[0].ToolCalls[0].Function.Arguments; got != "null" {
 		t.Errorf("provider 原字节被改写: %q, want null", got)
 	}
 }
 
-// 合法的 arguments 必须照旧原样进请求体（兜底不是"重写一切"）。
 func TestAnthropicRequest_ValidInput_SentVerbatim_SourceUnchanged(t *testing.T) {
 	e := anthropicEngine("http://127.0.0.1:1", config.LLMConfig{})
 	const args = `{"reason":"done"}`
@@ -258,12 +229,6 @@ func TestAnthropicRequest_ValidInput_SentVerbatim_SourceUnchanged(t *testing.T) 
 	}
 }
 
-// ---------- Layer 3：判据同形（internal/llm/AGENTS.md 硬约束 13）----------
-
-// ToolCallNote 决定"这条工具调用的回执要不要说明被截断"，Adapter.Call 决定"这份参数
-// 要不要折成裸字符串兜底"。两处必须是同一个判据：判据不一致时，"回执说明截断"会挂在
-// 一条生产永远不成立的条件上（旧写法用 unmarshal 是否报错，于是 "null" 在这里算完整、
-// 在工具层算可用，两边同时沉默）。这里不逐条枚举期望值，只钉"两侧永不分叉"。
 func TestToolCallNote_CriterionMatchesAdapterFallback(t *testing.T) {
 	raws := []string{
 		"",
@@ -279,7 +244,6 @@ func TestToolCallNote_CriterionMatchesAdapterFallback(t *testing.T) {
 	}
 	for _, raw := range raws {
 		t.Run(raw, func(t *testing.T) {
-			// 只有截断轮才轮到这条说明：产出条件本层不动，只统一判据。
 			cut := Choice{
 				FinishReason: FinishLength,
 				ToolCalls:    []ToolCall{{Function: FunctionCall{Name: "agent_exit", Arguments: raw}}},
@@ -288,7 +252,6 @@ func TestToolCallNote_CriterionMatchesAdapterFallback(t *testing.T) {
 			if usable := UsableToolArguments(raw); usable != (note == "") {
 				t.Errorf("arguments = %q: 可用 = %v, 无说明 = %v —— 判据分叉了", raw, usable, note == "")
 			}
-			// 非截断轮永远不该出现这条说明（那是工具层自己的错误）。
 			normal := Choice{FinishReason: FinishStop, ToolCalls: cut.ToolCalls}
 			if got := normal.ToolCallNote(normal.ToolCalls[0]); got != "" {
 				t.Errorf("非截断轮出现了截断说明: %q", got)

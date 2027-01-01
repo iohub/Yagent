@@ -40,7 +40,6 @@ func TestExtractThoughtBlocks_StripsTags(t *testing.T) {
 	}
 }
 
-// SplitThoughtBlocks 是展示层的拆分入口：块单独渲染成面板，正文去掉块后走 markdown。
 func TestSplitThoughtBlocks(t *testing.T) {
 	t.Run("no block keeps content untouched", func(t *testing.T) {
 		blocks, rest := SplitThoughtBlocks("just prose\nwith two lines")
@@ -194,7 +193,6 @@ func TestThoughtPlan_Validate(t *testing.T) {
 }
 
 func TestParseThoughtPlan_LegacyMarkdownIsEmpty(t *testing.T) {
-	// 旧 markdown 块无结构化 key，解析后应为空，供 TUI 走原文渲染兜底。
 	legacy := "## Thought & Plan\n### Thought Process\nI will read the file first."
 	tp := ParseThoughtPlan(legacy)
 	if !tp.Empty() {

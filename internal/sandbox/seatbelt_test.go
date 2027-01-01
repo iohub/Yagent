@@ -14,9 +14,6 @@ import (
 	"time"
 )
 
-// goldenPolicy 用**不存在**的绝对路径构造策略：golden 比对不能依赖本机磁盘状态，
-// 否则 EvalSymlinks 会把 /tmp 解析成 /private/tmp，期望值随环境漂移。
-// FSRead 里刻意放 Workspace —— 它必须出现在 file-read* 但不出现在 file-map-executable。
 func goldenPolicy() Policy {
 	return Policy{
 		Profile:   ProfileWorkspaceWrite,
@@ -27,11 +24,6 @@ func goldenPolicy() Policy {
 	}
 }
 
-// setDeniedReadRootsForTest 把读隔离的 deny 根目录表换成不存在的假路径。
-//
-// 真表是系统绝对路径（/Users、/home …），EvalSymlinks 会把 /home 解析成
-// /System/Volumes/Data/home，golden 期望值就会随机器漂移；真表本身由
-// TestDeniedReadRootsTable 钉住（不经过 EvalSymlinks）。
 func setDeniedReadRootsForTest(t *testing.T, roots []string) {
 	t.Helper()
 	prev := deniedReadRoots
@@ -39,8 +31,6 @@ func setDeniedReadRootsForTest(t *testing.T, roots []string) {
 	t.Cleanup(func() { deniedReadRoots = prev })
 }
 
-// wantGoldenProfile 是 compileSBPL 的原样输出。任何一段顺序、措辞或路径变化都会让它失败 ——
-// 这份字节稳定性是探针与两端对齐表的前提（顺序即语义：last-match-wins）。
 const wantGoldenProfile = `(version 1)
 (deny default (with message "yagent-sandbox"))
 (allow process-exec)
@@ -68,8 +58,6 @@ const wantGoldenProfile = `(version 1)
 `
 
 func TestSeatbeltProfileGolden(t *testing.T) {
-	// deny 根目录换成假路径：金样只钉模板结构，不钉系统路径表（后者见
-	// TestDeniedReadRootsTable）。
 	setDeniedReadRootsForTest(t, []string{"/yagent-golden/denyroot-b", "/yagent-golden/denyroot-a"})
 
 	pol := goldenPolicy()
@@ -85,9 +73,6 @@ func TestSeatbeltProfileGolden(t *testing.T) {
 	}
 }
 
-// 读隔离的 deny 根目录表就是缺省敏感路径的读保护来源（本机适配：读不能靠白名单）：
-// 敏感集（~/.ssh、~/.yagent/config）都在 /Users 下，所以 /Users 必须整根 deny，
-// firmlink 别名（/System/Volumes/Data/*）必须同时在表里，否则另一条路径写法绕得过去。
 func TestDeniedReadRootsTable(t *testing.T) {
 	want := []string{
 		"/Users", "/Volumes", "/Applications", "/cores",
@@ -106,11 +91,6 @@ func TestDeniedReadRootsTable(t *testing.T) {
 	}
 }
 
-// SBPL 是 last-match-wins：末尾 deny 块必须排在最后一个 (allow file-write* 之后并且是最后一段，
-// 否则 workspace 里恰好存在的 .ssh / .yagent 子目录会被 (allow file-write* <workspace>) 放行。
-//
-// 注意取 LastIndex：blanket 的 (deny file-write*) 在写段落开头（那是白名单结构的一部分），
-// 这里钉的是**最后**那条带路径的 deny。
 func TestSeatbeltProfileDenyLastMatchWins(t *testing.T) {
 	pol := goldenPolicy()
 	if err := pol.Normalize(); err != nil {
@@ -137,8 +117,6 @@ func TestSeatbeltProfileDenyLastMatchWins(t *testing.T) {
 	}
 }
 
-// 缺省无网络：Network=false 时 profile 里连 "network-" 字样都不该出现（(deny default) 之下即全拒）；
-// 只有显式 network = true 才追加三种 allow。
 func TestSeatbeltProfileNetworkAbsentByDefault(t *testing.T) {
 	pol := goldenPolicy()
 	if err := pol.Normalize(); err != nil {
@@ -165,18 +143,11 @@ func TestSeatbeltProfileNetworkAbsentByDefault(t *testing.T) {
 			t.Errorf("Network=true 时缺 %s:\n%s", want, profile)
 		}
 	}
-	// 加了网络段之后末尾 deny 仍然是最后一段（顺序不变）。
 	if tail := profile[strings.LastIndex(profile, "(deny file-write*"):]; strings.Contains(tail, "(allow") {
 		t.Errorf("网络段不该插到 deny 之后:\n%s", tail)
 	}
 }
 
-// 本机适配的结构闸门：读隔离是「未过滤全域放行 → 过滤式 deny 根 → 过滤式 re-allow FSRead」，
-// 三段顺序不能换。
-//
-// 为什么钉这个顺序：本机 macOS 26.4.1 的 sandbox-exec 在 (deny default) 下遇到过滤式规则就
-// SIGABRT（134），只有未过滤的 (allow file-read*) 排在前面才跑得动；deny 根必须排在
-// re-allow 之前，靠 last-match-wins 让 FSRead 里的路径从被 deny 的根里放回来。
 func TestSeatbeltProfileReadIsolationStructure(t *testing.T) {
 	pol := goldenPolicy()
 	if err := pol.Normalize(); err != nil {
@@ -206,8 +177,6 @@ func TestSeatbeltProfileReadIsolationStructure(t *testing.T) {
 		t.Errorf("(deny file-read* 必须排在过滤式 (allow file-read* 之前（otherwise re-allow 会被压掉）:\n%s", profile)
 	}
 
-	// FSRead 里的每一条都必须出现在 re-allow 那一行里（否则 workspace 被 /Users 或
-	// /private/var 的 deny 根挡住，工具全挂）。
 	lines := strings.Split(profile, "\n")
 	var reallowLine string
 	for _, ln := range lines {
@@ -224,7 +193,6 @@ func TestSeatbeltProfileReadIsolationStructure(t *testing.T) {
 			t.Errorf("re-allow 行缺 FSRead 路径 %s: %s", p, reallowLine)
 		}
 	}
-	// re-allow 行必须带 /dev 字面量（读 /dev/null 等）。
 	for _, dev := range []string{`(literal "/dev/null")`, `(literal "/dev/zero")`, `(literal "/dev/tty")`, `(literal "/dev/fd")`} {
 		if !strings.Contains(reallowLine, dev) {
 			t.Errorf("re-allow 行缺 %s: %s", dev, reallowLine)
@@ -232,8 +200,6 @@ func TestSeatbeltProfileReadIsolationStructure(t *testing.T) {
 	}
 }
 
-// deny 根目录表空了就等于把读隔离整体取消（读是全域放行的）：必须 fail-closed 拒绝编译，
-// 不能编译出一份"读什么都不拦"的 profile。
 func TestCompileSBPLRejectsEmptyDenyRoots(t *testing.T) {
 	setDeniedReadRootsForTest(t, nil)
 	pol := goldenPolicy()
@@ -245,8 +211,6 @@ func TestCompileSBPLRejectsEmptyDenyRoots(t *testing.T) {
 	}
 }
 
-// 路径转义：\ 与 " 必须转义，控制字符（含换行）直接报错 —— 那说明输入被污染了，
-// 拼进 profile 等于让外部输入改写策略本身。
 func TestEscapeSBPL(t *testing.T) {
 	cases := []struct {
 		in, want string
@@ -272,7 +236,6 @@ func TestEscapeSBPL(t *testing.T) {
 	}
 }
 
-// 含控制字符的路径必须让整份 profile 编译失败，而不是被转义进 SBPL。
 func TestCompileSBPLRejectsControlChars(t *testing.T) {
 	pol := goldenPolicy()
 	pol.FSWrite = append(pol.FSWrite, "/yagent-golden/bad\npath")
@@ -281,9 +244,6 @@ func TestCompileSBPLRejectsControlChars(t *testing.T) {
 	}
 }
 
-// Wrap 在 darwin 上的完整形状：Path 换成绝对路径的 sandbox-exec、Args 变成
-// [-p <SBPL> -- <原绝对 argv>]，env 按白名单清洗（passthrough 点名的名字抄回）。
-// 这条断言只有在真的是 seatbelt 后端时才成立，所以落在本文件而不是 wrap_test.go。
 func TestWrapRewritesArgvAndScrubsEnv(t *testing.T) {
 	cfg := defaultSandboxCfg()
 	cfg.EnvPassthrough = []string{"YAGENT_TEST_PASS"}
@@ -295,8 +255,6 @@ func TestWrapRewritesArgvAndScrubsEnv(t *testing.T) {
 	t.Setenv("YAGENT_TEST_PASS", "keep-me")
 	ws := t.TempDir()
 
-	// 策略按真实链路构造（缺省表 + [tools.sandbox]）：Wrap 拿到的是完整 Policy，
-	// 空 FSRead 的 Policy 不是调用方的用法。
 	pol, err := PolicyForWorkspace(ws)
 	if err != nil {
 		t.Fatalf("PolicyForWorkspace: %v", err)
@@ -343,8 +301,6 @@ func TestWrapRewritesArgvAndScrubsEnv(t *testing.T) {
 	}
 }
 
-// 真实探针在本机的结论只能是 TierOS 或 TierNone（不能 panic，也不能返回 Tier 之外的值）；
-// 这条用例不钉"必须是 TierOS"—— 探针失败是被支持的运行状态（fail-closed + min_tier=none）。
 func TestPlatformProbeIsWellFormed(t *testing.T) {
 	res := platformProbe()
 	if res.Tier != TierOS && res.Tier != TierNone {
@@ -355,8 +311,6 @@ func TestPlatformProbeIsWellFormed(t *testing.T) {
 	}
 }
 
-// 探针退出码的翻译就是逃生门指引：71（嵌套沙箱）与 134（窄 profile 回归）必须各自
-// 给出认得出来的文案，134 必须指到 [tools.sandbox] min_tier = "none"。
 func TestSeatbeltProbeFailureClassification(t *testing.T) {
 	nested := probeFailure(71, "", errors.New("exit status 71"))
 	if nested.Tier != TierNone || !strings.Contains(nested.Reason, "嵌套沙箱") {
@@ -379,7 +333,6 @@ func TestSeatbeltProbeFailureClassification(t *testing.T) {
 	}
 }
 
-// 被信号终止的进程 ExitCode() 返回 -1，必须换算成 128+signum 才能命中 134 分支。
 func TestExitCodeOfMapsSignalToShellCode(t *testing.T) {
 	err := exec.Command("bash", "-c", "kill -ABRT $$").Run()
 	if err == nil {
@@ -397,10 +350,6 @@ func TestExitCodeOfMapsSignalToShellCode(t *testing.T) {
 	}
 }
 
-// 本机适配的目标档位：新模板（deny-list 读隔离）下真实探针必须返回 TierOS。
-//
-// 这条用例**不跳过**：探针从 TierNone 变回 TierOS 正是这次改写的意义所在 ——
-// 若 macOS 更新又把 deny-default 收紧，这里该红，而不是静默退回 fail-closed。
 func TestDarwinProbeReturnsOSTier(t *testing.T) {
 	res := Probe()
 	if res.Tier != TierOS {
@@ -408,23 +357,16 @@ func TestDarwinProbeReturnsOSTier(t *testing.T) {
 	}
 }
 
-// shellQuoteArg 用单引号包住路径，内部单引号按 POSIX shell 的写法切开。
-// 探针路径里带 t.TempDir() 生成的段，不能靠字符串拼接碰运气。
 func shellQuoteArg(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
 }
 
-// runInSeatbelt 用给定 profile 跑一段 sh 脚本，返回合并输出与 error。
 func runInSeatbelt(t *testing.T, profile, script string) (string, error) {
 	t.Helper()
 	out, err := exec.Command(sandboxExecPath, "-p", profile, "/bin/sh", "-c", script).CombinedOutput()
 	return string(out), err
 }
 
-// 行为闸门（本机适配版的真实执行）：编译出的 profile 必须真的放行 workspace、拒掉 $HOME。
-//
-// 为什么必须有这条：golden 只钉文本，钉不住"这份文本在内核里到底拦了什么"；本机
-// sandbox-exec 的 134 回归与语义漂移都只有真跑才看得见。
 func TestSeatbeltProfileEnforcesPolicy(t *testing.T) {
 	if _, err := os.Stat(sandboxExecPath); err != nil {
 		t.Fatalf("%s 不可用: %v", sandboxExecPath, err)
@@ -444,7 +386,6 @@ func TestSeatbeltProfileEnforcesPolicy(t *testing.T) {
 		t.Fatalf("compileSBPL: %v", err)
 	}
 
-	// 探针文件名唯一化，避免与另一份并发的 yagent 撞车；结束时一律清掉。
 	suffix := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
 	homeReadProbe := filepath.Join(home, "yagent-sandbox-read-probe-"+suffix)
 	homeWriteProbe := filepath.Join(home, "yagent-sandbox-write-probe-"+suffix)
@@ -458,7 +399,6 @@ func TestSeatbeltProfileEnforcesPolicy(t *testing.T) {
 
 	wsFile := filepath.Join(ws, "ws-probe.txt")
 
-	// a) 写 workspace 内文件 → 成功。
 	if out, err := runInSeatbelt(t, profile, "echo hi > "+shellQuoteArg(wsFile)); err != nil {
 		t.Fatalf("写 workspace 内文件应成功，却失败: %v\n%s", err, out)
 	}
@@ -466,7 +406,6 @@ func TestSeatbeltProfileEnforcesPolicy(t *testing.T) {
 		t.Fatalf("workspace 内文件没写进去（err=%v data=%q）", err, data)
 	}
 
-	// b) 写 $HOME 下唯一探针文件 → 失败，且文件不落地。
 	if out, err := runInSeatbelt(t, profile, "echo hi > "+shellQuoteArg(homeWriteProbe)); err == nil {
 		t.Errorf("写 $HOME 下文件应被拒，却成功:\n%s", out)
 	}
@@ -475,12 +414,10 @@ func TestSeatbeltProfileEnforcesPolicy(t *testing.T) {
 		t.Errorf("$HOME 下竟然生成了文件 %s —— 写白名单失效", homeWriteProbe)
 	}
 
-	// c) 读 $HOME 下预置的探针文件 → 失败（读隔离由 deny 根 /Users 承担）。
 	if out, err := runInSeatbelt(t, profile, "cat "+shellQuoteArg(homeReadProbe)); err == nil {
 		t.Errorf("读 $HOME 下文件应被拒，却成功:\n%s", out)
 	}
 
-	// d) 系统只读路径仍可读（/etc/hosts；不在就退回 /usr/bin/true）。
 	sysRead := ""
 	for _, cand := range []string{"/etc/hosts", "/private/etc/hosts", "/usr/bin/true"} {
 		if _, err := os.Stat(cand); err == nil {
@@ -495,7 +432,6 @@ func TestSeatbeltProfileEnforcesPolicy(t *testing.T) {
 		t.Errorf("读系统文件 %s 应成功，却失败: %v\n%s", sysRead, err, out)
 	}
 
-	// e) 读 workspace 内文件 → 成功（re-allow 段把 workspace 从 deny 根里放回来了）。
 	if out, err := runInSeatbelt(t, profile, "cat "+shellQuoteArg(wsFile)); err != nil {
 		t.Errorf("读 workspace 内文件应成功，却失败: %v\n%s", err, out)
 	}

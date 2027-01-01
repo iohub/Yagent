@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// existsAll 是 ArtifactInfoFn 的测试替身：所有 id 都存在，体积 1234。
 func existsAll(id string) (string, int, bool) {
 	return "artifact summary for " + id, 1234, true
 }
@@ -59,8 +58,6 @@ func TestResolveRefsDedup(t *testing.T) {
 	}
 }
 
-// refs 必须真的被 MaxRefs 截断：20 个**互不相同**的 ref 只留前 BudgetMaxRefs 个。
-// （以前用 20 个完全相同的 ref，去重后必然只剩 1 条，任何上限都能"通过"。）
 func TestResolveRefsMaxLimit(t *testing.T) {
 	refs := make([]string, BudgetMaxRefs*2)
 	for i := range refs {
@@ -74,7 +71,6 @@ func TestResolveRefsMaxLimit(t *testing.T) {
 	if len(pack.Entries) != BudgetMaxRefs {
 		t.Errorf("entries = %d, want exactly the cap %d", len(pack.Entries), BudgetMaxRefs)
 	}
-	// 被截掉的是尾部，不是头部——顺序即优先级。
 	if got := pack.Entries[len(pack.Entries)-1].Ref; got != refs[BudgetMaxRefs-1][len("artifact:"):] {
 		t.Errorf("last kept entry = %q, want the %d-th ref (%q)", got, BudgetMaxRefs, refs[BudgetMaxRefs-1])
 	}
@@ -97,7 +93,6 @@ func TestResolveRefsUnresolved(t *testing.T) {
 func TestResolveRefsAgentRef(t *testing.T) {
 	t.Setenv("YAGENT_NOTES_ROOT", t.TempDir())
 
-	// fixture 必须用真实目录名 repo_agent：以前写 "repo" 恰好掩盖了生产侧的命名不对称。
 	for i := 0; i < 5; i++ {
 		WriteNote(NoteInput{
 			BoardID: "board", Agent: "repo_agent", Task: "t", Summary: "s", Body: "body text", Status: "ok",
@@ -122,7 +117,6 @@ func TestResolveRefsAgentRef(t *testing.T) {
 	}
 }
 
-// agent:repo 与 agent:repo_agent 必须命中同一批便签（别名归一）。
 func TestResolveRefsAgentNameAlias(t *testing.T) {
 	t.Setenv("YAGENT_NOTES_ROOT", t.TempDir())
 	for i := 0; i < 3; i++ {
@@ -148,7 +142,6 @@ func TestResolveRefsAgentNameAlias(t *testing.T) {
 	}
 }
 
-// 名字彻底对不上时必须上报 unresolved —— 静默返回空 pack 正是本次要修的缺陷。
 func TestResolveRefsAgentRefMissingReportsUnresolved(t *testing.T) {
 	t.Setenv("YAGENT_NOTES_ROOT", t.TempDir())
 	WriteNote(NoteInput{BoardID: "board", Agent: "repo_agent", Summary: "s", Body: "b", Status: "ok"})
@@ -183,7 +176,6 @@ func TestAgentNameCandidates(t *testing.T) {
 	}
 }
 
-// 截断分支必须给出节选正文（以前是"截断即只剩 200 字符摘要"，等于什么都没给）。
 func TestContextPackBudgetTruncationKeepsExcerpt(t *testing.T) {
 	t.Setenv("YAGENT_NOTES_ROOT", t.TempDir())
 
@@ -207,7 +199,6 @@ func TestContextPackBudgetTruncationKeepsExcerpt(t *testing.T) {
 	if runeLen(entry.Body) > BudgetNoteInline {
 		t.Errorf("excerpt over budget: %d runes", runeLen(entry.Body))
 	}
-	// 没有 handoff 的便签走头尾摘录，所以结尾必须可见。
 	if !strings.Contains(entry.Body, "真正的结论在最后一行") {
 		t.Errorf("tail lost from excerpt:\n%s", entry.Body)
 	}
@@ -216,7 +207,6 @@ func TestContextPackBudgetTruncationKeepsExcerpt(t *testing.T) {
 	}
 }
 
-// 有合规 handoff 时，节选来自 handoff 而不是头尾摘录。
 func TestContextPackUsesHandoffWhenAvailable(t *testing.T) {
 	t.Setenv("YAGENT_NOTES_ROOT", t.TempDir())
 
@@ -290,7 +280,6 @@ func TestContextPackArtifactEntryCarriesInfo(t *testing.T) {
 	if e.Kind != EntryArtifact {
 		t.Errorf("entry kind = %q, want %q", e.Kind, EntryArtifact)
 	}
-	// 以前 Size 恒为 0，渲染出 "(0 chars)"，等于让子 Agent 盲调 read_artifact。
 	if e.Size != 1234 {
 		t.Errorf("Size = %d, want the artifact's real char count", e.Size)
 	}
@@ -324,7 +313,6 @@ func TestContextPackText(t *testing.T) {
 	pack := ResolveRefs("board", []string{"note:" + noteRef, "artifact:art_999"}, existsAll, ResolveOptions{})
 	text := pack.Text()
 
-	// 表头只要求"第一行是一段标题"——具体措辞给人读，没有代码解析。
 	firstLine := text
 	if i := strings.IndexByte(text, '\n'); i >= 0 {
 		firstLine = text[:i]
@@ -375,7 +363,6 @@ func TestHeadTailExcerpt(t *testing.T) {
 	if got := headTailExcerpt(s, 0); got != "" {
 		t.Errorf("zero budget → %q, want empty", got)
 	}
-	// 极小预算不能 panic，也不能吐出超长内容。
 	if got := headTailExcerpt(s, 3); runeLen(got) > 8 {
 		t.Errorf("tiny budget produced %d runes: %q", runeLen(got), got)
 	}

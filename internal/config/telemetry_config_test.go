@@ -8,13 +8,10 @@ import (
 	"yagent/internal/telemetry"
 )
 
-// telemetryContentSection 拼出 [telemetry] 段（minimalConfig 的 extraSection 参数用）。
 func telemetryContentSection(content string) string {
 	return "\n[telemetry]\ncontent = " + content + "\n"
 }
 
-// TestNormalizeTelemetry 直接对 raw 层断言归一化口径：只认 off | ref | full
-// （trim + 小写），非法/未写一律 ""（= 交给 telemetry 包回落 env / 默认 off）。
 func TestNormalizeTelemetry(t *testing.T) {
 	str := func(s string) *string { return &s }
 
@@ -44,12 +41,9 @@ func TestNormalizeTelemetry(t *testing.T) {
 	}
 }
 
-// TestLoadFromFile_TelemetryContentAbsent：老配置（没有 [telemetry] 段）= 未显式设置 →
-// 必须清掉运行期覆盖，让内容级别回落到 env / 默认 off。
 func TestLoadFromFile_TelemetryContentAbsent(t *testing.T) {
 	t.Cleanup(telemetry.ResetContentMode)
 	t.Setenv("YAGENT_TELEMETRY_CONTENT", "off")
-	// 先造一个「上一个配置设过 full」的脏状态。
 	telemetry.SetContentMode(telemetry.ContentFull)
 
 	cfg, err := LoadFromFile(minimalConfig(t, ""))
@@ -64,7 +58,6 @@ func TestLoadFromFile_TelemetryContentAbsent(t *testing.T) {
 	}
 }
 
-// TestLoadFromFile_TelemetryContentValid：[telemetry] content 显式合法 → 盖过 env。
 func TestLoadFromFile_TelemetryContentValid(t *testing.T) {
 	t.Cleanup(telemetry.ResetContentMode)
 	t.Setenv("YAGENT_TELEMETRY_CONTENT", "off")
@@ -81,7 +74,6 @@ func TestLoadFromFile_TelemetryContentValid(t *testing.T) {
 	}
 }
 
-// TestLoadFromFile_TelemetryContentInvalid：非法值按未设置处理，不能悄悄变成 full。
 func TestLoadFromFile_TelemetryContentInvalid(t *testing.T) {
 	t.Cleanup(telemetry.ResetContentMode)
 	t.Setenv("YAGENT_TELEMETRY_CONTENT", "off")
@@ -99,8 +91,6 @@ func TestLoadFromFile_TelemetryContentInvalid(t *testing.T) {
 	}
 }
 
-// TestPersistTelemetryContent_CreatesSection：段不存在 → 文件末尾追加 [telemetry] 段，
-// 原有内容逐字节保留。
 func TestPersistTelemetryContent_CreatesSection(t *testing.T) {
 	initial := "[llm]\nuse_provider = \"p\"\n\n# 手写注释不能被丢\n[agent]\nyolo_mode = \"off\"\n"
 	path := writePersistConfig(t, initial)
@@ -125,8 +115,6 @@ func TestPersistTelemetryContent_CreatesSection(t *testing.T) {
 	}
 }
 
-// TestPersistTelemetryContent_ReplacesExisting：段与键已存在 → 只替换键的值，
-// 段内注释与其它行不动。
 func TestPersistTelemetryContent_ReplacesExisting(t *testing.T) {
 	initial := "[llm]\nuse_provider = \"p\"\n\n" +
 		"# trace 正文档位：off | ref | full\n" +
@@ -158,7 +146,6 @@ func TestPersistTelemetryContent_ReplacesExisting(t *testing.T) {
 	}
 }
 
-// TestPersistTelemetryContent_InvalidMode：非法档位必须报错且不动文件。
 func TestPersistTelemetryContent_InvalidMode(t *testing.T) {
 	initial := "[llm]\nuse_provider = \"p\"\n"
 	path := writePersistConfig(t, initial)
@@ -177,8 +164,6 @@ func TestPersistTelemetryContent_InvalidMode(t *testing.T) {
 	}
 }
 
-// TestPersistTelemetryContent_RoundTripThroughLoadFromFile：写回再加载 → 运行期 override
-// 跟着走（TUI 的「space 保存」路径就是这两步）。
 func TestPersistTelemetryContent_RoundTripThroughLoadFromFile(t *testing.T) {
 	t.Cleanup(telemetry.ResetContentMode)
 	t.Setenv("YAGENT_TELEMETRY_CONTENT", "off")

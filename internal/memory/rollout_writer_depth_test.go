@@ -1,15 +1,7 @@
 package memory
 
-// rollout_writer_depth_test.go — yagent.rollout.queue.depth 的 hermetic 闸门（设计文档 §8）。
 //
-// 这条 gauge 的语义是「队列上限 256 的当下占用」，它是**直接的用户可感卡顿来源**：队列满了
-// 生产者就地阻塞（背压），rollout 是 /resume 唯一的事实来源，一条都不能丢，所以不能像事件总线
-// 那样丢了再计数 —— 只能上报深度。用例钉住两件事：
-//   ① 入队之后上报的是入队**当下**的深度（1、2，不是容量）；
-//   ② 上报是纯观测，背压语义不变（这里不碰写循环，只造收件箱那半边）。
 //
-// 遥测是进程级单例：本包没有 TestMain 关掉默认模式，所以用例自己 Init（显式字段优先于 env）、
-// 用完 Shutdown，再读本地 jsonl 里的 metric 行。
 
 import (
 	"context"
@@ -30,8 +22,6 @@ func TestEnqueueReportsRolloutQueueDepthGauge(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = telemetry.Shutdown(context.Background()) })
 
-	// 只造收件箱那半边：enqueueLocked 不碰 file/buf，quit/loopDone 保持打开，所以两条都
-	// 确定走「入队」分支（而不是 quit / 写循环已退出的分支）。
 	w := &RolloutWriter{
 		enabled:  true,
 		q:        make(chan rolloutJob, rolloutQueueSize),
@@ -56,7 +46,6 @@ func TestEnqueueReportsRolloutQueueDepthGauge(t *testing.T) {
 	}
 }
 
-// readMemoryTelemetryLines 逐行解析 dir 下全部 *.jsonl（读之前必须先 Shutdown flush）。
 func readMemoryTelemetryLines(t *testing.T, dir string) []map[string]any {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
@@ -86,7 +75,6 @@ func readMemoryTelemetryLines(t *testing.T, dir string) []map[string]any {
 	return out
 }
 
-// memoryGaugeValues 按落盘顺序取出某个指标的全部取值（gauge 每次 set 一行）。
 func memoryGaugeValues(t *testing.T, lines []map[string]any, name string) []float64 {
 	t.Helper()
 	var out []float64

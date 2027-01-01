@@ -8,8 +8,6 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// testModelOptions 取自真实配置形态：provider 名长短不一、模型名带 org 前缀、
-// 上下文窗口从 128k 到 1M，另有一个目录查不到（Context=0）的私有模型。
 func testModelOptions(n int) []ModelOption {
 	base := []ModelOption{
 		{Provider: "autodl_glm53flash", Model: "GLM-5.3-flash", Context: 516000},
@@ -32,7 +30,6 @@ func testModelOptions(n int) []ModelOption {
 	return opts
 }
 
-// TestModelSelectDialog_ShowsContextSize 每行都应带上上下文窗口列，未知的显示 "-"。
 func TestModelSelectDialog_ShowsContextSize(t *testing.T) {
 	d := NewModelSelectDialog(testModelOptions(9), "")
 	d.SetBounds(120, 30)
@@ -43,21 +40,15 @@ func TestModelSelectDialog_ShowsContextSize(t *testing.T) {
 			t.Errorf("rendered dialog missing %q\n%s", want, out)
 		}
 	}
-	// Context=0 的私有模型显示占位符 "-" 而不是空白，保证列对齐。
-	// 不能对整段 View() 断言 Contains("-") —— 提示行里的 "1-9 jump" 自带连字符，恒为真。
-	// 该行 provider/model 名（private_endpoint / my-custom-llm-v2）共含 3 个连字符，
-	// 第 4 个只能来自 context 占位符（截断省略号用 "…"，不贡献 "-"）。
 	privateRow := lineContaining(out, "my-custom-llm-v2")
 	if strings.Count(privateRow, "-") < 4 {
 		t.Errorf("unknown context should render as \"-\", got %q", privateRow)
 	}
-	// 未指定当前 provider 时不应出现 ACTIVE 标记
 	if strings.Contains(out, "ACTIVE") {
 		t.Errorf("no active provider configured, badge should be absent\n%s", out)
 	}
 }
 
-// TestModelSelectDialog_InitialCursorOnActive 打开时游标应落在当前生效的 provider 上。
 func TestModelSelectDialog_InitialCursorOnActive(t *testing.T) {
 	d := NewModelSelectDialog(testModelOptions(9), "qn_glm51")
 	if d.cursor != 4 {
@@ -68,16 +59,11 @@ func TestModelSelectDialog_InitialCursorOnActive(t *testing.T) {
 		t.Error("active provider should carry the ACTIVE badge")
 	}
 
-	// 未知 provider 时回落到首行
 	if got := NewModelSelectDialog(testModelOptions(9), "nope").cursor; got != 0 {
 		t.Errorf("cursor for unknown provider = %d, want 0", got)
 	}
 }
 
-// TestModelSelectDialog_ScrollWindowMath 只钉共享契约表达不了的那一层：
-// listRows()/scrollWindow() 的窗口算术（listDialog 接口不含这两个方法，
-// 契约文件只能从 View() 的可见性侧覆盖）。游标行可见、"more" 提示、
-// 终端尺寸矩阵等可观察行为由 select_dialog_contract_test.go 统一覆盖。
 func TestModelSelectDialog_ScrollWindowMath(t *testing.T) {
 	const count = 20
 	d := NewModelSelectDialog(testModelOptions(count), "")
@@ -91,7 +77,6 @@ func TestModelSelectDialog_ScrollWindowMath(t *testing.T) {
 		t.Error("listRows() showMore = false, want true for a clipped list")
 	}
 
-	// 游标移到末行：窗口应贴到列表尾部，即 [count-rows, count)
 	for i := 0; i < count-1; i++ {
 		d.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	}
@@ -119,7 +104,6 @@ func TestEllipsize(t *testing.T) {
 		{"abcdefgh", 6, "abc…gh"},
 		{"abc", 0, ""},
 		{"", 3, "   "},
-		// 同前缀名在窄列下必须仍可区分（中间省略保留尾部）
 		{"siliconflow_ds4_flash", 15, "silicon…4_flash"},
 		{"siliconflow_dsv32", 15, "silicon…w_dsv32"},
 	}
@@ -134,11 +118,9 @@ func TestEllipsize(t *testing.T) {
 }
 
 func TestAllocateColumns(t *testing.T) {
-	// 自然宽度放得下时原样返回
 	if p, m := allocateColumns(60, 20, 30); p != 20 || m != 30 {
 		t.Errorf("allocateColumns(60,20,30) = %d,%d want 20,30", p, m)
 	}
-	// 放不下时按 2:3 分配且不溢出总宽
 	p, m := allocateColumns(50, 80, 80)
 	if p+m > 50 {
 		t.Errorf("allocateColumns(50,80,80) = %d,%d exceeds 50", p, m)
@@ -148,8 +130,6 @@ func TestAllocateColumns(t *testing.T) {
 	}
 }
 
-// TestModelSelectDialog_PersistFlag 空格确认置位 Persist（永久切换语义，写回
-// config.toml）；Enter / 数字直选 / Esc 取消保持 false（仅临时切换）。
 func TestModelSelectDialog_PersistFlag(t *testing.T) {
 	newDialog := func() *ModelSelectDialog {
 		d := NewModelSelectDialog(testModelOptions(9), "")
@@ -193,12 +173,6 @@ func TestModelSelectDialog_PersistFlag(t *testing.T) {
 	})
 }
 
-// TestModelDialogHint 提示条的新契约（内核在 common.HintBar，见 dialogHint 的头注）：
-// ① 宽终端里该说的都要说到；② 任何宽度下结果**不超过预算**（旧的三级梯子在最窄一级
-// 会返回一个 19 列的字符串，而 innerWidth 可能只有 12 —— 它不是"缩短"，是溢出）；
-// ③ 第一段（esc）永远活着；④ 段落要么整段在、要么整段没有。
-// modelHintSegments 是 modelDialogHint 允许出现的整段集合（新增一段必须同时登记在这里，
-// 否则这条断言就退化成恒真）。
 var modelHintSegments = map[string]bool{
 	"esc cancel": true, "⏎ select": true, "space save": true,
 	"1-9 jump": true, "j/k ↑/↓ move": true, "esc": true,
@@ -225,7 +199,6 @@ func TestModelDialogHint(t *testing.T) {
 		if budget >= 11 && !strings.HasPrefix(plain, "esc") {
 			t.Errorf("budget=%d: 第一段不再是 esc → %q", budget, plain)
 		}
-		// 真正的不变量：每一段要么整段在、要么整段没有（半截按键会让人去按一个不存在的键）。
 		for _, seg := range strings.Split(plain, " · ") {
 			if !modelHintSegments[seg] {
 				t.Errorf("budget=%d: 出现没有整段声明过的提示段 %q → %q", budget, seg, plain)

@@ -43,7 +43,6 @@ func TestRenderSnapshot_BudgetTruncatesWithHint(t *testing.T) {
 		if i > 0 {
 			sb.WriteString(",")
 		}
-		// 文本必须各不相同，否则会被去重收敛掉，测不到预算截断
 		fmt.Fprintf(&sb, `{"ref":"e%d","kind":"link","text":"Item %d %s"}`, i+1, i, strings.Repeat("x", 40))
 	}
 	sb.WriteString(`]}`)

@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// writeNoteFileAt 用真实编码器在指定 stem 落一张便签。
-// 手写 stem 是为了让"最新优先"的断言不依赖 WriteNote 里的 time.Now。
 func writeNoteFileAt(t *testing.T, boardID, agent, stem string, note Note) {
 	t.Helper()
 	note.Version = noteSchemaVersion
@@ -63,7 +61,6 @@ func TestBuildIndexNewestFirstAndCap(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
-	// 1 行表头 + 3 条便签 + 1 行尾巴。
 	if len(lines) != 5 {
 		t.Fatalf("lines = %d, want 5:\n%s", len(lines), text)
 	}
@@ -73,7 +70,6 @@ func TestBuildIndexNewestFirstAndCap(t *testing.T) {
 	if !strings.Contains(lines[1], "结论 4") {
 		t.Errorf("conclusion missing from newest line: %q", lines[1])
 	}
-	// MaxNotes=3 ⇒ 列出最新的三条（stems[4]、stems[3]、stems[2]），最旧两条被隐藏。
 	for _, hidden := range []string{stems[0], stems[1]} {
 		if strings.Contains(text, hidden) {
 			t.Errorf("note %q is older than MaxNotes and must not be listed:\n%s", hidden, text)
@@ -82,7 +78,6 @@ func TestBuildIndexNewestFirstAndCap(t *testing.T) {
 	if !strings.Contains(text, stems[2]) {
 		t.Errorf("the third-newest note should still be listed: %q", stems[2])
 	}
-	// 尾巴只要求"存在且报出被隐藏的数量"——措辞是给人读的，没有任何代码解析它。
 	if !strings.HasPrefix(lines[4], "[") || !strings.Contains(lines[4], "2") {
 		t.Errorf("want a bracketed footer reporting 2 hidden notes, got: %q", lines[4])
 	}
@@ -121,8 +116,6 @@ func TestBuildIndexSkipsUnreadableNotes(t *testing.T) {
 	if !strings.Contains(text, "好的那条") {
 		t.Errorf("readable note missing:\n%s", text)
 	}
-	// 坏文件必须被"说出来"，而不是静默消失：结构 = 表头 + 幸存便签 + 一行说明。
-	// 说明里的措辞没有任何代码解析，所以只查它存在并报出了数量。
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	if len(lines) != 3 {
 		t.Fatalf("lines = %d, want 3 (header + 1 listed note + footer):\n%s", len(lines), text)
@@ -142,12 +135,10 @@ func TestBuildIndexEmptyAndValve(t *testing.T) {
 
 	writeNoteFileAt(t, "b1", "repo_agent", "20261013T000001Z_aaaa", Note{Summary: "s", Body: "正文"})
 
-	// index_max_notes = 0 是应急阀门：语义必须是"关掉"，不是"用默认"。
 	if text, total, err := BuildIndex("b1", IndexOptions{MaxNotes: 0}); err != nil || text != "" || total != 0 {
 		t.Errorf("valve 0 → (%q,%d,%v), want (\"\",0,nil)", text, total, err)
 	}
 
-	// <0 走默认值。
 	if text, _, err := BuildIndex("b1", IndexOptions{MaxNotes: -1}); err != nil || !strings.Contains(text, "repo_agent/") {
 		t.Errorf("negative → (%q, %v), want default-sized index", text, err)
 	}

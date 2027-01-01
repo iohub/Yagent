@@ -1,7 +1,5 @@
 package messaging
 
-// envelope_test.go — C5 的信封闸门：序号、委派坐标、以及"丢了要能数出来"。
-
 import (
 	"context"
 	"sync"
@@ -13,7 +11,7 @@ type collectConsumer struct {
 	id    string
 	mu    sync.Mutex
 	got   []*Event
-	block chan struct{} // 非 nil 时 Consume 会等它，用来制造满载
+	block chan struct{}
 }
 
 func (c *collectConsumer) Consume(_ context.Context, e *Event) error {
@@ -34,7 +32,6 @@ func (c *collectConsumer) snapshot() []*Event {
 	return append([]*Event(nil), c.got...)
 }
 
-// 序号严格递增且不留洞：这是"界面少了字"第一次变成一个可以量化的问题。
 func TestDispatcherStampsMonotonicSeq(t *testing.T) {
 	d := NewDispatcher(DefaultDispatcherOptions())
 	consumer := &collectConsumer{id: "collector"}
@@ -59,8 +56,6 @@ func TestDispatcherStampsMonotonicSeq(t *testing.T) {
 	}
 }
 
-// 绑定的视图与母体共享同一个 dispatcher：任务切换时换的是 dispatcher，
-// 如果 ForDelegation 拷走了指针，已绑定的那份会一直发往旧 dispatcher —— 事件静默消失。
 func TestForDelegationSharesDispatcherWithParent(t *testing.T) {
 	first := NewDispatcher(DefaultDispatcherOptions())
 	second := NewDispatcher(DefaultDispatcherOptions())
@@ -83,7 +78,6 @@ func TestForDelegationSharesDispatcherWithParent(t *testing.T) {
 		t.Errorf("DelegationID = %q, want call_7", e.DelegationID)
 	}
 
-	// 换 dispatcher 之后，同一个绑定视图必须跟着走。
 	pub.SetDispatcher(second)
 	if err := bound.PublishWithMetadata("ai_response", "y", "coding", map[string]interface{}{"k": 1}); err != nil {
 		t.Fatalf("publish after swap: %v", err)
@@ -94,7 +88,6 @@ func TestForDelegationSharesDispatcherWithParent(t *testing.T) {
 	if e := colB.snapshot()[0]; e.DelegationID != "call_7" {
 		t.Errorf("换手后 DelegationID 丢了：%q, want call_7", e.DelegationID)
 	}
-	// 序号是按 dispatcher 计的，新 dispatcher 从 1 开始
 	if e := colB.snapshot()[0]; e.Seq != 1 {
 		t.Errorf("新 dispatcher 的 Seq = %d, want 1", e.Seq)
 	}
@@ -103,7 +96,6 @@ func TestForDelegationSharesDispatcherWithParent(t *testing.T) {
 	second.Shutdown()
 }
 
-// 空坐标时 ForDelegation 返回自己，不制造一层没有意义的包装。
 func TestForDelegationEmptyIsIdentity(t *testing.T) {
 	pub := NewMessagePublisher(NewDispatcher(DefaultDispatcherOptions()))
 	if pub.ForDelegation("") != pub {
@@ -111,14 +103,11 @@ func TestForDelegationEmptyIsIdentity(t *testing.T) {
 	}
 }
 
-// 满载丢弃必须能被数出来：并行委派后 ai_chunk 翻倍，丢字是设计内行为，
-// 但"丢了"不能是没有痕迹的事。
 func TestDroppedCountsOverflow(t *testing.T) {
 	d := NewDispatcher(DispatcherOptions{BufferSize: 1, MaxRetries: 3})
 	blocked := &collectConsumer{id: "slow", block: make(chan struct{})}
 	d.Subscribe(blocked)
 
-	// 第一条被 Consume 卡住，后续把 1 格队列塞满后开始丢。
 	for i := 0; i < 20; i++ {
 		_ = d.Publish(&Event{Type: EventType("ai_chunk"), Source: "coding"})
 	}

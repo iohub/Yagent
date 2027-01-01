@@ -24,8 +24,6 @@ func deferredSurface(t *testing.T, budget int) *tools.Surface {
 	})
 }
 
-// TestSurface_DefersColdTools 是 deferred schema 的主路径：
-// Cold 工具不在每步声明里，而是出现在目录中，取回后才进入声明。
 func TestSurface_DefersColdTools(t *testing.T) {
 	s := deferredSurface(t, 0)
 
@@ -57,7 +55,6 @@ func TestSurface_DefersColdTools(t *testing.T) {
 	}
 }
 
-// 所有冷工具都取回后，目录与 load_tool 一起消失 —— 不能留一个空工具在那儿。
 func TestSurface_DropsLoadToolWhenCatalogEmptied(t *testing.T) {
 	s := deferredSurface(t, 0)
 	var cold []string
@@ -80,8 +77,6 @@ func TestSurface_DropsLoadToolWhenCatalogEmptied(t *testing.T) {
 	}
 }
 
-// 模型跳过 load_tool 直接调冷工具时，工具面必须报 ColdKnown 而不是 Unknown，
-// 执行循环据此"先 teach 一次"，而不是把一次正常调用变成死路。
 func TestSurface_LookupStates(t *testing.T) {
 	s := deferredSurface(t, 0)
 
@@ -97,7 +92,6 @@ func TestSurface_LookupStates(t *testing.T) {
 	if _, state := s.Lookup("totally_made_up"); state != tools.StateUnknown {
 		t.Errorf("未注册名字 state = %v, want Unknown", state)
 	}
-	// 取回后同一工具转 Ready。
 	if _, err := s.Materialize([]string{"deepthinking"}); err != nil {
 		t.Fatalf("Materialize: %v", err)
 	}
@@ -106,8 +100,6 @@ func TestSurface_LookupStates(t *testing.T) {
 	}
 }
 
-// 关掉 deferred 就是整体退回历史行为：所有工具都带完整声明，没有目录也没有 load_tool。
-// 这是留给排障的开关，必须有测试保证它真的等价。
 func TestSurface_DeferredDisabledIsLegacyBehavior(t *testing.T) {
 	s := tools.NewSurface(toolspec.ProfileCoding, codingDeps(), tools.SurfaceOptions{})
 	for _, name := range s.Names() {
@@ -126,8 +118,6 @@ func TestSurface_DeferredDisabledIsLegacyBehavior(t *testing.T) {
 	}
 }
 
-// Materialize 是 append-only：取回过的工具不能被重新藏起来。
-// 工具列表来回抖动会让 provider 端前缀缓存整段失效，比多带几个声明更贵。
 func TestSurface_MaterializeIsAppendOnly(t *testing.T) {
 	s := deferredSurface(t, 0)
 	if _, err := s.Materialize([]string{"design"}); err != nil {
@@ -145,7 +135,6 @@ func TestSurface_MaterializeIsAppendOnly(t *testing.T) {
 	}
 }
 
-// 未知名字不报错而是回吐可用清单：LLM 拼错工具名时应当能自纠。
 func TestSurface_MaterializeUnknownNames(t *testing.T) {
 	s := deferredSurface(t, 0)
 	out, err := s.Materialize([]string{"nope"})
@@ -160,7 +149,6 @@ func TestSurface_MaterializeUnknownNames(t *testing.T) {
 	}
 }
 
-// 预算降级：预算极紧时把 Warm 工具降成 Cold，但绝不碰 Hot。
 func TestSurface_BudgetDemotesWarmOnly(t *testing.T) {
 	before := tools.NewSurface(toolspec.ProfileCoding, codingDeps(), tools.SurfaceOptions{Deferred: true})
 	warm := map[string]bool{}
@@ -170,11 +158,10 @@ func TestSurface_BudgetDemotesWarmOnly(t *testing.T) {
 		}
 	}
 	if len(warm) == 0 {
-		// 画像里一个 Warm 工具都没有，降级路径就没人覆盖了 —— 静默跳过比失败更糟。
 		t.Fatal("ProfileCoding 里没有 Warm 工具：本测试失去意义，请更新 fixture 或删除它")
 	}
 
-	after := deferredSurface(t, 1) // 1 token 预算，必然触发降级
+	after := deferredSurface(t, 1)
 
 	demoted := 0
 	for name := range warm {
@@ -189,13 +176,11 @@ func TestSurface_BudgetDemotesWarmOnly(t *testing.T) {
 		t.Errorf("预算=1 时没有任何 Warm 工具被降级（Warm 共 %d 个）", len(warm))
 	}
 
-	// 降级只动 Warm：原本 Hot 的必须还是 Hot。
 	for _, name := range after.Names() {
 		if before.Tier(name) != toolspec.Hot && after.Tier(name) == toolspec.Hot {
 			t.Errorf("%s 从 %v 被提到 Hot，不该发生", name, before.Tier(name))
 		}
 	}
-	// 流程控制与元工具必须仍是 Hot。
 	for _, name := range []string{"agent_exit", "ask_user_for_help", "load_tool", "run_bash"} {
 		if after.Tier(name) != toolspec.Hot {
 			t.Errorf("%s 被降级成 %v：收尾/写操作工具不能依赖额外一次往返", name, after.Tier(name))
@@ -203,11 +188,6 @@ func TestSurface_BudgetDemotesWarmOnly(t *testing.T) {
 	}
 }
 
-// 依赖缺失的工具被跳过并带上原因，而不是注册一个调用即 panic 的适配器。
-//
-// 注意链接可见性：Spec 靠各包的 init() 自注册，所以本文件（package tools_test）
-// 只看得见 tools 包注册的那批。git_checkpoint_*/read_note/delegate_* 由 agents 包
-// 注册，它们的跳过路径在 internal/agents/registry_gate_test.go 里覆盖。
 func TestSurface_SkipsUnboundTools(t *testing.T) {
 	deps := codingDeps()
 	deps.Design = nil
@@ -231,14 +211,11 @@ func TestSurface_SkipsUnboundTools(t *testing.T) {
 	if reason := skipped["semantic_search"]; !strings.Contains(reason, "codeseek") {
 		t.Errorf("跳过原因应说明缺什么，得到 %q", reason)
 	}
-	// 被跳过的工具在画像里仍然是能力匹配对象，所以必须能在 Lookup 里被识别为 Unknown，
-	// 否则执行循环会把"没装配"当成"模型幻觉"来纠正。
 	if _, state := s.Lookup("semantic_search"); state != tools.StateUnknown {
 		t.Errorf("未装配的工具 state = %v, want Unknown", state)
 	}
 }
 
-// FullYolo 在注册期摘掉 ask_user_for_help（历史上由 6 个 Agent 各自判断）。
 func TestSurface_FullYoloRemovesAskUser(t *testing.T) {
 	deps := codingDeps()
 	deps.FullYolo = true
@@ -250,8 +227,6 @@ func TestSurface_FullYoloRemovesAskUser(t *testing.T) {
 	}
 }
 
-// 运行期追加（Meta 的 Custom Agent）：立即可执行，且下一步就对模型可见。
-// 这修掉了"本回合注册、下一回合才看得见"的老限制。
 func TestSurface_AddIsVisibleNextStep(t *testing.T) {
 	s := deferredSurface(t, 0)
 	spec := &toolspec.Spec{
@@ -273,14 +248,12 @@ func TestSurface_AddIsVisibleNextStep(t *testing.T) {
 	if state != tools.StateReady || ad == nil {
 		t.Errorf("追加的工具应可执行，得到 state=%v ad=%v", state, ad != nil)
 	}
-	// 重复 Add 同名工具必须被拒绝并记录，而不是悄悄换掉正在使用的执行器。
 	dup := s.Add(spec)
 	if len(dup) != 1 || dup[0].Name != spec.Name {
 		t.Errorf("重复 Add 应记录 1 个跳过项，得到 %v", dup)
 	}
 }
 
-// 并发 Materialize 与并发 Defs 不能撕坏内部缓存（执行循环里工具可能并行跑）。
 func TestSurface_ConcurrentMaterializeAndDefs(t *testing.T) {
 	s := deferredSurface(t, 0)
 	cold := []string{"design", "deepthinking", "print_dir_tree", "query_call_graph", "query_code_skeleton"}
@@ -306,7 +279,6 @@ func TestSurface_ConcurrentMaterializeAndDefs(t *testing.T) {
 	wg.Wait()
 }
 
-// Resume 恢复：已取回的冷工具不该再付一次 load_tool。
 func TestSurface_RestoreMaterialized(t *testing.T) {
 	s := deferredSurface(t, 0)
 	if hasDef(t, s, "design") {
@@ -335,10 +307,6 @@ func noopToolFunc(_ context.Context, _ map[string]interface{}) (interface{}, err
 	return "ok", nil
 }
 
-// NewSurfaceFromAdapters 是 C3 之后测试唯一的工具面入口。它必须让执行循环问出与生产
-// 同一份答案 —— 尤其是"这个工具只读吗"（并行准入）与"这个名字有没有"。
-// 保留一条测试专用的第二载体（旧的 ExecutorConfig.Adapters）正是"测试全绿而生产不并行"
-// 那种不对称的温床，见 docs/structured-concurrency-design.md R1。
 func TestSurfaceFromAdapters_ReportsWhatTheLoopAsks(t *testing.T) {
 	ro := tools.NewAdapter("ro_search", "只读搜索", noopToolFunc).WithReadOnly(true)
 	rw := tools.NewAdapter("write_file", "可写", noopToolFunc)
@@ -371,12 +339,10 @@ func TestSurfaceFromAdapters_ReportsWhatTheLoopAsks(t *testing.T) {
 	if len(defs) != 2 {
 		t.Fatalf("声明数 = %d, want 2", len(defs))
 	}
-	// 按名排序：provider 端的 prompt 前缀缓存依赖它。
 	if defs[0].Function.Name != "ro_search" || defs[1].Function.Name != "write_file" {
 		t.Errorf("声明顺序 = [%s %s], want 按名排序",
 			defs[0].Function.Name, defs[1].Function.Name)
 	}
-	// load_tool 只在有待取回的冷工具时才出现；这里一个都没有。
 	for _, d := range defs {
 		if d.Function.Name == "load_tool" {
 			t.Error("没有冷工具却声明了 load_tool")
@@ -390,7 +356,6 @@ func TestSurfaceFromAdapters_ReportsWhatTheLoopAsks(t *testing.T) {
 	}
 }
 
-// 空工具面是合法形状（有些 Agent 就是没有工具，或测试只关心 LLM 侧行为）。
 func TestSurfaceFromAdapters_EmptyIsUsable(t *testing.T) {
 	s := tools.NewSurfaceFromAdapters("chat", nil)
 	if len(s.Defs()) != 0 {

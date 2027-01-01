@@ -28,7 +28,6 @@ func TestStore_PutLoadRoundTrip(t *testing.T) {
 	if len(h1) != 64 {
 		t.Errorf("hash 长度 = %d, want 64（sha256 hex）", len(h1))
 	}
-	// hash 必须稳定：同一份 IR 两次得到同一个主键。
 	h2, err := plasma.HashBundle(b)
 	if err != nil || h2 != h1 {
 		t.Errorf("HashBundle 不稳定: %s vs %s (%v)", h1, h2, err)
@@ -48,7 +47,6 @@ func TestStore_PutLoadRoundTrip(t *testing.T) {
 	}
 }
 
-// 不可变：同一个 {name,hash} 再 Put 不得覆盖（夹具与 bundle 一经落盘即不可变）。
 func TestStore_PutIsIdempotent(t *testing.T) {
 	s, root := newStore(t)
 	b := cleanBundle()
@@ -61,7 +59,6 @@ func TestStore_PutIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 第二次带一份"看起来更高"的报告，也不能覆盖已有目录。
 	h2, err := s.Put(b, &plasma.Report{Grade: plasma.GradePromoted})
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +75,6 @@ func TestStore_PutIsIdempotent(t *testing.T) {
 	}
 }
 
-// 改夹具 ⇒ 新 hash ⇒ 新目录 ⇒ grade 从 provisional 重新开始（不继承）。
 func TestStore_FixtureChangeStartsFreshGrade(t *testing.T) {
 	s, _ := newStore(t)
 	b := cleanBundle()
@@ -90,7 +86,6 @@ func TestStore_FixtureChangeStartsFreshGrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 模拟"这个版本已经升到 promoted"
 	if err := s.Promote(b.Name, h1); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +109,6 @@ func TestStore_FixtureChangeStartsFreshGrade(t *testing.T) {
 	}
 }
 
-// 出题谱系分离：同一 lineage 自己出题自己考（Goodhart）→ store 拒收。
 func TestStore_RejectsSameLineageFixtures(t *testing.T) {
 	s, _ := newStore(t)
 	b := cleanBundle()
@@ -127,18 +121,12 @@ func TestStore_RejectsSameLineageFixtures(t *testing.T) {
 		t.Fatalf("同谱系出题应被拒，得到 %v", err)
 	}
 
-	// provenance 为空也不行：无法证明分离就拒收。
 	b.Fixtures.Provenance.Lineage = ""
 	if _, err := s.Put(b, nil); !errors.Is(err, plasma.ErrFixtureProvenance) {
 		t.Fatalf("空 provenance 应被拒，得到 %v", err)
 	}
 }
 
-// 夹具不可变（ADR-5 第一条防线）：同 hash 目录里已有 bundle.json 且字节不一致 ⇒ 拒写。
-//
-// hash 是"归一化 IR 的 sha256"，落盘的是 MarshalIndent 的字节；两者正常同源，
-// 但一旦有人在中间做了归一化行为变更（或手改了那目录），"hash 相同"就不再等价于
-// "内容相同"。此处的复现方式就是后者：磁盘被改过一个字节，而内存里的 b 没动。
 func TestStore_RejectsBundleThatDiffersUnderSameHash(t *testing.T) {
 	s, root := newStore(t)
 	b := cleanBundle()
@@ -151,8 +139,6 @@ func TestStore_RejectsBundleThatDiffersUnderSameHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 仍然合法 JSON，只是字节与本次要写的不一致（比"改坏文件"更接近真实事故：
-	// 有人在同目录里手改了一个字段值）。
 	mutated := strings.Replace(string(onDisk), "{", "{ ", 1)
 	if mutated == string(onDisk) {
 		t.Fatal("改写没有生效，用例前提不成立")
@@ -168,7 +154,6 @@ func TestStore_RejectsBundleThatDiffersUnderSameHash(t *testing.T) {
 	}
 }
 
-// 磁盘被改一个字节 ⇒ 加载期 hash 校验失败（防篡改）。
 func TestStore_DetectsTampering(t *testing.T) {
 	s, root := newStore(t)
 	b := cleanBundle()
@@ -181,10 +166,10 @@ func TestStore_DetectsTampering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 改一个字节（把 name 里的一个字母换掉，保持 JSON 合法）
 	tampered := []byte(string(raw))
 	for i := range tampered {
-		if tampered[i] == 's' { // security_auditor 的首字母
+		if tampered[i] == 's' {
+
 			tampered[i] = 'x'
 			break
 		}
@@ -221,7 +206,6 @@ func TestStore_ListIsSortedAndPromoteMovesPointer(t *testing.T) {
 			t.Errorf("List[%d] = %q, want %q（必须字典序，前缀缓存靠它）", i, e.Name, want[i])
 		}
 	}
-	// Promote 到一个新的 hash（这里用另一个 name 的目录不存在，应报错）
 	if err := s.Promote("alpha_agent", "deadbeef"); err == nil {
 		t.Error("promote 到不存在的 hash 应报错")
 	}
@@ -230,7 +214,6 @@ func TestStore_ListIsSortedAndPromoteMovesPointer(t *testing.T) {
 	}
 }
 
-// 升级批准按 hash 记：新 hash 没有这条记录，批准自然失效。
 func TestStore_EscalationApprovalIsPerHash(t *testing.T) {
 	s, _ := newStore(t)
 	b := cleanBundle()
@@ -245,7 +228,6 @@ func TestStore_EscalationApprovalIsPerHash(t *testing.T) {
 	if !meta1.EscalationApproved {
 		t.Error("批准没落盘")
 	}
-	// 改一个字节产生新 hash：批准不得继承。
 	b.Prompt.System += "\nBe careful."
 	h2, err := s.Put(b, nil)
 	if err != nil {
@@ -265,15 +247,14 @@ func TestStore_GCRemovesUnreferencedOldDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.Prompt.System += "\nv2"
-	h2, err := s.Put(b, nil) // index 现在指向 h2，h1 变成孤儿
+	h2, err := s.Put(b, nil)
+
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 未到期：不删
 	if n, err := s.GC(time.Now(), time.Hour); err != nil || n != 0 {
 		t.Fatalf("未到期不该删: n=%d err=%v", n, err)
 	}
-	// 把孤儿目录的 mtime 推老
 	old := time.Now().Add(-48 * time.Hour)
 	if err := os.Chtimes(filepath.Join(root, b.Name, h1), old, old); err != nil {
 		t.Fatal(err)
@@ -291,14 +272,11 @@ func TestStore_GCRemovesUnreferencedOldDirs(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, b.Name, h2, "bundle.json")); err != nil {
 		t.Error("被 index 指向的目录被误删了")
 	}
-	// ttl=0 是"不清理"
 	if n, err := s.GC(time.Now(), 0); err != nil || n != 0 {
 		t.Errorf("ttl=0 时不该清理: n=%d err=%v", n, err)
 	}
 }
 
-// SetGrade 是 promote 的唯一写口。三条都必须钉住：写完能读回、hash 不存在时报错、
-// 写完 index.json 仍可解析（原子写的意义）。
 func TestStore_SetGrade(t *testing.T) {
 	s, root := newStore(t)
 	b := cleanBundle()
@@ -316,8 +294,6 @@ func TestStore_SetGrade(t *testing.T) {
 		t.Errorf("grade = %q, want promoted", meta.Grade)
 	}
 
-	// 不存在的 hash：必须报错，且不能顺手建出目录（否则 store 里会多一份
-	// 没有 bundle.json 的幽灵条目，而 List 只读 index、看不见它）。
 	missing := filepath.Join(root, b.Name, "deadbeef")
 	if err := s.SetGrade(b.Name, "deadbeef", plasma.GradePromoted); err == nil {
 		t.Error("对不存在的 hash 调 SetGrade 却成功了")
@@ -326,7 +302,6 @@ func TestStore_SetGrade(t *testing.T) {
 		t.Error("SetGrade 为不存在的 hash 建了目录")
 	}
 
-	// 非法档位必须被拒（空串尤其危险：它会静默把 grade 清空）。
 	if err := s.SetGrade(b.Name, h, plasma.Grade("")); err == nil {
 		t.Error("SetGrade 接受了空档位")
 	}
@@ -336,7 +311,6 @@ func TestStore_SetGrade(t *testing.T) {
 		t.Errorf("失败的 SetGrade 改了 grade: %q", meta.Grade)
 	}
 
-	// 原子写：index.json 仍是合法 JSON 且仍指向这个 hash。
 	raw, err := os.ReadFile(filepath.Join(root, "index.json"))
 	if err != nil {
 		t.Fatalf("读 index.json: %v", err)

@@ -11,11 +11,6 @@ import (
 	"yagent/internal/config"
 )
 
-// FallbackEngine 是"主模型挂了自动换一家"的唯一实现。它的失败模式很难看穿：
-// 顺序错了会先打贵的/慢的那家；过滤漏了自引用会让同一个 provider 被连打两次；
-// 全部失败时若丢掉原始错误，排障就只剩一句 "failed"。
-
-// stubEngine 是可编排的假引擎，自带调用计数。
 type stubEngine struct {
 	name  string
 	model string
@@ -51,19 +46,19 @@ func failing(model string, err error) *stubEngine {
 	return &stubEngine{name: model, model: model, err: err}
 }
 
-// 顺序与过滤：权重降序、剔除不存在的 provider、剔除与主引擎同名的自引用。
-// NewFallbackEngine 是这些规则唯一的成型点，配错不会有任何运行期报错。
 func TestNewFallbackEngineFiltersAndOrders(t *testing.T) {
 	primary := &stubEngine{name: "primary", model: "p", resp: okResp("p")}
 	all := map[string]config.ProviderConfig{
 		"cheap":  {Model: "cheap-model", APIBaseURL: "http://127.0.0.1:1", APIKey: "k"},
 		"strong": {Model: "strong-model", APIBaseURL: "http://127.0.0.1:1", APIKey: "k"},
-		"main":   {Model: "p", APIBaseURL: "http://127.0.0.1:1", APIKey: "k"}, // 与主引擎同名
+		"main":   {Model: "p", APIBaseURL: "http://127.0.0.1:1", APIKey: "k"},
 	}
 	cfgs := []config.FallbackProvider{
 		{Provider: "cheap", Weight: 1},
-		{Provider: "ghost", Weight: 9}, // 配置里没有这家
-		{Provider: "main", Weight: 8},  // 自引用
+		{Provider: "ghost", Weight: 9},
+
+		{Provider: "main", Weight: 8},
+
 		{Provider: "strong", Weight: 5},
 	}
 
@@ -80,15 +75,11 @@ func TestNewFallbackEngineFiltersAndOrders(t *testing.T) {
 		t.Errorf("Model() = %q, want 报主引擎的模型名（TUI 用它显示当前模型）", fe.Model())
 	}
 
-	// 每家 fallback 引擎都按 FallbackMaxRetries 单独配置，不能沿用主引擎的 5 次。
-	// 主引擎挂掉后再让每家重试 5 次，一次调用能拖到几分钟。
 	if len(fe.fallbacks) != 2 {
 		t.Fatalf("fallbacks = %d 家, want 2", len(fe.fallbacks))
 	}
 }
 
-// 全部候选都被过滤掉时，工具面里就没有 fallback：主引擎一挂必须给出
-// "没配可用 fallback" 的错误，而不是回落到主引擎再打一遍。
 func TestFallbackEngineNoUsableFallbacks(t *testing.T) {
 	all := map[string]config.ProviderConfig{"main": {Model: "p"}}
 	fe := NewFallbackEngine(failing("primary", errors.New("主引擎 503")), "main",
@@ -171,7 +162,6 @@ func TestFallbackEngine_GenerateContent(t *testing.T) {
 			t.Fatal("全部失败却返回成功")
 		}
 		msg := err.Error()
-		// 排障要同时看到主引擎为什么挂、以及最后一家为什么挂。
 		if !strings.Contains(msg, "主引擎 503") || !strings.Contains(msg, "第二家 429") {
 			t.Errorf("err = %q, want 同时包含主引擎与最后一个 fallback 的错误", msg)
 		}
@@ -245,7 +235,6 @@ func TestFallbackEngine_GenerateContent(t *testing.T) {
 	})
 }
 
-// captureEngine 记录收到的入参，用来验证透传不被吃掉。
 type captureEngine struct {
 	resp *Response
 	sink func([]Message, []ToolDef, *CallOptions)
@@ -286,8 +275,6 @@ func (e *trackingEngine) GenerateContent(context.Context, []Message, []ToolDef, 
 	return nil, errors.New("不该被调用")
 }
 
-// NewEngine 按 api_format 分派 —— 这条路径也被 fallback 复用，
-// 认不出协议时"配了 anthropic 却发 OpenAI 形状"会表现为每次调用 400。
 func TestNewEngineDispatch(t *testing.T) {
 	cases := []struct {
 		apiFormat string

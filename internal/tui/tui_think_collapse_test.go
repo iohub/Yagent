@@ -7,10 +7,7 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// ── 思考折叠闸门（docs/thinking-collapse-design.md §7）───────────────────────
 //
-// 折叠态是正文的默认形态，所以这里的每一条都在钉"少占行不许以丢内容为代价"：
-// 行数由 thinkDetailOpen 决定，内容永远完整，读全文的路是 alt+h 与 ctrl+g。
 
 const collapseLongThought = "<thought>\n" +
 	"goal: Analyze request and delegate coding\n" +
@@ -30,8 +27,6 @@ func feedThinkingRun(m *model, agent string, paras int) *model {
 	return m
 }
 
-// TestThinkingCollapse_OneLinePerEntry：折叠态每个 thinking 条目恰好一行，
-// 且行宽不超过视口内宽（宽度矩阵）。
 func TestThinkingCollapse_OneLinePerEntry(t *testing.T) {
 	for _, width := range []int{30, 60, 100, 240} {
 		m := newTestModel()
@@ -61,8 +56,6 @@ func TestThinkingCollapse_OneLinePerEntry(t *testing.T) {
 	}
 }
 
-// TestThinkingCollapse_ExpandedShowsFullText：展开态全文可见（无省略号），
-// 段号连续，行宽不越内宽。
 func TestThinkingCollapse_ExpandedShowsFullText(t *testing.T) {
 	m := newTestModel()
 	m = feedThinkingRun(m, "coding", 4)
@@ -92,7 +85,6 @@ func TestThinkingCollapse_ExpandedShowsFullText(t *testing.T) {
 		w.rebuildContentCache()
 		w.toggleThinkDetail()
 		for i, l := range strings.Split(thinkingTestBody(w), "\n") {
-			// 正文落在 viewport 的 Padding(0,1) 之内，预算是内宽。
 			if got := lipgloss.Width(l); got > width-2 {
 				t.Errorf("width=%d line %d: %d > 内宽 %d", width, i, got, width-2)
 			}
@@ -100,8 +92,6 @@ func TestThinkingCollapse_ExpandedShowsFullText(t *testing.T) {
 	}
 }
 
-// TestThinkToggle_RoundTripKeepsScroll：切换改变行数、切回逐字复原，
-// 且贴底的窗口仍然贴底。
 func TestThinkToggle_RoundTripKeepsScroll(t *testing.T) {
 	m := newTestModel()
 	m = feedThinkingRun(m, "coding", 3)
@@ -132,9 +122,6 @@ func TestThinkToggle_RoundTripKeepsScroll(t *testing.T) {
 	}
 }
 
-// TestThoughtPanelNeverCollapses：thought 块恒是那块圆角面板，**不参与** alt+h 折叠 ——
-// 它是交付物的一部分而不是过程噪音。两种旗标取值下渲染结果必须逐字相同，
-// 且都含面板边框与字段标签（哪天有人再把单行形态加回来，这条先红）。
 func TestThoughtPanelNeverCollapses(t *testing.T) {
 	m := newTestModel()
 	e := &logEntry{eventType: "ai_response", from: "director", content: collapseLongThought}
@@ -160,8 +147,6 @@ func TestThoughtPanelNeverCollapses(t *testing.T) {
 	}
 }
 
-// TestAgentSeparatorFitsInnerWidth：agent 分隔行必须按视口内宽排（Padding(0,1) 之内），
-// 多出的 2 列会把整块正文顶宽并被 viewport 折出去。
 func TestAgentSeparatorFitsInnerWidth(t *testing.T) {
 	for _, width := range []int{40, 80, 100, 240} {
 		m := newTestModel()

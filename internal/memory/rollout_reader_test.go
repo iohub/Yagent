@@ -1,7 +1,5 @@
 package memory
 
-// fixture 一律写入 t.TempDir()，手写 rollout JSONL 行（时间戳合法格式，行序模拟 executor 的写入顺序）。
-
 import (
 	"encoding/json"
 	"errors"
@@ -47,7 +45,6 @@ func rrAssistantItem(id, text string) string {
 	return `{"type":"message","role":"assistant","id":"` + id + `","content":[{"type":"output_text","text":"` + text + `"}]}`
 }
 
-// args 为内联 JSON 字符串内容。
 func rrCallItem(callID, name, argsJSONStr string) string {
 	return `{"type":"function_call","id":"fc_` + callID + `","call_id":"` + callID + `","name":"` + name + `","namespace":"","arguments":"` + argsJSONStr + `"}`
 }
@@ -56,7 +53,6 @@ func rrCallItemNS(callID, name, namespace, argsJSONStr string) string {
 	return `{"type":"function_call","id":"fc_` + callID + `","call_id":"` + callID + `","name":"` + name + `","namespace":"` + namespace + `","arguments":"` + argsJSONStr + `"}`
 }
 
-// outputRaw 按真实 rollout 形态双重编码为 JSON 字符串后放入 output 字段。
 func rrCallOutItem(callID, outputRaw string) string {
 	encoded, _ := json.Marshal(outputRaw)
 	return `{"type":"function_call_output","call_id":"` + callID + `","output":` + string(encoded) + `}`
@@ -80,7 +76,6 @@ func writeRolloutFixture(t *testing.T, name string, lines []string) string {
 	return path
 }
 
-// assertRolloutPairingInvariant 校验恢复出的对话满足 tool 配对不变式：每条 tool 消息之前必须存在包含其 call_id 的 assistant ToolCalls，且每条 assistant ToolCall 其后（到下一条非 tool 消息之前）必须有对应 tool 消息。
 func assertRolloutPairingInvariant(t *testing.T, mem *ConversationMemory) {
 	t.Helper()
 	msgs := mem.ToMessages()
@@ -136,7 +131,6 @@ func TestReadRolloutMemory_Table(t *testing.T) {
 
 	cases := []rolloutCase{
 		{
-			// event_msg/world_state/turn_context 均不进消息
 			name: "user_assistant_roundtrip",
 			lines: baseLines(
 				rrLine(rrTs2, "turn_context", rrTurnCtx("test-model", "/repo")),
@@ -178,7 +172,6 @@ func TestReadRolloutMemory_Table(t *testing.T) {
 			},
 		},
 		{
-			// exit_code/duration 落 Metadata；多部件 fallback 见后续 case
 			name: "single_call_pairing_nested_output",
 			lines: baseLines(
 				rrLine(rrTs3, "response_item", rrUserItem("u1", "read it")),
@@ -219,7 +212,6 @@ func TestReadRolloutMemory_Table(t *testing.T) {
 			},
 		},
 		{
-			// 输出顺序保留
 			name: "multi_call_same_assistant",
 			lines: baseLines(
 				rrLine(rrTs3, "response_item", rrAssistantItem("a1", "running batch")),
@@ -233,7 +225,6 @@ func TestReadRolloutMemory_Table(t *testing.T) {
 				if err != nil {
 					t.Fatalf("unexpected err: %v", err)
 				}
-				// 丢弃的"call 无前导 assistant"不存在：A(c1,c2) 挂同一条。
 				if len(mem.Snapshot()) != 3 {
 					t.Fatalf("messages = %d, want 3: %+v", len(mem.Snapshot()), mem.Snapshot())
 				}
@@ -248,7 +239,6 @@ func TestReadRolloutMemory_Table(t *testing.T) {
 			},
 		},
 		{
-			// → 合成空 assistant，且不计入 SyntheticOutputs
 			name: "call_without_leading_assistant",
 			lines: baseLines(
 				rrLine(rrTs3, "response_item", rrCallItem("c1", "solo_tool", `{}`)),
@@ -276,7 +266,6 @@ func TestReadRolloutMemory_Table(t *testing.T) {
 			},
 		},
 		{
-			// 文件尾悬空 call → 合成 tool 占位，SyntheticOutputs==1
 			name: "dangling_call_at_eof",
 			lines: baseLines(
 				rrLine(rrTs3, "response_item", rrUserItem("u1", "go")),
@@ -331,7 +320,6 @@ func TestReadRolloutMemory_Table(t *testing.T) {
 			},
 		},
 		{
-			// 同一 call_id 多条输出 → **保留最后一条**（原位覆盖，与 llm 侧 map 语义一致）
 			name: "duplicate_output_keep_last",
 			lines: baseLines(
 				rrLine(rrTs3, "response_item", rrAssistantItem("a1", "call")),
@@ -360,7 +348,6 @@ func TestReadRolloutMemory_Table(t *testing.T) {
 			},
 		},
 		{
-			// 覆盖窗口只在同一个 call 组内：不钉这条，last-wins 会退化成全局 last-wins，一个属于第 5 轮的结果就能改写第 1 轮的 output。
 			name: "duplicate_after_group_close_is_orphan",
 			lines: baseLines(
 				rrLine(rrTs3, "response_item", rrAssistantItem("a1", "call")),
@@ -499,7 +486,6 @@ func TestReadRolloutMemory_Table(t *testing.T) {
 			},
 		},
 		{
-			// 存 Metadata，不污染 name
 			name: "tool_namespace_metadata",
 			lines: baseLines(
 				rrLine(rrTs3, "response_item", rrAssistantItem("a1", "with ns")),
@@ -536,7 +522,8 @@ func TestReadRolloutMemory_Table(t *testing.T) {
 				if info.Model != "model-m2" || info.CWD != "/repo2" {
 					t.Fatalf("info = %+v", info)
 				}
-				if len(mem.Snapshot()) != 1 { // turn_context 不进消息
+				if len(mem.Snapshot()) != 1 {
+
 					t.Fatalf("messages = %+v", mem.Snapshot())
 				}
 			},
@@ -584,7 +571,6 @@ func TestReadRolloutMemory_CompactedModes(t *testing.T) {
 		rrLine(rrTs6, "response_item", rrAssistantItem("a2", "after-answer")),
 	}
 
-	// CompactionFull：全部恢复（超集）
 	pathFull := writeRolloutFixture(t, "compacted-full.jsonl", lines)
 	memFull, _, err := ReadRolloutMemory(pathFull, DefaultRolloutReadOptions())
 	if err != nil {
@@ -598,7 +584,6 @@ func TestReadRolloutMemory_CompactedModes(t *testing.T) {
 	}
 	assertRolloutPairingInvariant(t, memFull)
 
-	// CompactionSummaryTail：summary 注入 System，仅转换其后条目
 	optsTail := DefaultRolloutReadOptions()
 	optsTail.Compaction = CompactionSummaryTail
 	pathTail := writeRolloutFixture(t, "compacted-tail.jsonl", lines)
@@ -618,7 +603,6 @@ func TestReadRolloutMemory_CompactedModes(t *testing.T) {
 	}
 	assertRolloutPairingInvariant(t, memTail)
 
-	// tail 且 compacted 后无消息 → 仅剩 System 摘要（不报零消息错误，也不 panic）
 	lines2 := lines[:4]
 	pathTail2 := writeRolloutFixture(t, "compacted-tail-2.jsonl", lines2)
 	memTail2, _, err2 := ReadRolloutMemory(pathTail2, optsTail)
@@ -631,7 +615,6 @@ func TestReadRolloutMemory_CompactedModes(t *testing.T) {
 }
 
 func TestReadRolloutMemory_MaxMessagesTailKeep(t *testing.T) {
-	// 3 轮完整 call→out（6 条消息），上限 4 → 保留 [A2,T2,A3,T3]，配对仍完整
 	var lines []string
 	lines = append(lines, rrLine(rrTs1, "session_meta", rrMeta("sess-1", "/repo", "main")))
 	tsSeq := []string{rrTs1, rrTs2, rrTs3, rrTs4, rrTs5, rrTs6, rrTs7}
@@ -666,7 +649,6 @@ func callIDForRound(round int) string {
 }
 
 func TestReadRolloutMemory_MaxMessagesTruncateSynthesizes(t *testing.T) {
-	// 上限 2 → 截头保留 [T1, A(c2)]：T1 成孤儿丢弃、c2 合成占位 → [A2, T合]
 	lines := []string{
 		rrLine(rrTs1, "session_meta", rrMeta("sess-1", "/repo", "main")),
 		rrLine(rrTs2, "response_item", rrUserItem("u1", "hi")),
@@ -723,7 +705,6 @@ func TestReadRolloutMemory_ToolOutputTruncation(t *testing.T) {
 	}
 	assertRolloutPairingInvariant(t, mem)
 
-	// 负值=不截断
 	optsNoTrunc := opts
 	optsNoTrunc.MaxToolOutputRunes = -1
 	path2 := writeRolloutFixture(t, "no-trunc.jsonl", lines)
@@ -735,7 +716,6 @@ func TestReadRolloutMemory_ToolOutputTruncation(t *testing.T) {
 		t.Fatalf("negative max must not truncate, got %d runes", len([]rune(mem2.Snapshot()[1].Content)))
 	}
 
-	// output 非字符串（对象）→ 重新序列化
 	linesObj := []string{
 		rrLine(rrTs1, "session_meta", rrMeta("sess-1", "/repo", "main")),
 		rrLine(rrTs2, "response_item", rrAssistantItem("a1", "call obj")),
@@ -781,14 +761,12 @@ func TestReadRolloutMemory_TimestampMonotonic(t *testing.T) {
 		}
 		prev = m.Timestamp
 	}
-	// 解析失败的行兜底 > 基准（meta 合法时间），保证单调推进
 	if !mem.Snapshot()[1].Timestamp.After(mem.Snapshot()[0].Timestamp) {
 		t.Fatalf("fallback (+1ms) must advance: %v vs %v", mem.Snapshot()[1].Timestamp, mem.Snapshot()[0].Timestamp)
 	}
 }
 
 func TestReadRolloutMemory_DuplicateSessionMeta(t *testing.T) {
-	// 续写场景：文件中再次出现 meta（不同 sessionID/cwd）——首个为基准，消息不重复
 	lines := []string{
 		rrLine(rrTs1, "session_meta", rrMeta("sess-1", "/repo/one", "main")),
 		rrLine(rrTs2, "response_item", rrUserItem("u1", "hi")),
@@ -809,7 +787,6 @@ func TestReadRolloutMemory_DuplicateSessionMeta(t *testing.T) {
 	assertRolloutPairingInvariant(t, mem)
 }
 
-// rrTokenCount 的形状对齐 RolloutWriter.WriteTokenCount：total_token_usage 是累计值，last_token_usage 是本次调用值。
 func rrTokenCount(in, cached, out, total, lastIn, lastCached int64) string {
 	return `{"type":"token_count","info":{` +
 		`"total_token_usage":{"input_tokens":` + strconv.FormatInt(in, 10) +
@@ -821,12 +798,10 @@ func rrTokenCount(in, cached, out, total, lastIn, lastCached int64) string {
 		`,"output_tokens":0,"total_tokens":0}}}`
 }
 
-// rrSystemItem role=system message payload（写侧落盘的 Director system prompt）。
 func rrSystemItem(id, text string) string {
 	return `{"type":"message","role":"system","id":"` + id + `","content":[{"type":"input_text","text":"` + text + `"}]}`
 }
 
-// token_count 恢复的是写侧已累计的用量：多条事件必须「后到者胜」而非再次累加。
 func TestReadRolloutMemory_TokenCountRestore(t *testing.T) {
 	lines := []string{
 		rrLine(rrTs1, "session_meta", rrMeta("sess-1", "/repo", "main")),
@@ -841,7 +816,6 @@ func TestReadRolloutMemory_TokenCountRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	// token_count 不得产生消息（response_item 是消息唯一事实源）
 	if len(mem.Snapshot()) != 2 {
 		t.Fatalf("messages = %d, want 2 (event_msg must not create messages): %+v", len(mem.Snapshot()), mem.Snapshot())
 	}
@@ -851,7 +825,6 @@ func TestReadRolloutMemory_TokenCountRestore(t *testing.T) {
 	}
 }
 
-// 存量文件里终止事件大面积缺失（executor 曾把 task_complete 写入包在 cfg.OnAgentExit != nil 条件内），故「无终止事件」不能直接等于「中断」：还要看有没有悬空工具调用、末条是不是最终答复。
 func TestReadRolloutMemory_FinishState(t *testing.T) {
 	base := []string{
 		rrLine(rrTs1, "session_meta", rrMeta("sess-1", "/repo", "main")),
@@ -886,14 +859,12 @@ func TestReadRolloutMemory_FinishState(t *testing.T) {
 		if !info.Aborted || info.Finished || info.AbortReason != "context canceled" {
 			t.Fatalf("evidence = %+v, want aborted with reason", info)
 		}
-		// turn_aborted 是强证据：即便末条看起来像最终答复也判中断
 		if got := info.FinishState(); got != FinishInterrupted {
 			t.Fatalf("FinishState = %v, want interrupted", got)
 		}
 	})
 
 	t.Run("no_terminal_event_but_final_answer", func(t *testing.T) {
-		// 存量文件常态：终止事件从未写入但末条已给出最终答复 → 判完成；误报成中断会让续跑确认框在正常会话上弹出
 		info := read(t, "legacy-complete.jsonl", base)
 		if info.Finished || info.Aborted {
 			t.Fatalf("evidence = %+v, want no terminal event", info)
@@ -927,7 +898,6 @@ func TestReadRolloutMemory_FinishState(t *testing.T) {
 	})
 
 	t.Run("no_terminal_event_no_signal", func(t *testing.T) {
-		// 末条是 user（模型还没回）且无悬空 call → 证据不足，老实报 Unknown
 		lines := []string{
 			rrLine(rrTs1, "session_meta", rrMeta("sess-1", "/repo", "main")),
 			rrLine(rrTs2, "response_item", rrUserItem("u1", "do it")),
@@ -942,7 +912,6 @@ func TestReadRolloutMemory_FinishState(t *testing.T) {
 	})
 }
 
-// 步数近似值：Director 文件用 AssistantTurns，sub-agent 文件用 sub_agent_activity 的 MaxStepObserved。
 func TestReadRolloutMemory_StepAndTurnCount(t *testing.T) {
 	lines := []string{
 		rrLine(rrTs1, "session_meta", rrMeta("sess-1", "/repo", "main")),
@@ -951,7 +920,6 @@ func TestReadRolloutMemory_StepAndTurnCount(t *testing.T) {
 		rrLine(rrTs4, "event_msg", `{"type":"sub_agent_activity","step_number":2,"tool_name":"read_file","success":true}`),
 		rrLine(rrTs5, "response_item", rrCallItem("c1", "read_file", `{}`)),
 		rrLine(rrTs6, "response_item", rrCallOutItem("c1", `"body"`)),
-		// 无正文的 assistant（仅 tool_calls，由读侧合成）同样代表一次真实回合
 		rrLine(rrTs6, "response_item", rrCallItem("c2", "list_dir", `{}`)),
 		rrLine(rrTs7, "response_item", rrCallOutItem("c2", `"files"`)),
 		rrLine(rrTs7, "event_msg", `{"type":"task_complete"}`),
@@ -964,7 +932,6 @@ func TestReadRolloutMemory_StepAndTurnCount(t *testing.T) {
 	if info.MaxStepObserved != 2 {
 		t.Fatalf("MaxStepObserved = %d, want 2", info.MaxStepObserved)
 	}
-	// a1 + c2 的合成宿主 = 2 条 assistant
 	if info.AssistantTurns != 2 {
 		t.Fatalf("AssistantTurns = %d, want 2: %+v", info.AssistantTurns, mem.Snapshot())
 	}
@@ -973,7 +940,6 @@ func TestReadRolloutMemory_StepAndTurnCount(t *testing.T) {
 	}
 }
 
-// 写侧每轮重写完整历史，所以 LastUserInput 必须取最后一条 user（= 本轮任务目标），而非首条。
 func TestReadRolloutMemory_LastUserInputIsLastTurn(t *testing.T) {
 	lines := []string{
 		rrLine(rrTs1, "session_meta", rrMeta("sess-1", "/repo", "main")),
@@ -992,7 +958,6 @@ func TestReadRolloutMemory_LastUserInputIsLastTurn(t *testing.T) {
 	}
 }
 
-// 悬空 call 除计数外还要留下 id+name，供 TUI 时间线标记与续跑提示使用。
 func TestReadRolloutMemory_DanglingToolCalls(t *testing.T) {
 	lines := []string{
 		rrLine(rrTs1, "session_meta", rrMeta("sess-1", "/repo", "main")),
@@ -1027,7 +992,6 @@ func TestReadRolloutMemory_SystemMessageDroppedByDefault(t *testing.T) {
 		rrLine(rrTs4, "response_item", rrAssistantItem("a1", "hello")),
 	}
 
-	// 默认：system prompt 不进消息（Planner 续跑时本就跳过 MessageTypeSystem）
 	path := writeRolloutFixture(t, "sys-default.jsonl", lines)
 	mem, info, err := ReadRolloutMemory(path, DefaultRolloutReadOptions())
 	if err != nil {
@@ -1060,7 +1024,6 @@ func TestReadRolloutMemory_SystemMessageDroppedByDefault(t *testing.T) {
 	}
 }
 
-// 仅有 system prompt 的文件在默认选项下恢复不出消息 → 走既有的零消息错误路径，不 panic。
 func TestReadRolloutMemory_SystemPromptOnlyFile(t *testing.T) {
 	lines := []string{
 		rrLine(rrTs1, "session_meta", rrMeta("sess-1", "/repo", "main")),
@@ -1074,7 +1037,6 @@ func TestReadRolloutMemory_SystemPromptOnlyFile(t *testing.T) {
 	if !errors.Is(err, errNoRolloutMessages) {
 		t.Fatalf("err = %v, want errNoRolloutMessages wrapped", err)
 	}
-	// 出错也要带回已解析的状态
 	if info.SkippedSystemMessages != 1 || info.Entries != 2 {
 		t.Fatalf("info = %+v", info)
 	}
@@ -1098,7 +1060,6 @@ func TestReadRolloutMemory_SubAgentFlag(t *testing.T) {
 			t.Fatalf("msg[%d] not flagged sub-agent: %+v", i, m)
 		}
 	}
-	// SubAgent 消息在 ToMessages() 中被剔除（既有语义），用 GetMessages 校验
 	if len(mem.ToMessages()) != 0 {
 		t.Fatalf("sub-agent messages must be filtered by ToMessages")
 	}

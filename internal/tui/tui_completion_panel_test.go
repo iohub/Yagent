@@ -9,12 +9,6 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// 分组版斜杠补全面板的闸门。核心是**行数契约**：renderSkillSuggestions 画出来的行数
-// 必须等于 editorBlockHeight 算出来的行数，差一行 viewport 就抖（AGENTS.md 硬约束 3）。
-
-// panelGroupCmd / panelGroupSkill / panelHintBar 是组头与提示条在**英文**下的文案。
-// 组标题和底部提示现在走 i18n 目录（tui_completion.go 里的 trText），所以这里的断言
-// 必须跟 testLang 钉住的语言对齐；本包的宽度类断言一向以英文文案为基准，这里继续钉英文。
 const (
 	panelGroupCmd   = "◆ Commands"
 	panelGroupSkill = "◇ Skills"
@@ -25,14 +19,13 @@ var (
 	panelCmdFixtures = []completionItem{
 		{name: "resume", kind: completionCmd, desc: "Resume a session"},
 		{name: "history", kind: completionCmd, desc: "Browse task history"},
-		{name: "rs", kind: completionCmd}, // 空 desc：不许留尾随空格
+		{name: "rs", kind: completionCmd},
 	}
 	panelSkillFixtures = []completionItem{
 		{name: "pdf-split", kind: completionSkill, desc: "按页拆分 PDF"},
 	}
 )
 
-// panelTestModel 造一个补全面板展开的模型（只碰补全相关状态，其余留给被测函数）。
 func panelTestModel(t *testing.T, width int, items ...completionItem) *model {
 	t.Helper()
 	m := chromeTestModel(t, width, 40)
@@ -41,7 +34,6 @@ func panelTestModel(t *testing.T, width int, items ...completionItem) *model {
 	return m
 }
 
-// completionPanelLines 是面板的实际渲染行（去色）；空串 = 整个面板不渲染 = 0 行。
 func completionPanelLines(panel string) []string {
 	if panel == "" {
 		return nil
@@ -49,8 +41,6 @@ func completionPanelLines(panel string) []string {
 	return strings.Split(stripANSI(panel), "\n")
 }
 
-// countRenderedGroupHeaders 数面板里真正出现的组头行。
-// 按图形符号认行：窄终端下组名会被截成 "◆ …"，认全名就会漏数。
 func countRenderedGroupHeaders(panel string) int {
 	n := 0
 	for _, line := range completionPanelLines(panel) {
@@ -62,9 +52,6 @@ func countRenderedGroupHeaders(panel string) int {
 	return n
 }
 
-// panelGroupLines 把面板拆成"组头 + 该组条目行"，用于按组断言列对齐。
-// 返回的键是组名（panelGroupCmd / panelGroupSkill，英文文案见上面的常量），
-// 值是去掉组头的条目行。
 func panelGroupLines(t *testing.T, panel string) map[string][]string {
 	t.Helper()
 	rows := map[string][]string{}
@@ -80,7 +67,8 @@ func panelGroupLines(t *testing.T, panel string) map[string][]string {
 			current = panelGroupSkill
 			rows[current] = nil
 		case i == len(lines)-1:
-			current = "" // 末行是操作提示，不属于任何组
+			current = ""
+
 		default:
 			if current != "" {
 				rows[current] = append(rows[current], line)
@@ -90,10 +78,9 @@ func panelGroupLines(t *testing.T, panel string) map[string][]string {
 	return rows
 }
 
-// TestCompletionPanel_ExactLayout 钉住目标外观本身：缩进 4、组头补满分隔线、
-// 名字补齐到组内最长、说明前恰好一个间隔、选中行光标 ▶、末行键帽提示。
 func TestCompletionPanel_ExactLayout(t *testing.T) {
-	testLang(t) // 组标题与提示条走 i18n 目录，断言的是英文那一档
+	testLang(t)
+
 	const width = 40
 	m := panelTestModel(t, width, append(append([]completionItem{}, panelCmdFixtures...), panelSkillFixtures...)...)
 
@@ -133,9 +120,6 @@ func TestCompletionPanel_ExactLayout(t *testing.T) {
 	}
 }
 
-// TestSkillSuggestionHeightMatchesRenderedLines 是防抖测试：
-// editorBlockHeight 为面板加的那些行，必须与 renderSkillSuggestions 真正输出的行数一致。
-// 覆盖只有命令、只有技能、两者都有、交错、两者都为空五种组合 × 从窄到宽的终端。
 func TestSkillSuggestionHeightMatchesRenderedLines(t *testing.T) {
 	testLang(t)
 	vars := []struct {
@@ -147,7 +131,6 @@ func TestSkillSuggestionHeightMatchesRenderedLines(t *testing.T) {
 		{"only-cmd", panelCmdFixtures, 1},
 		{"only-skill", panelSkillFixtures, 1},
 		{"cmd+skill", append(append([]completionItem{}, panelCmdFixtures...), panelSkillFixtures...), 2},
-		// 交错：数据层顺序不是"命令在前"时也要分成两组、组头各一行。
 		{"interleaved", []completionItem{
 			{name: "resume", kind: completionCmd, desc: "Resume a session"},
 			{name: "pdf-split", kind: completionSkill, desc: "按页拆分 PDF"},
@@ -179,8 +162,6 @@ func TestSkillSuggestionHeightMatchesRenderedLines(t *testing.T) {
 					w, v.name, delta, rendered, strings.Join(lines, "\n"))
 			}
 
-			// 每一行都不许超出终端宽度：超宽会被 lipgloss 再折一次，
-			// 屏上的行数就比这里数的多了（AGENTS.md §11 坑 7）。
 			if w < completionIndent {
 				continue
 			}
@@ -197,8 +178,6 @@ func TestSkillSuggestionHeightMatchesRenderedLines(t *testing.T) {
 	}
 }
 
-// TestCompletionPanel_GroupHeadersAppearByKind 空组不渲染组头：
-// 输入 `/h` 只剩命令时不该冒出一个空的"◇ 技能"组头，反之同理。
 func TestCompletionPanel_GroupHeadersAppearByKind(t *testing.T) {
 	testLang(t)
 	tests := []struct {
@@ -224,7 +203,6 @@ func TestCompletionPanel_GroupHeadersAppearByKind(t *testing.T) {
 		}
 	}
 
-	// 两者都为空时整个面板不渲染，组头一行也不许留。
 	m := panelTestModel(t, 60)
 	if panel := m.renderSkillSuggestions(); panel != "" {
 		t.Errorf("空建议集应不渲染面板，实际 %q", stripANSI(panel))
@@ -234,14 +212,11 @@ func TestCompletionPanel_GroupHeadersAppearByKind(t *testing.T) {
 	}
 }
 
-// TestCompletionPanel_DescColumnAligned 同组内说明列必须从同一列起：
-// 名字补齐到组内最长名，再加一个间隔 —— 这是"分组版"取代角标后唯一的对齐来源。
 func TestCompletionPanel_DescColumnAligned(t *testing.T) {
 	testLang(t)
 	m := panelTestModel(t, 80, append(append([]completionItem{}, panelCmdFixtures...), panelSkillFixtures...)...)
 	groups := panelGroupLines(t, m.renderSkillSuggestions())
 
-	// 组名 → 该组的名字集合与说明文本，来自上面的夹具定义。
 	wantCol := map[string]int{}
 	for _, tc := range []struct {
 		group string
@@ -278,7 +253,6 @@ func TestCompletionPanel_DescColumnAligned(t *testing.T) {
 			}
 
 			if item.desc == "" {
-				// 没有说明就不许把间隔补成尾随空格。
 				if rows[row] != strings.TrimRight(rows[row], " ") {
 					t.Errorf("%s/%s: 空说明的行有尾随空格 %q", group, item.name, rows[row])
 				}
@@ -288,7 +262,6 @@ func TestCompletionPanel_DescColumnAligned(t *testing.T) {
 			if idx < 0 {
 				t.Fatalf("%s/%s: 行里没有说明 %q（%q）", group, item.name, item.desc, rows[row])
 			}
-			// 列位按显示宽度算，不是字节下标：名字里的 "▶" 与说明里的中文都是多字节。
 			if col := lipgloss.Width(rows[row][:idx]); col != wantCol[group] {
 				t.Errorf("%s/%s: 说明起始列 = %d, want %d（行 %q）",
 					group, item.name, col, wantCol[group], rows[row])
@@ -297,14 +270,11 @@ func TestCompletionPanel_DescColumnAligned(t *testing.T) {
 	}
 }
 
-// TestCompletionPanel_SelectedRowBandIsContinuous 选中行必须是一条没断的底色带：
-// 缩进、光标与名字之间的裸空格、行尾补白都得涂上 236（与侧栏横带同一套判据）。
-// 组头则必须完全没有底色 —— 带子铺到标题上是另一种噪声。
 func TestCompletionPanel_SelectedRowBandIsContinuous(t *testing.T) {
 	testLang(t)
 	seq := sgrParams(t, lipgloss.NewStyle().Background(completionTokens.Surface), "48;")
 	m := panelTestModel(t, 60, append(append([]completionItem{}, panelCmdFixtures...), panelSkillFixtures...)...)
-	m.skillSuggestionIdx = 1 // history：光标列之外的片段最多，最容易露出没涂色的缝
+	m.skillSuggestionIdx = 1
 
 	panel := m.renderSkillSuggestions()
 	lines := strings.Split(panel, "\n")
@@ -340,8 +310,6 @@ func TestCompletionPanel_SelectedRowBandIsContinuous(t *testing.T) {
 	}
 }
 
-// TestCompletionPanel_SelectionUsesGlobalIndex m.skillSuggestionIdx 是
-// m.skillSuggestions 的全局下标（Tab 按它取模循环）；分组只改呈现，不能改选中的含义。
 func TestCompletionPanel_SelectionUsesGlobalIndex(t *testing.T) {
 	testLang(t)
 	items := append(append([]completionItem{}, panelCmdFixtures...), panelSkillFixtures...)
@@ -367,15 +335,12 @@ func TestCompletionPanel_SelectionUsesGlobalIndex(t *testing.T) {
 		}
 	}
 
-	// 越界下标不该 panic，也不该有任何高亮。
 	m.skillSuggestionIdx = len(items) + 7
 	if strings.Contains(stripANSI(m.renderSkillSuggestions()), "▶") {
 		t.Error("越界的 skillSuggestionIdx 不该高亮某一行")
 	}
 }
 
-// TestCompletionPanel_NarrowTerminalTruncatesDesc 窄终端下说明按显示宽度截断加 …，
-// 不许把 CJK 双宽字符切一半（半截 rune 会污染下一列）、更不许折行改行数。
 func TestCompletionPanel_NarrowTerminalTruncatesDesc(t *testing.T) {
 	testLang(t)
 	items := []completionItem{
@@ -401,7 +366,6 @@ func TestCompletionPanel_NarrowTerminalTruncatesDesc(t *testing.T) {
 		}
 	}
 
-	// w=20：技能组名字列宽 9，说明只剩 4 列预算 —— 必须截断并留省略号。
 	m := panelTestModel(t, 20, items...)
 	rows := panelGroupLines(t, m.renderSkillSuggestions())
 	skillRow := rows[panelGroupSkill][0]
@@ -412,9 +376,6 @@ func TestCompletionPanel_NarrowTerminalTruncatesDesc(t *testing.T) {
 		t.Errorf("截断必须以省略号收尾，否则看着像说明到此为止：%q", skillRow)
 	}
 
-	// w=12：说明列预算是负的，宁可整段不写，也不留一个尾随空格。
-	// 选中行例外 —— 它的行尾补白是底色带的一部分（见 TestCompletionPanel_SelectedRowBandIsContinuous），
-	// 所以这里高亮技能行、检查未选中的命令行。
 	m = panelTestModel(t, 12, items...)
 	m.skillSuggestionIdx = 1
 	rows = panelGroupLines(t, m.renderSkillSuggestions())
@@ -430,9 +391,6 @@ func TestCompletionPanel_NarrowTerminalTruncatesDesc(t *testing.T) {
 	}
 }
 
-// TestCompletionPanel_SelectedRowTextIsReadable 选中行压在 236 底色上的两档字
-// 都必须达到 4.5:1；未选中那档说明色（244）在底色上不达标，
-// 所以它绝不能被顺手搬到选中行上（与 TestCategoryRows_OnBandTextIsReadable 同判据）。
 func TestCompletionPanel_SelectedRowTextIsReadable(t *testing.T) {
 	bg := completionTokens.Surface
 	for _, tc := range []struct {
@@ -449,19 +407,15 @@ func TestCompletionPanel_SelectedRowTextIsReadable(t *testing.T) {
 		}
 	}
 
-	// 反面：244 在 236 上不达标 —— 这正是选中行必须换掉说明色的理由。
 	if r := contrast(lipgloss.Color("244"), bg); r >= 4.5 {
 		t.Errorf("244 在底色上有 %.2f:1 —— 那选中行就不必单独提一档说明色了", r)
 	}
 
-	// 令牌与渲染必须一致：换掉 completionDescSelStyle 的前景就红。
 	if r := contrast(completionDescSelStyle.GetForeground(), bg); r < 4.5 {
 		t.Errorf("选中行说明色的实际对比度只有 %.2f:1", r)
 	}
 }
 
-// TestCompletionPanel_ZeroTermWidthDoesNotPanic termWidth 未就绪（0/负数）时
-// 面板仍要产出与高度公式一致的行数，且不算出负宽度。
 func TestCompletionPanel_ZeroTermWidthDoesNotPanic(t *testing.T) {
 	testLang(t)
 	for _, w := range []int{0, -40, 1, 5} {

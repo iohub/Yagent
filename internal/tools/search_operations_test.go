@@ -10,9 +10,6 @@ import (
 	"testing"
 )
 
-// requireRg 把"这套测试依赖 ripgrep 二进制"这件事说明白：
-// 内嵌的 dist/bin/rg 解不出来、系统 PATH 里也没有 rg 时直接跳过并给出原因，
-// 而不是让每个用例都败在一句 "exec: rg: executable file not found" 上。
 func requireRg(t *testing.T) {
 	t.Helper()
 	path := rgPath()
@@ -30,14 +27,11 @@ func TestExecuteGrepSearch(t *testing.T) {
 	requireRg(t)
 
 	cases := []struct {
-		name string
-		// files 是相对工作区根的路径 → 内容，父目录会自动创建。
-		files map[string]string
-		// query 原样传给 `rg -e`，所以正则用例不需要额外开关。
-		query     string
-		searchDir string
-		wantCount int
-		// wantContains 的每一项都必须出现在某一条匹配里（文件名、行号或子目录路径）。
+		name         string
+		files        map[string]string
+		query        string
+		searchDir    string
+		wantCount    int
 		wantContains []string
 	}{
 		{
@@ -145,8 +139,6 @@ func TestExecuteGrepSearch(t *testing.T) {
 	}
 }
 
-// TestExecuteGrepSearchTruncatesMatches 大匹配集只列前 maxGrepMatches 条：count 与
-// matches 自洽，total/omitted/truncated 如实（模型据此收窄查询，而不是以为"就这些"）。
 func TestExecuteGrepSearchTruncatesMatches(t *testing.T) {
 	requireRg(t)
 
@@ -181,13 +173,11 @@ func TestExecuteGrepSearchTruncatesMatches(t *testing.T) {
 	if !strings.Contains(note, fmt.Sprintf("省略 %d 条", n-maxGrepMatches)) {
 		t.Errorf("note 没有写清省略数量：%q", note)
 	}
-	// 列出的必须是最前面那些匹配（顺序从 rg 出来什么样就什么样）。
 	if !strings.Contains(matches[0], "needle line 0") {
 		t.Errorf("第一条匹配 = %q, want 含 %q", matches[0], "needle line 0")
 	}
 }
 
-// TestExecuteGrepSearchSmallMatchSetNotTruncated 小匹配集不受封顶影响。
 func TestExecuteGrepSearchSmallMatchSetNotTruncated(t *testing.T) {
 	requireRg(t)
 
@@ -211,8 +201,6 @@ func TestExecuteGrepSearchSmallMatchSetNotTruncated(t *testing.T) {
 	}
 }
 
-// decodeGrepResult 把 {matches []string, count int} 的契约一次性校验完：
-// 类型对不上、或者 count 与 len(matches) 不一致，任何用例都不该走到后面的内容断言。
 func decodeGrepResult(t *testing.T, result interface{}, wantCount int) []string {
 	t.Helper()
 

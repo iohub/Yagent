@@ -14,10 +14,6 @@ import (
 	"yagent/internal/toolspec"
 )
 
-// 这组用例钉的是**跨语言契约**（设计稿 §6.3）：文件名、序号对齐、0700、
-// 原子写、GC。它们全部只依赖 stdlib + plasma，不需要假 Python ——
-// 进程侧的行为在 internal/agents/trampoline_test.go 里用真 /bin/sh 验。
-
 func TestNewWorkdir_PermsAndUniqueness(t *testing.T) {
 	base := t.TempDir()
 	a, err := plasma.NewWorkdir(base)
@@ -30,7 +26,6 @@ func TestNewWorkdir_PermsAndUniqueness(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat workdir: %v", err)
 	}
-	// T8：0700 必须是事实，不是"通常如此"（umask 会削弱 MkdirTemp 的权限）。
 	if perm := info.Mode().Perm(); perm != 0o700 {
 		t.Fatalf("workdir 权限 = %04o，期望 0700", perm)
 	}
@@ -71,7 +66,6 @@ func TestWorkdir_ContractFileNames(t *testing.T) {
 	}
 	defer func() { _ = w.Cleanup() }()
 
-	// 序号按下标对齐，三位补零 —— Python 与 Go 各自从 0 数，不扫目录。
 	if got, want := filepath.Base(w.LLMReq(0)), "llm_req_000.json"; got != want {
 		t.Fatalf("LLMReq(0) = %q，期望 %q", got, want)
 	}
@@ -117,7 +111,6 @@ func TestWorkdir_WriteReqLeavesNoTempFiles(t *testing.T) {
 		t.Fatalf("req.json 往返丢字段: %+v", req)
 	}
 
-	// 空 context 必须省略键：Python 侧靠"键在不在"区分"没有上下文"与"空字符串"。
 	if err := w.WriteReq("只有任务", ""); err != nil {
 		t.Fatalf("WriteReq(空 context): %v", err)
 	}
@@ -189,7 +182,6 @@ func TestWorkdir_DiagnosticsRoundTripUsesLowercaseKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读 diagnostics.json: %v", err)
 	}
-	// 键名是跨语言契约：没有 json tag 时这里会是 "Severity"/"Message"。
 	for _, key := range []string{`"code"`, `"severity"`, `"path"`, `"message"`, `"note"`} {
 		if !strings.Contains(string(raw), key) {
 			t.Fatalf("diagnostics.json 缺少键 %s：\n%s", key, raw)
@@ -264,12 +256,10 @@ func TestGCWorkdirs_RemovesOnlyExpired(t *testing.T) {
 	}
 	defer func() { _ = freshDir.Cleanup() }()
 
-	// 造一个两小时前的目录：ModTime 是 GC 的唯一判据。
 	stamp := time.Now().Add(-2 * time.Hour)
 	if err := os.Chtimes(oldDir.Path(), stamp, stamp); err != nil {
 		t.Fatalf("Chtimes: %v", err)
 	}
-	// 同一个 base 下的非 plasma 目录绝不能被删。
 	foreign := filepath.Join(base, "not-plasma-keep")
 	if err := os.MkdirAll(foreign, 0o700); err != nil {
 		t.Fatalf("Mkdir foreign: %v", err)
@@ -295,7 +285,6 @@ func TestGCWorkdirs_RemovesOnlyExpired(t *testing.T) {
 		t.Fatalf("非 plasma 目录被删了: %v", err)
 	}
 
-	// ttl<=0 = 不清理（配置里 0 有语义，归一化不能把它变成"全清"）。
 	if n, err := plasma.GCWorkdirs(base, 0, time.Now()); err != nil || n != 0 {
 		t.Fatalf("ttl=0 应什么都不做，得到 (%d,%v)", n, err)
 	}
@@ -325,8 +314,6 @@ func TestSpawnError_CarriesCodeAndTruncatedStderr(t *testing.T) {
 }
 
 func TestTruncateTail_KeepsValidUTF8(t *testing.T) {
-	// 每个汉字 3 字节：limit 落在字符中间时必须回退到边界，否则 Python 会读到
-	// 一段非法 UTF-8 并在 json 解析时报一个与真实原因无关的错。
 	s := strings.Repeat("诊", 100)
 	got := plasma.TruncateTail(s, 100)
 	if !utf8.ValidString(got) {
@@ -355,7 +342,6 @@ func TestExitCodeNamesAreDistinct(t *testing.T) {
 	}
 }
 
-// 编译期确认：PlasmaPalette 能自动追加 agent_exit（MatchNames 的唯一判据）。
 func TestPlasmaPaletteAdmitsExitTool(t *testing.T) {
 	selected, unknown, rejected := toolspec.MatchNames([]string{"read_file"}, plasma.PlasmaPalette, nil)
 	if len(unknown) != 0 || len(rejected) != 0 {

@@ -8,10 +8,6 @@ import (
 	"yagent/internal/thinklink"
 )
 
-// ── B1：流式 thought 面板增量渲染 ────────────────────────────────────────────
-
-// 每个中间帧都必须与"把已到达的文本一次性渲染"逐字相同 —— 面板 memo 只是把
-// 已闭合块的重画省掉，不许改变输出（TestTUI_StreamPanelsMatchOneShot 的全部意义）。
 func TestTUI_StreamPanelsMatchOneShot(t *testing.T) {
 	InitLangManager()
 	m := chromeTestModel(t, 140, 45)
@@ -20,7 +16,6 @@ func TestTUI_StreamPanelsMatchOneShot(t *testing.T) {
 	t.Run("panels", func(t *testing.T) {
 		verifyStreamPanelsMatchOneShot(t, m, width)
 	})
-	// alt+h 只折叠 thinking 条目；thought 面板恒是面板，所以展开态下 parity 必须逐字相同。
 	t.Run("panels_with_think_detail_open", func(t *testing.T) {
 		m.thinkDetailOpen = true
 		defer func() { m.thinkDetailOpen = false }()
@@ -58,18 +53,15 @@ func verifyStreamPanelsMatchOneShot(t *testing.T, m *model, width int) {
 		}
 	}
 
-	// 已闭合的三个块进 memo（最后那步的块没闭合，不进）
 	if len(entry.streamPanelSrc) != 2 {
 		t.Errorf("memo 里应有 2 个已闭合块，实际 %d", len(entry.streamPanelSrc))
 	}
 
-	// memo 里的面板必须真的被复用，而不是每次都重画 —— 这是这一档优化的全部意义
 	entry.streamPanels[0] = "SENTINEL-PANEL"
 	if got := renderStreamEntry(entry, width); !strings.Contains(stripANSI(got), "SENTINEL-PANEL") {
 		t.Error("已闭合块又被整段重画了一遍，memo 没起作用")
 	}
 
-	// 宽度变了必须整段重画：旧面板是按旧列宽排的
 	if got := renderStreamEntry(entry, 60); got != oneShotAt(entry.streamContent+"▌", 60) {
 		t.Errorf("换宽度后与一次性渲染不一致\n---- got ----\n%s\n---- want ----\n%s",
 			stripANSI(got), stripANSI(oneShotAt(entry.streamContent+"▌", 60)))
@@ -78,13 +70,11 @@ func verifyStreamPanelsMatchOneShot(t *testing.T, m *model, width int) {
 		t.Errorf("换宽度后 memo 应按新宽度重建：panelW=%d，期望 %d", entry.streamPanelW, want)
 	}
 
-	// 内容被替换（不是追加）时 memo 作废：ai_response 就会这样改写 streamContent
 	entry.streamContent = "<thought>\ngoal: 另一件事\nreason: 替换而不是追加\n</thought>\n收尾"
 	if got := renderStreamEntry(entry, width); got != oneShotAt(entry.streamContent+"▌", width) {
 		t.Errorf("内容被替换后残留了旧面板\n---- got ----\n%s", stripANSI(got))
 	}
 
-	// 定稿的流式条目与普通条目一样走渲染缓存：内容没被重新标脏就不重画
 	entry.streaming = false
 	entry.clearRenderCache()
 	first := m.renderSingleEntry(entry, width)
@@ -106,8 +96,6 @@ func oneShotAt(content string, width int) string {
 	return joinThinklinkPanels(renderThinklinkPanels(blocks, width-thinklinkPanelGutter), rest)
 }
 
-// ── A：流式追加的重排合并 ────────────────────────────────────────────────────
-
 func directorStreamParts(m *model) string {
 	var out strings.Builder
 	for i := range m.logEntries {
@@ -122,13 +110,13 @@ func TestTUI_StreamRepaintIsCoalesced(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true
 	m = feedEvent(m, buildEvent("ai_stream_start", "director", ""))
-	m = zzFeedChunk(t, m, "director", strings.Repeat("甲", 40)) // ≥64 字节，立刻 flush
+	m = zzFeedChunk(t, m, "director", strings.Repeat("甲", 40))
+
 	_ = m.View()
 	if !strings.Contains(directorStreamParts(m), "甲") {
 		t.Fatalf("第一次落地没出现： %q", directorStreamParts(m))
 	}
 
-	// 合并窗口还开着：再来一次 flush 只标脏，不重排整段正文
 	m = zzFeedChunk(t, m, "director", strings.Repeat("乙", 40))
 	if !m.hasDirtyEntries() {
 		t.Fatal("flush 应把条目标脏")
@@ -142,7 +130,6 @@ func TestTUI_StreamRepaintIsCoalesced(t *testing.T) {
 		t.Error("被推迟的重排必须留着 viewportDirty，否则没人再来触发")
 	}
 
-	// 窗口到点：下一次 View 必须落地
 	m.lastViewportRepaint = time.Now().Add(-streamRepaintInterval - time.Millisecond)
 	_ = m.View()
 	if got := directorStreamParts(m); !strings.Contains(got, "乙") {
@@ -153,7 +140,6 @@ func TestTUI_StreamRepaintIsCoalesced(t *testing.T) {
 	}
 }
 
-// 只有"纯流式追加"可以推迟：定稿、非流式内容必须立刻出现。
 func TestTUI_NonStreamDirtIsNeverHeld(t *testing.T) {
 	for _, name := range []string{"stream-end", "ai_response"} {
 		m := chromeTestModel(t, 120, 40)
@@ -161,7 +147,7 @@ func TestTUI_NonStreamDirtIsNeverHeld(t *testing.T) {
 		m = feedEvent(m, buildEvent("ai_stream_start", "director", ""))
 		m = zzFeedChunk(t, m, "director", strings.Repeat("甲", 40))
 		_ = m.View()
-		m.lastViewportRepaint = time.Now() // 窗口刚排过，关着
+		m.lastViewportRepaint = time.Now()
 
 		idx := m.aiStreamActiveEntries["director"]
 		switch name {
@@ -188,7 +174,6 @@ func TestTUI_NonStreamDirtIsNeverHeld(t *testing.T) {
 	}
 }
 
-// 重排被推迟时 tick 链必须还活着，否则尾巴要等到下一条消息才落地。
 func TestTUI_TickStaysArmedWhileRepaintHeld(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.logEntries = append(m.logEntries, logEntry{eventType: "ai_stream", streaming: true})
@@ -207,10 +192,6 @@ func TestTUI_TickStaysArmedWhileRepaintHeld(t *testing.T) {
 	t.Error("tick 链没重新武装")
 }
 
-// ── B2：固定头部缓存 ─────────────────────────────────────────────────────────
-
-// 有日志时头部只跟宽度与 cwd 有关：不许顺手算 footer 高度 —— 那条路会走 token
-// 面板与 langManager（未装配的夹具里直接 nil panic），而头部根本用不到行高。
 func TestTUI_WelcomeHeaderSkipsFooterMath(t *testing.T) {
 	m := newTestModel()
 	m.termWidth, m.termHeight = 140, 45
@@ -244,7 +225,6 @@ func TestTUI_WelcomeHeaderKeyTracksInputs(t *testing.T) {
 		t.Error("换宽度后缓存 key 没变")
 	}
 
-	// 空白启动屏要行高：换高度必须重画
 	m.logEntries = nil
 	startup := m.renderWelcomePanel()
 	m.termHeight = 30

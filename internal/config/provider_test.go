@@ -8,11 +8,7 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// 三级 provider 覆盖是"哪一个模型在跟用户说话"的唯一决定者。它出错的表现不是
-// 报错，而是静默换模型 —— 所以每一级的优先级与回落都要逐条钉住。
 //
-// 契约（AGENTS.md §7）：工具指定 → tools.llm.use_provider →
-// Agent 指定 → agents.llm.use_provider → global.llm.use_provider。
 
 func threeTierConfig() *Config {
 	providers := map[string]ProviderConfig{
@@ -66,23 +62,18 @@ func TestResolveProvider_Precedence(t *testing.T) {
 	}
 }
 
-// tools.llm.use_provider 是**工具层的兜底**，不是某个工具的专属：一旦设了，
-// 所有没单独点名的工具都换到它。这个覆盖面容易被误读成"只管微工具"。
 func TestResolveProvider_ToolsLevelFallbackCoversEveryTool(t *testing.T) {
 	cfg := threeTierConfig()
 	cfg.Tools.LLM.UseProvider = "anytool"
 
-	// 被 [tools.llm.<name>] 点名的工具仍走自己的覆盖。
 	if got := modelOf(t, cfg, "", "micro_agent"); got != "tool-model" {
 		t.Errorf("micro_agent → %q, want 专属覆盖优先于 tools.llm 兜底", got)
 	}
-	// 其余工具（包括匹配表里根本没有的名字）一律落到 tools.llm。
 	for _, tool := range []string{"thinking", "deepthinking", "design", "unlisted_tool"} {
 		if got := modelOf(t, cfg, "", tool); got != "tools-lvl-model" {
 			t.Errorf("tool %q → %q, want tools-lvl-model（tools.llm.use_provider 兜底）", tool, got)
 		}
 	}
-	// 没有工具名时完全不受 tools.llm 影响 —— 否则 Agent 会被工具层兜底劫走。
 	if got := modelOf(t, cfg, "", ""); got != "global-model" {
 		t.Errorf("无工具名 → %q, want global", got)
 	}
@@ -91,8 +82,6 @@ func TestResolveProvider_ToolsLevelFallbackCoversEveryTool(t *testing.T) {
 	}
 }
 
-// Agent 名字有 -agent 后缀的老写法（conductor-agent / coding-agent …），大小写也不统一，
-// 甚至可能是空串。匹配表漏掉任何一种写法，该 Agent 就静默回落到 global。
 func TestResolveProvider_AgentNameSpellings(t *testing.T) {
 	spellings := map[string][]string{
 		"director": {"director", "Director", "director-agent", "DIRECTOR-AGENT", "conductor-agent", "Conductor-Agent"},
@@ -104,7 +93,6 @@ func TestResolveProvider_AgentNameSpellings(t *testing.T) {
 	}
 	for canon, names := range spellings {
 		cfg := threeTierConfig()
-		// 清掉 coding 的默认覆盖，改成只给"当前被测 Agent"设覆盖。
 		cfg.Agents.LLM.Coding = nil
 		switch canon {
 		case "director":
@@ -127,16 +115,12 @@ func TestResolveProvider_AgentNameSpellings(t *testing.T) {
 		}
 	}
 
-	// 下划线写法不在匹配表里（只有 "-" 后缀形式）：这是刻意收窄的接受面，
-	// 记在这里防止有人"顺手加个 case"把优先级搞乱。
 	underscore := threeTierConfig()
 	underscore.Agents.LLM.Coding = &AgentLLMOverride{UseProvider: "agentp"}
 	if got := modelOf(t, underscore, "coding_agent", ""); got != "global-model" {
 		t.Errorf("coding_agent → %q, want 回落 global（匹配表不认下划线）", got)
 	}
 
-	// Custom Agent 的名字是运行期动态的，匹配表里没有 → 必须回落 global，
-	// 而不是报错或落到某个内建 Agent 的覆盖上。
 	cfg := threeTierConfig()
 	if got := modelOf(t, cfg, "security_auditor", ""); got != "global-model" {
 		t.Errorf("custom agent → %q, want global-model", got)
@@ -144,7 +128,6 @@ func TestResolveProvider_AgentNameSpellings(t *testing.T) {
 }
 
 func TestResolveProvider_Errors(t *testing.T) {
-	// 名字写了但 providers 里没有：错误必须点名该名字，否则用户无从下手。
 	cfg := threeTierConfig()
 	cfg.Agents.LLM.Coding = &AgentLLMOverride{UseProvider: "typo"}
 	if _, err := cfg.ResolveProvider("coding", ""); err == nil {
@@ -153,7 +136,6 @@ func TestResolveProvider_Errors(t *testing.T) {
 		t.Errorf("err = %v, want it to name the missing provider", err)
 	}
 
-	// 一个 provider 都没有配：不能返回零值 ProviderConfig 让上层去撞 nil。
 	empty := &Config{}
 	if _, err := empty.ResolveProvider("", ""); err == nil || err.Error() != "no LLM provider configured" {
 		t.Errorf("err = %v, want \"no LLM provider configured\"", err)
@@ -195,19 +177,16 @@ func TestGetSortedFallbackProviders(t *testing.T) {
 		"a": {Model: "a"}, "b": {Model: "b"}, "c": {Model: "c"},
 	}
 
-	// 没有配 fallback → nil（而不是空切片：上层用 len() 判空，但 nil 是原语义）。
 	p := &ProviderConfig{}
 	if got := p.GetSortedFallbackProviders(all); got != nil {
 		t.Errorf("empty fallback list → %v, want nil", got)
 	}
 
-	// 全部权重为 0：保持声明顺序。加一次"按名字排序"就是行为变更。
 	p = &ProviderConfig{FallbackProviders: []FallbackProvider{{Provider: "c"}, {Provider: "a"}, {Provider: "b"}}}
 	if got := fallbackNames(p.GetSortedFallbackProviders(all)); got != "c,a,b" {
 		t.Errorf("无权重时 → %s, want 保持声明顺序 c,a,b", got)
 	}
 
-	// 有权重：降序，且同权重保持声明顺序（SliceStable）。
 	p = &ProviderConfig{FallbackProviders: []FallbackProvider{
 		{Provider: "a", Weight: 1}, {Provider: "b", Weight: 2}, {Provider: "c", Weight: 1},
 	}}
@@ -215,7 +194,6 @@ func TestGetSortedFallbackProviders(t *testing.T) {
 		t.Errorf("有权重时 → %s, want b,a,c（降序 + 同权重稳定）", got)
 	}
 
-	// 引用了不存在的 provider 必须被剔除，否则 FallbackEngine 会在运行期拿到空配置。
 	p = &ProviderConfig{FallbackProviders: []FallbackProvider{{Provider: "ghost"}, {Provider: "a"}, {Provider: "b", Weight: 5}}}
 	got := p.GetSortedFallbackProviders(all)
 	if fallbackNames(got) != "b,a" {
@@ -231,9 +209,6 @@ func fallbackNames(fs []FallbackProvider) string {
 	return strings.Join(out, ",")
 }
 
-// fallback_providers = ["deepseek"] 的字符串形式与 { provider=..., weight=... }
-// 的表形式共用一个类型：短写走 UnmarshalText，全写走 UnmarshalTOML（内联表解不成
-// 字符串，只能自己接 map[string]any）。
 func TestFallbackProviderUnmarshalText(t *testing.T) {
 	var fp FallbackProvider
 	if err := fp.UnmarshalText([]byte("mimo")); err != nil {
@@ -244,9 +219,6 @@ func TestFallbackProviderUnmarshalText(t *testing.T) {
 	}
 }
 
-// 文档（docs/config-guide.md §4.5、docs/llm-fallback-config.md）同时给出了短写与全写两种
-// 写法，所以解码器两条路都得真的通。只实现 UnmarshalText 时全写会在加载期直接失败：
-// "TOML value has type map[string]any; destination has type primitive (string-like)"。
 func TestFallbackProvidersDecodeBothForms(t *testing.T) {
 	body := `[llm]
 use_provider = "main"
@@ -282,9 +254,11 @@ api_key = "k"
 	}
 	got := cfg.Global.LLM.Providers["main"].FallbackProviders
 	want := []FallbackProvider{
-		{Provider: "plain", Weight: 0},  // 短写：裸字符串，weight 归零
-		{Provider: "other", Weight: 10}, // 全写：内联表
-		{Provider: "third", Weight: 5},  // 同上，顺序按书写保留
+		{Provider: "plain", Weight: 0},
+
+		{Provider: "other", Weight: 10},
+
+		{Provider: "third", Weight: 5},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("解出 %d 条 fallback_providers，want %d: %+v", len(got), len(want), got)
@@ -294,7 +268,6 @@ api_key = "k"
 			t.Errorf("fallback_providers[%d] = %+v, want %+v", i, got[i], want[i])
 		}
 	}
-	// 权重必须在排序时真的被看到：装了 weight 后高权重要排前面。
 	all := cfg.Global.LLM.Providers
 	main := all["main"]
 	if names := fallbackNames(main.GetSortedFallbackProviders(all)); names != "other,third,plain" {
@@ -302,8 +275,6 @@ api_key = "k"
 	}
 }
 
-// 全写写错时必须是加载期可读的报错，而不是静默解成空 provider（空名字会让
-// FallbackEngine 拿不到配置又没有任何提示）。
 func TestFallbackProviderTableErrors(t *testing.T) {
 	cases := map[string]struct {
 		entry string
@@ -328,8 +299,6 @@ func TestFallbackProviderTableErrors(t *testing.T) {
 	}
 }
 
-// mustTomlTable 把 "{ provider = \"a\" }" 这样的内联表真正过一遍 toml 解码器，
-// 拿到的东西与生产路径传给 UnmarshalTOML 的完全一致（整数是 int64）。
 func mustTomlTable(t *testing.T, inline string) any {
 	t.Helper()
 	var doc map[string]any
@@ -343,14 +312,15 @@ func mustTomlTable(t *testing.T, inline string) any {
 
 func TestRoutingIsAuto(t *testing.T) {
 	cases := map[string]bool{
-		"":        true, // 缺省即 auto（老配置没有 [routing] 段）
+		"": true,
+
 		"auto":    true,
 		"Auto":    true,
 		"  auto":  true,
 		"fixed":   false,
 		"FIXED":   false,
 		" fixed ": false,
-		"bogus":   true, // 认不出的值按 auto 处理：写错 mode 不该关掉路由
+		"bogus":   true,
 	}
 	for mode, want := range cases {
 		if got := (RoutingConfig{Mode: mode}).IsAuto(); got != want {
@@ -359,14 +329,12 @@ func TestRoutingIsAuto(t *testing.T) {
 	}
 }
 
-// ---------- 全局单例：LLM 超时与 deferred 开关 ----------
-
-// FormatLLMTimeout 的输出要写进 TOML 并给用户看，所以必须能被 time.ParseDuration
-// 读回来；不可解析的输出在下次加载时变成"配置项凭空消失"。
 func TestFormatLLMTimeoutParsesBack(t *testing.T) {
 	cases := map[time.Duration]string{
-		45 * time.Second:        "45s",   // 不足一分钟 → 整秒
-		90 * time.Second:        "1m30s", // 满一分钟起改用复数单位
+		45 * time.Second: "45s",
+
+		90 * time.Second: "1m30s",
+
 		2 * time.Minute:         "2m",
 		90 * time.Minute:        "1h30m",
 		1500 * time.Millisecond: "1.5s",
@@ -381,7 +349,6 @@ func TestFormatLLMTimeoutParsesBack(t *testing.T) {
 			t.Errorf("FormatLLMTimeout(%v) = %q 无法被 ParseDuration 读回: %v", d, FormatLLMTimeout(d), err)
 		}
 	}
-	// 非正值必须是 "0s" 而不是 ""：空串写进配置文件会让 TOML 直接解析失败。
 	for _, d := range []time.Duration{0, -time.Second} {
 		if got := FormatLLMTimeout(d); got != "0s" {
 			t.Errorf("FormatLLMTimeout(%v) = %q, want \"0s\"", d, got)
@@ -389,11 +356,9 @@ func TestFormatLLMTimeoutParsesBack(t *testing.T) {
 	}
 }
 
-// 把全局超时归零等于让 LLM 调用失去超时，所以写入口必须拒绝非正值并保留现值。
 func TestSetGlobalLLMTimeoutRejectsNonPositive(t *testing.T) {
 	prev := GlobalLLMTimeout()
 	t.Cleanup(func() {
-		// 全局单例没有"清空"的合法路径，恢复时同样只接受正值。
 		if prev > 0 {
 			SetGlobalLLMTimeout(prev)
 		} else {
@@ -413,8 +378,6 @@ func TestSetGlobalLLMTimeoutRejectsNonPositive(t *testing.T) {
 	}
 }
 
-// [tools.deferred] 的关法是 disable=true（不是 enabled=false）；
-// BudgetTokens=0 表示"没写这一段"→ 归一化成缺省预算，负值才是显式"不设预算"。
 func TestGlobalDeferredToolsNormalization(t *testing.T) {
 	prev := GlobalDeferredTools()
 	t.Cleanup(func() { SetGlobalDeferredTools(prev) })

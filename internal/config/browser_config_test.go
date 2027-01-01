@@ -9,7 +9,6 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// minimalConfig 只带一个可用 provider，用于观察各段的缺省填充行为。
 func minimalConfig(t *testing.T, extraSection string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.toml")
@@ -28,8 +27,6 @@ api_key = "k"
 	return path
 }
 
-// TestBrowserDefaultsWhenSectionAbsent 覆盖真实升级场景：老配置没有 [browser] 段，
-// Go 零值会把 enable 读成 false —— 必须由整表缺省兜住，否则新能力被静默关掉。
 func TestBrowserDefaultsWhenSectionAbsent(t *testing.T) {
 	cfg, err := LoadFromFile(minimalConfig(t, ""))
 	if err != nil {
@@ -65,14 +62,11 @@ enable = false
 	if cfg.Browser.Enabled {
 		t.Error("an explicit [browser] enable=false must stay disabled")
 	}
-	// 其余字段仍要兜到默认，避免半截配置把执行层带进非法状态
 	if cfg.Browser.MaxOutputBytes <= 0 || cfg.Browser.DialogPolicy == "" {
 		t.Errorf("partial section should still be filled: %+v", cfg.Browser)
 	}
 }
 
-// 被删的键（enabled / cdp_timeout / command_timeout / …）既不能再改变生效值，
-// 也必须在 removedKeyReports 里被点名 —— 静默失效比报错更坏。
 func TestBrowserRemovedKeysAreReportedAndIgnored(t *testing.T) {
 	path := minimalConfig(t, `
 [browser]
@@ -98,7 +92,6 @@ max_chrome = 3
 		t.Fatalf("decode: %v", err)
 	}
 	reports := strings.Join(removedKeyReports(md), "; ")
-	// cdp_timeout / command_timeout / max_chrome 都归并到父表 browser 那一行（最长前缀命中）。
 	for _, want := range []string{"browser.enabled", "browser →"} {
 		if !strings.Contains(reports, want) {
 			t.Errorf("removedKeyReports 里没有 %s: %s", want, reports)
@@ -106,8 +99,6 @@ max_chrome = 3
 	}
 }
 
-// TestBrowserLegacyOnlySectionKeepsDefaults：旧浏览器栈的 [browser] 段只剩
-// headless / browser_path 这类失效键时，enable 的缺省照样是 true。
 func TestBrowserLegacyOnlySectionKeepsDefaults(t *testing.T) {
 	cfg, err := LoadFromFile(minimalConfig(t, `
 [browser]
@@ -129,8 +120,6 @@ browser_path = "/bin/google-chrome"
 	}
 }
 
-// TestBrowserMixedSectionKeepsExplicitDisable：段里有新 schema 认识的键时，
-// enable = false 就是用户显式意图，必须被尊重。
 func TestBrowserMixedSectionKeepsExplicitDisable(t *testing.T) {
 	cfg, err := LoadFromFile(minimalConfig(t, `
 [browser]
@@ -148,9 +137,6 @@ mode = "headful"
 	}
 }
 
-// TestBrowserTimeoutFloors 保证两个超时的大小关系：外层必须晚于上游内部超时，
-// 否则模型只会看到"命令超时"而看不到上游给出的真实原因。
-// 两个键已从 TOML 删除，这里守的是默认值本身满足这条不变量。
 func TestBrowserTimeoutFloors(t *testing.T) {
 	cfg, err := LoadFromFile(minimalConfig(t, ""))
 	if err != nil {

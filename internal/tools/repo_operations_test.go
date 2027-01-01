@@ -11,12 +11,6 @@ import (
 	"yagent/internal/mcp"
 )
 
-// 这组用例钉的是 A：索引未就绪时六个 repo 工具必须返回**成功类型 + notice + 空结果**。
-// 曾经的行为是把 mcp.IndexBuildingMessage 当成功结果返回，六个桥随后把这段中文当 JSON
-// 解析 —— 模型看到的是"无法解析…结果"，而请求根本没发出去。
-
-// stubToolCaller 是 repo 桥对 MCP 客户端的最小假实现（接口在 repo_operations.go）。
-// alive=true 是索引构建期的真实形状：进程活着，只是 initialized 还没置上。
 type stubToolCaller struct {
 	alive bool
 	text  string
@@ -32,8 +26,6 @@ func (s stubToolCaller) CallTool(_ context.Context, _ string, _ map[string]inter
 	return &mcp.ToolCallResult{Content: []mcp.ToolContent{{Type: "text", Text: s.text}}}, nil
 }
 
-// indexBuildingCaller 复现 client.CallTool 在未 initialize 时的返回：
-// 哨兵 + 整句替代方案（internal/mcp/AGENTS.md 硬约束 14）。
 func indexBuildingCaller() stubToolCaller {
 	return stubToolCaller{alive: true, err: fmt.Errorf("%w: %s", mcp.ErrIndexBuilding, mcp.IndexBuildingMessage)}
 }
@@ -95,7 +87,6 @@ func TestRepoOperationsTool_IndexBuildingReturnsNotice(t *testing.T) {
 	}
 }
 
-// 空结果必须是 [] 而不是 null：null 与"字段没给"在模型眼里是同一件事。
 func TestRepoOperationsTool_IndexBuildingEmptyResultsAreArrays(t *testing.T) {
 	ctx := context.Background()
 	tool := indexBuildingTool()
@@ -133,8 +124,6 @@ func TestRepoOperationsTool_IndexBuildingEmptyResultsAreArrays(t *testing.T) {
 	}
 }
 
-// callMCPTool 是哨兵的传递点：它把"索引构建中"当普通错误包出去，
-// 但 %w 必须保住 errors.Is 判定，否则六个 Execute 的降级分支全部失效。
 func TestRepoOperationsTool_IndexBuildingKeepsSentinel(t *testing.T) {
 	tool := indexBuildingTool()
 	_, err := tool.callMCPTool(context.Background(), "codeseek_search", nil)
@@ -143,8 +132,6 @@ func TestRepoOperationsTool_IndexBuildingKeepsSentinel(t *testing.T) {
 	}
 }
 
-// 未配置 MCP 时构造出来的工具必须还能报"未配置"：具体类型指针装进 interface
-// 之后就不再等于 nil（根 AGENTS.md §9.2），那一层 nil 判断只能由构造函数做。
 func TestNewRepoOperationsToolNilClientStaysUnconfigured(t *testing.T) {
 	tool := NewRepoOperationsTool(nil, "/tmp", 0)
 	if tool.mcpClient != nil {
@@ -156,8 +143,6 @@ func TestNewRepoOperationsToolNilClientStaysUnconfigured(t *testing.T) {
 	}
 }
 
-// 解析失败必须带上原始回执的前 200 字符：否则"无法解析搜索结果"这七个字
-// 是日志里唯一的信息，下次还得靠猜。
 func TestRepoOperationsParsersIncludeRawExcerpt(t *testing.T) {
 	raw := strings.Repeat("这不是 JSON ", 40) + "\n" + strings.Repeat("x", 400)
 
@@ -196,7 +181,6 @@ func TestRepoOperationsParsersIncludeRawExcerpt(t *testing.T) {
 	}
 }
 
-// 索引未就绪之外的错误仍按老路走：真正的解析失败没被 notice 分支吞掉。
 func TestRepoOperationsTool_ParseFailureStillFails(t *testing.T) {
 	tool := &RepoOperationsTool{mcpClient: stubToolCaller{alive: true, text: "这不是 JSON"}}
 	_, err := tool.ExecuteSemanticSearch(context.Background(), map[string]interface{}{"query": "q"})

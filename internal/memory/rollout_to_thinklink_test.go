@@ -1,11 +1,6 @@
 package memory
 
-// rollout_to_thinklink_test.go — 切点读（ReadRolloutMemoryToThinklink）的行为闸门。
 //
-// 切点的语义只有一条：按物理行序解析到第 ordinal 个（0-based）thinklink_entry 行**为止**，
-// 该行本身进 info.ThinklinkEntries，它后面的每一行都不解析。fixture 因此刻意造成
-// 「消息 → thinklink_entry → 消息 → thinklink_entry → …」的交错形状（真实 rollout 的落盘序），
-// 而不是把事件集中在一处 —— 集中放的话"切点后还有没有消息"根本测不出来。
 
 import (
 	"encoding/json"
@@ -14,7 +9,6 @@ import (
 	"testing"
 )
 
-// thinklinkEventLine 拼一行 event_msg/thinklink_entry 信封（与 writer 的落盘形状一致）。
 func thinklinkEventLine(t *testing.T, ts, kind, text string, step int) string {
 	t.Helper()
 	payload, err := json.Marshal(map[string]interface{}{
@@ -29,11 +23,9 @@ func thinklinkEventLine(t *testing.T, ts, kind, text string, step int) string {
 	return rrLine(ts, "event_msg", string(payload))
 }
 
-// thinklinkForkFixture 造一份 3 条 thinklink_entry + 6 条消息交错的 rollout：
-//
-//	msg(user "first ask") → tl#0(user_input) → msg(assistant "answer one") → tl#1(thought_plan)
-//	→ msg(user "second ask") → msg(assistant "answer two") → tl#2(thought_plan)
-//	→ msg(user "third ask") → msg(assistant "answer three")
+// msg(user "first ask") → tl#0(user_input) → msg(assistant "answer one") → tl#1(thought_plan)
+// → msg(user "second ask") → msg(assistant "answer two") → tl#2(thought_plan)
+// → msg(user "third ask") → msg(assistant "answer three")
 func thinklinkForkFixture(t *testing.T) string {
 	t.Helper()
 	lines := []string{
@@ -52,7 +44,6 @@ func thinklinkForkFixture(t *testing.T) string {
 	return writeRolloutFixture(t, "rollout-to-thinklink.jsonl", lines)
 }
 
-// 切点语义：第 N 条 thinklink_entry 行是最后一行被解析的行，它后面的消息一条都不进来。
 func TestReadRolloutMemoryToThinklinkCutsAfterNthEntry(t *testing.T) {
 	path := thinklinkForkFixture(t)
 
@@ -90,7 +81,6 @@ func TestReadRolloutMemoryToThinklinkCutsAfterNthEntry(t *testing.T) {
 		if cut.Kind != c.wantTlKind || cut.Step != c.wantTlStep {
 			t.Errorf("ordinal %d: cut entry = %+v, want kind=%q step=%d", c.ordinal, cut, c.wantTlKind, c.wantTlStep)
 		}
-		// 切点条目必须是整读结果里的同一条（序号与文件物理序一致，不是某种重排）。
 		_, full, ferr := ReadRolloutMemory(path, DefaultRolloutReadOptions())
 		if ferr != nil {
 			t.Fatalf("ordinal %d: ReadRolloutMemory: %v", c.ordinal, ferr)
@@ -102,12 +92,8 @@ func TestReadRolloutMemoryToThinklinkCutsAfterNthEntry(t *testing.T) {
 	}
 }
 
-// 真实落盘序的 fixture：Director 先写 thinklink_entry(user_input)、**再**写 human 的
-// response_item（internal/agents/director/planner_run.go 的 AddUserInput → seedHumanInput）。
-// 上面那份 fixture 是反的（human 在前），测不出"切点行把用户输入自己切掉"这条路径。
-//
-//	tl#0(user_input "first ask") → msg(user "first ask") → msg(assistant "answer one")
-//	→ tl#1(thought_plan) → msg(user "second ask") → msg(assistant "answer two")
+// tl#0(user_input "first ask") → msg(user "first ask") → msg(assistant "answer one")
+// → tl#1(thought_plan) → msg(user "second ask") → msg(assistant "answer two")
 func thinklinkForkFixtureRealOrder(t *testing.T) string {
 	t.Helper()
 	lines := []string{
@@ -123,9 +109,6 @@ func thinklinkForkFixtureRealOrder(t *testing.T) string {
 	return writeRolloutFixture(t, "rollout-to-thinklink-real.jsonl", lines)
 }
 
-// 切点命中但前缀里一条消息都没有（node #0 且那条 user_input 的 thinklink_entry 就是最早的行）：
-// 这是**合法结果**，返回 Size()==0 的记忆 + nil error —— 调用方拿切点节点的 Content 补回会话。
-// 以前这里穿透成 errNoRolloutMessages，症状是"任何会话 fork 第一个节点必然失败"。
 func TestReadRolloutMemoryToThinklinkEmptyPrefixIsLegal(t *testing.T) {
 	path := thinklinkForkFixtureRealOrder(t)
 
@@ -150,12 +133,10 @@ func TestReadRolloutMemoryToThinklinkEmptyPrefixIsLegal(t *testing.T) {
 		t.Errorf("SessionID = %q, want sess-real（空记忆不等于空 info）", info.SessionID)
 	}
 
-	// 越界（切点压根没命中）仍是哨兵：不许被"空记忆"这条规则吞掉。
 	if _, _, err := ReadRolloutMemoryToThinklink(path, 9, DefaultRolloutReadOptions()); !errors.Is(err, ErrThinklinkOrdinalOutOfRange) {
 		t.Errorf("ordinal 9: err = %v, want ErrThinklinkOrdinalOutOfRange", err)
 	}
 
-	// 同一份真实写序的文件，切到 thought_plan（ordinal 1）：前缀照常出消息，空记忆规则不介入。
 	mem1, info1, err := ReadRolloutMemoryToThinklink(path, 1, DefaultRolloutReadOptions())
 	if err != nil {
 		t.Fatalf("ordinal 1: %v", err)
@@ -168,10 +149,9 @@ func TestReadRolloutMemoryToThinklinkEmptyPrefixIsLegal(t *testing.T) {
 	}
 }
 
-// 前缀消息数超过默认 MaxSize(300) 时必须抬高它：Replace 装载不裁剪，但 fork 之后用户第一次
-// 追加就会按 MaxSize 裁 —— 刚恢复的早期上下文会整段丢。
 func TestReadRolloutMemoryToThinklinkRaisesMaxSizeForAppend(t *testing.T) {
-	const pairs = 160 // 320 条消息
+	const pairs = 160
+
 	lines := []string{
 		rrLine(rrTs1, "session_meta", rrMeta("sess-long", "/repo", "main")),
 		rrLine(rrTs1, "turn_context", rrTurnCtx("model-x", "/repo")),
@@ -205,7 +185,6 @@ func TestReadRolloutMemoryToThinklinkRaisesMaxSizeForAppend(t *testing.T) {
 		t.Errorf("oldest message = %q, want %q（早期上下文被裁掉了）", after[0].Content, first)
 	}
 
-	// 整读路径（/resume 用它）不动：MaxSize 仍是默认的 300。
 	full, _, err := ReadRolloutMemory(path, DefaultRolloutReadOptions())
 	if err != nil {
 		t.Fatalf("ReadRolloutMemory: %v", err)
@@ -215,7 +194,6 @@ func TestReadRolloutMemoryToThinklinkRaisesMaxSizeForAppend(t *testing.T) {
 	}
 }
 
-// 越界的三张脸：负数、超出已有条数、文件里一条 thinklink_entry 都没有。
 func TestReadRolloutMemoryToThinklinkOutOfRange(t *testing.T) {
 	path := thinklinkForkFixture(t)
 
@@ -242,7 +220,6 @@ func TestReadRolloutMemoryToThinklinkOutOfRange(t *testing.T) {
 	}
 }
 
-// 回归：同一份文件整读仍是全量 —— 加切点不许把默认路径一起改了。
 func TestReadRolloutMemoryDefaultReadIsUnaffected(t *testing.T) {
 	path := thinklinkForkFixture(t)
 
@@ -263,14 +240,11 @@ func TestReadRolloutMemoryDefaultReadIsUnaffected(t *testing.T) {
 	if info.Messages != 6 {
 		t.Errorf("info.Messages = %d, want 6", info.Messages)
 	}
-	// 切点读与整读的 info 头字段同源（session_meta 解析结果不能因为早停而丢）。
 	if info.SessionID != "sess-fork" || info.CWD != "/repo" {
 		t.Errorf("info = {SessionID:%q CWD:%q}, want {sess-fork /repo}", info.SessionID, info.CWD)
 	}
 }
 
-// 第二条扫行路径（bufio.Reader，ErrTooLong 回退）必须遵守同一个切点判据：
-// 只改 stream() 的循环、忘了 streamWithReader()，症状是"超长行的 rollout 切点读成了整读"。
 func TestReadRolloutMemoryToThinklinkReaderPathHonoursCut(t *testing.T) {
 	path := thinklinkForkFixture(t)
 
@@ -285,8 +259,6 @@ func TestReadRolloutMemoryToThinklinkReaderPathHonoursCut(t *testing.T) {
 	if len(p.info.ThinklinkEntries) != 2 {
 		t.Errorf("ThinklinkEntries = %d, want 2", len(p.info.ThinklinkEntries))
 	}
-	// 第二条 thinklink_entry 之后的那条 user 消息（"second ask"）不该被解析：
-	// LastUserInput 停在切点之前那条，是"行确实没被读"的判据。
 	if p.info.LastUserInput != "first ask" {
 		t.Errorf("LastUserInput = %q, want %q — 切点后的行仍被解析了", p.info.LastUserInput, "first ask")
 	}

@@ -48,7 +48,6 @@ func TestElaborate_MinimalSpec(t *testing.T) {
 	}
 }
 
-// 能力清单从注册表派生，不让生成侧自己填一份会漂的清单。
 func TestElaborate_DerivesEffectsFromRegistry(t *testing.T) {
 	b, err := plasma.Elaborate([]byte(minimalSpecJSON), plasma.DefaultDefaults())
 	if err != nil {
@@ -65,8 +64,6 @@ func TestElaborate_DerivesEffectsFromRegistry(t *testing.T) {
 	}
 }
 
-// DefaultDefaults 的每个值都必须真的被用到（坑 35：文档写一个数、六处手写另一个数，
-// 那个文档里的数从来没生效过）。
 func TestElaborate_DefaultsAreActuallyUsed(t *testing.T) {
 	d := plasma.DefaultDefaults()
 	b, err := plasma.Elaborate([]byte(minimalSpecJSON), d)
@@ -100,7 +97,6 @@ func TestElaborate_DefaultsAreActuallyUsed(t *testing.T) {
 	if len(b.Policy.Deny) != len(d.Deny) {
 		t.Errorf("Deny = %v, want %v", b.Policy.Deny, d.Deny)
 	}
-	// 覆盖值必须生效，否则"注入 Defaults"这条通道是装饰。
 	custom := d
 	custom.MaxSteps = 42
 	custom.Lang = "English"
@@ -191,7 +187,6 @@ func TestElaborate_RejectsBadShapes(t *testing.T) {
 	}
 }
 
-// TaskForAgent 与 thinking 不进落盘 IR：前者是"这次要干什么"，后者是设计过程。
 func TestElaborate_TaskIsNotPersisted(t *testing.T) {
 	b, err := plasma.Elaborate([]byte(minimalSpecJSON), plasma.DefaultDefaults())
 	if err != nil {
@@ -213,7 +208,6 @@ func TestElaborate_TaskIsNotPersisted(t *testing.T) {
 	}
 }
 
-// 扩充必须幂等：落盘后再读回来不得产生第二份形状（否则每次读写都产出一整片 diff）。
 func TestElaborate_Idempotent(t *testing.T) {
 	b, err := plasma.Elaborate([]byte(minimalSpecJSON), plasma.DefaultDefaults())
 	if err != nil {

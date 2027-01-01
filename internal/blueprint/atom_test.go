@@ -29,7 +29,6 @@ func TestAtomLineRoundTrip(t *testing.T) {
 	}
 }
 
-// 未知元数据键必须原样活着：文档格式将来加键时，旧版本读新文档不该把信息读丢。
 func TestAtomLineKeepsUnknownMetaKeys(t *testing.T) {
 	line := `- (b2f1) some claim <!--id:b2f1 where:a.go seen:2026-01-01T00:00:00Z state:ok confidence:high-->`
 	a, ok, err := ParseAtomLine(line)
@@ -44,7 +43,6 @@ func TestAtomLineKeepsUnknownMetaKeys(t *testing.T) {
 	}
 }
 
-// 一条都没有元数据注释的行不是原子（用户手写的正文要能活着）。
 func TestParseAtomLineToleratesForeignLines(t *testing.T) {
 	for _, line := range []string{
 		"",
@@ -63,7 +61,6 @@ func TestParseAtomLineToleratesForeignLines(t *testing.T) {
 	}
 }
 
-// 坏掉的原子必须响："看起来是我们写的、但元数据残缺"正是文档被改坏的信号。
 func TestParseAtomLineRejectsBrokenAtoms(t *testing.T) {
 	cases := map[string]string{
 		"缺 id":        `- (a7c3) claim <!--where:a.go-->`,

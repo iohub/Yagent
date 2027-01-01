@@ -7,12 +7,7 @@ import (
 	"testing"
 )
 
-// 本文件钉 I19（锚点三态）与 I10（结构指纹不符 → 标 stale 且**保留**旧散文）。
 //
-// 两条各答一件事，所以都要有（§5.2）：
-//   指纹答"这个模块形状变了，注解整体可疑"；锚点答"这句话指的那个东西没了"。
-//   只有前者时"结构没变但结论过期"会长期冒充事实；只有后者时
-//   一次整体重构里每条锚点仍可单独成立而整片说法已经错了。
 
 func TestAnchorVerificationIsThreeValued(t *testing.T) {
 	root := t.TempDir()
@@ -29,7 +24,8 @@ func TestAnchorVerificationIsThreeValued(t *testing.T) {
 		wantUnverifive bool
 	}{
 		{"bare path exists", "a.go", StateOK, false},
-		{"path not there yet", "sub/", StateStale, false}, // 目录还没建（建好之后的判定见下面那条）
+		{"path not there yet", "sub/", StateStale, false},
+
 		{"line in range", "a.go:2", StateOK, false},
 		{"line out of range", "a.go:99", StateStale, false},
 		{"line zero", "a.go:0", StateStale, false},
@@ -50,8 +46,6 @@ func TestAnchorVerificationIsThreeValued(t *testing.T) {
 		}
 	}
 
-	// 目录形态（`internal/tui/`）必须判得动 —— 建出来再验一次。
-	// 用**新的** checker：上一个 checker 已经把 "sub/" 记成不存在了（一次 fold 内只 stat 一遍）。
 	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o700); err != nil {
 		t.Fatalf("夹具目录失败: %v", err)
 	}
@@ -60,9 +54,6 @@ func TestAnchorVerificationIsThreeValued(t *testing.T) {
 	}
 }
 
-// §5.2 的"时机"：fold 末尾只验本次涉及的原子，单文件一次 stat/read，**本次 fold 内缓存**。
-// 这条钉住缓存，免得将来有人把 exists/lines 两张表当成 bug 删掉 —— 那会让一次 fold
-// 对同一个文件 stat 十几次。
 func TestAnchorCheckerCachesWithinFold(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "c.go"), []byte("package c\n"), 0o600); err != nil {
@@ -83,7 +74,6 @@ func TestAnchorCheckerCachesWithinFold(t *testing.T) {
 	}
 }
 
-// 符号匹配必须是词边界，不是子串：`Foo` 不该因为文件里有 `FooBar` 就被判成还在。
 func TestAnchorSymbolMatchIsWordBounded(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "b.go"), []byte("func FooBar() {}\n"), 0o600); err != nil {
@@ -98,8 +88,6 @@ func TestAnchorSymbolMatchIsWordBounded(t *testing.T) {
 	}
 }
 
-// I10：指纹不符 → 该片进 stale 集合，而**散文照旧渲染**。
-// 清空会把可用信息变成不可用；旧说法在下一次 Repo 覆盖之前仍然是"曾经成立的说法"。
 func TestFingerprintMismatchKeepsProseAndFlagsStale(t *testing.T) {
 	snap := testSnapshot(
 		Leaf{Dir: "internal/a", FilesTotal: 2, Fingerprint: "new-shape"},
@@ -108,9 +96,9 @@ func TestFingerprintMismatchKeepsProseAndFlagsStale(t *testing.T) {
 	)
 	doc := &Doc{
 		Front: Front{Version: docSchemaVersion, ModuleFingerprints: map[string]string{
-			"internal/a": "old-shape", // 形状变了
-			"internal/b": "same",      // 没变
-			// internal/c 从来没记过指纹：没有基线就没有证据说它变了，不许判过期
+			"internal/a": "old-shape",
+
+			"internal/b": "same",
 		}},
 		Body: "## Modules/internal/a\n" +
 			"- (aaaa) purpose: A does things <!--id:aaaa field:purpose where:internal/a/a.go state:ok-->\n" +

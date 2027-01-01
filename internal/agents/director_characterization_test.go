@@ -1,18 +1,8 @@
 package agents
 
-// director_characterization_test.go — P0-1 Phase 0 characterization 测试（回归防线资产）。
 //
-// 目的：固化 internal/agents/director.go 与 internal/agents/director/ 子包的当前行为，
-// 作为后续拆分搬迁逻辑时的回归防线。断言只锁定"关键特征"（输入→输出的关键不变量），
-// 不与实现细节强耦合，避免后续合法重构误报。所有用例稳定可重复（无随机、无真实时间依赖）。
 //
-// 覆盖三组行为：
-//  1. 压缩行为：applyEmergencyCompression / applyUltimateCompression
-//  2. 恢复行为：director.RecoveryHandler 熔断语义、ComputeBackoff、RetryWithBackoff
-//  3. Meta 解析：parseMetaAgentOutput
 //
-// 原组 4（工作区根知识文件的加载与缓存）已随那条注入一并删除：Director 不再预置根 AGENTS.md，
-// 见文件末尾的说明与 internal/agents/module_docs_test.go。
 
 import (
 	"context"
@@ -27,17 +17,12 @@ import (
 	"yagent/internal/memory"
 )
 
-// ─── 局部 helper ─────────────────────────────────────────────────────────────
-
-// newCharDirectorAgent 构造一个带自定义 mockEngine 的 DirectorAgent（子 agent 全 nil）。
 func newCharDirectorAgent(t *testing.T, engine llm.Engine, workDir string) *DirectorAgent {
 	t.Helper()
 	gctx := newTestGlobalCtx(workDir)
 	return newDirectorAgentForTest(gctx, engine, nil, nil, nil, nil, nil, nil, 10, nil, 3, config.Config{}, nil)
 }
 
-// charAssistantMessages 构造 n 条 assistant 文本消息（无 Thought & Plan 关键字，
-// 紧急压缩时每条消息整体作为一个过程块）。
 func charAssistantMessages(n int, prefix string) []llm.Message {
 	msgs := make([]llm.Message, 0, n)
 	for i := 0; i < n; i++ {
@@ -49,14 +34,6 @@ func charAssistantMessages(n int, prefix string) []llm.Message {
 	return msgs
 }
 
-// ─── 组 1a：紧急压缩 applyEmergencyCompression ───────────────────────────────
-
-// TestCharacterizationApplyEmergencyCompression 固化紧急压缩行为：
-//   - 块数 <= DefaultEmergencyCompressKeepLastN(3) 时全部保留且不调用 LLM；
-//   - 块数 > 3 时超出部分交给 LLM 总结（保留最近 3 个块），LLM 失败则降级为截断拼接；
-//   - 输出 messages 保留首条（system 原样）并追加单条 user 消息；
-//   - 原始任务取自 currentMemory 的第一条 human 消息（优先于消息列表中的 user 消息）；
-//   - 覆盖 currentMemory 为单条 human 消息，内容与输出末条 user 一致。
 func TestCharacterizationApplyEmergencyCompression(t *testing.T) {
 	const (
 		systemPrompt  = "SYSTEM_PROMPT_KEEP"
@@ -66,9 +43,10 @@ func TestCharacterizationApplyEmergencyCompression(t *testing.T) {
 	)
 
 	tests := []struct {
-		name                 string
-		assistantCount       int
-		llmErr               bool // mock LLM 是否返回错误
+		name           string
+		assistantCount int
+		llmErr         bool
+
 		wantLLMCalls         int
 		wantSummarizedByLLM  bool
 		wantSummarizedBlocks int
@@ -104,7 +82,7 @@ func TestCharacterizationApplyEmergencyCompression(t *testing.T) {
 				"assistant block D",
 			},
 			wantContentExcludes: []string{
-				"assistant block A", // 最早的块被 LLM 总结替换，不出现在保留区
+				"assistant block A",
 			},
 		},
 		{
@@ -118,7 +96,8 @@ func TestCharacterizationApplyEmergencyCompression(t *testing.T) {
 			wantContentContains: []string{
 				"### 原始任务",
 				originalTask,
-				"assistant block A", // 降级时 beforeBlocks 以原文拼接保留
+				"assistant block A",
+
 				"assistant block B",
 				"assistant block D",
 			},
@@ -154,7 +133,6 @@ func TestCharacterizationApplyEmergencyCompression(t *testing.T) {
 				t.Errorf("LLM calls = %d, want %d", llmCalls, tt.wantLLMCalls)
 			}
 
-			// 结构关键特征：保留首条 system（原样）+ 追加单条 user
 			if len(out) != 2 {
 				t.Fatalf("len(out) = %d, want 2", len(out))
 			}
@@ -165,7 +143,6 @@ func TestCharacterizationApplyEmergencyCompression(t *testing.T) {
 				t.Errorf("out[1].Role = %q, want %q", out[1].Role, llm.RoleUser)
 			}
 
-			// 内容关键特征
 			for _, sub := range tt.wantContentContains {
 				if !strings.Contains(out[1].Content, sub) {
 					t.Errorf("compressed user content should contain %q", sub)
@@ -177,7 +154,6 @@ func TestCharacterizationApplyEmergencyCompression(t *testing.T) {
 				}
 			}
 
-			// stats 关键特征
 			if stats.OriginalTokens <= 0 {
 				t.Errorf("stats.OriginalTokens = %d, want > 0", stats.OriginalTokens)
 			}
@@ -200,7 +176,6 @@ func TestCharacterizationApplyEmergencyCompression(t *testing.T) {
 				t.Errorf("stats.KeptBlocks = %d, want %d", stats.KeptBlocks, tt.wantKeptBlocks)
 			}
 
-			// memory 覆盖：清空后只剩一条 human 消息，内容与输出末条 user 一致
 			if len(agent.currentMemory.Snapshot()) != 1 {
 				t.Fatalf("currentMemory should be overwritten to a single message, got %d", len(agent.currentMemory.Snapshot()))
 			}
@@ -215,14 +190,6 @@ func TestCharacterizationApplyEmergencyCompression(t *testing.T) {
 	}
 }
 
-// ─── 组 1b：终极压缩 applyUltimateCompression ────────────────────────────────
-
-// TestCharacterizationApplyUltimateCompression 固化终极压缩行为（不依赖 LLM，
-// 由 thinklink Store 重建上下文）：
-//   - system 消息原样保留，其余消息重置为单条 user 重建消息；
-//   - 预算充足时保留全部 T&P 块（keep == totalPlans），含原始任务与 [CURRENT TASK] 标记；
-//   - 预算极小时循环递减保留数量直至硬截断兜底（truncated=true，keep=0）；
-//   - 覆盖 currentMemory 为单条 human 消息。
 func TestCharacterizationApplyUltimateCompression(t *testing.T) {
 	const (
 		systemContent = "SYSTEM_PROMPT_KEEP"
@@ -267,8 +234,9 @@ func TestCharacterizationApplyUltimateCompression(t *testing.T) {
 			},
 		},
 		{
-			name:          "tiny budget decrements plans and hard-truncates",
-			threshold:     10, // 远小于重建提示的固有体积 → 递减到 0 后硬截断兜底
+			name:      "tiny budget decrements plans and hard-truncates",
+			threshold: 10,
+
 			wantTruncated: true,
 			wantKeptPlans: 0,
 		},
@@ -279,7 +247,6 @@ func TestCharacterizationApplyUltimateCompression(t *testing.T) {
 			agent := buildAgent(t)
 			out, stats := agent.applyUltimateCompression(messages, tt.threshold)
 
-			// 结构关键特征：system 原样保留 + 单条 user 重建消息
 			if len(out) != 2 {
 				t.Fatalf("len(out) = %d, want 2", len(out))
 			}
@@ -293,14 +260,12 @@ func TestCharacterizationApplyUltimateCompression(t *testing.T) {
 				t.Errorf("rebuilt user content should not be empty (truncated=%v)", stats.Truncated)
 			}
 
-			// 内容关键特征
 			for _, sub := range tt.wantContains {
 				if !strings.Contains(out[1].Content, sub) {
 					t.Errorf("rebuilt user content should contain %q", sub)
 				}
 			}
 
-			// stats 关键特征
 			if stats.Truncated != tt.wantTruncated {
 				t.Errorf("stats.Truncated = %v, want %v", stats.Truncated, tt.wantTruncated)
 			}
@@ -320,7 +285,6 @@ func TestCharacterizationApplyUltimateCompression(t *testing.T) {
 				t.Errorf("stats.SavedTokens = %d, want >= 0", stats.SavedTokens)
 			}
 
-			// memory 覆盖：只剩一条 human 消息，内容与重建消息一致
 			if len(agent.currentMemory.Snapshot()) != 1 {
 				t.Fatalf("currentMemory should be overwritten to a single message, got %d", len(agent.currentMemory.Snapshot()))
 			}
@@ -335,21 +299,12 @@ func TestCharacterizationApplyUltimateCompression(t *testing.T) {
 	}
 }
 
-// ─── 组 2：恢复行为（director.RecoveryHandler）────────────────────────────────
-
-// TestCharacterizationRecoveryCircuitBreaker 固化熔断语义：
-//   - 初始 closed → IsCircuitBreakerOpen()==false；
-//   - 连续失败达到 threshold 后 open → IsCircuitBreakerOpen()==true；
-//   - Success 关闭熔断并清零失败计数；
-//   - 超过 ResetTimeout 后放行试运行（half-open）；试运行失败重新打开，试运行成功恢复 closed；
-//   - threshold=0 时熔断器不启用，永不打开；
-//   - Reset 重置到 closed。
 func TestCharacterizationRecoveryCircuitBreaker(t *testing.T) {
 	t.Run("opens after threshold consecutive failures", func(t *testing.T) {
 		r := director.NewRecoveryHandler(director.RecoveryConfig{
 			MaxRetries:                 3,
 			CircuitBreakerThreshold:    2,
-			CircuitBreakerResetTimeout: time.Hour, // 测试期间不会超时转 half-open
+			CircuitBreakerResetTimeout: time.Hour,
 		})
 		if r.IsCircuitBreakerOpen() {
 			t.Fatalf("initial state should allow requests")
@@ -366,7 +321,6 @@ func TestCharacterizationRecoveryCircuitBreaker(t *testing.T) {
 		if r.IsCircuitBreakerOpen() {
 			t.Fatalf("success should close an open breaker")
 		}
-		// 成功清零失败计数：随后一次失败不足以重新打开
 		r.RecordLLMFailure()
 		if r.IsCircuitBreakerOpen() {
 			t.Fatalf("failure count should have been reset by success")
@@ -383,24 +337,22 @@ func TestCharacterizationRecoveryCircuitBreaker(t *testing.T) {
 		if !r.IsCircuitBreakerOpen() {
 			t.Fatalf("should be open right after failure")
 		}
-		time.Sleep(5 * time.Millisecond) // 超过 ResetTimeout，确定性触发 half-open
+		time.Sleep(5 * time.Millisecond)
+
 		if r.IsCircuitBreakerOpen() {
 			t.Fatalf("half-open state should allow a trial request")
 		}
-		// 试运行失败 → 重新打开
 		r.RecordLLMFailure()
 		if !r.IsCircuitBreakerOpen() {
 			t.Fatalf("failed half-open trial should re-open the breaker")
 		}
-		// 再次超过 ResetTimeout 并试运行成功 → 恢复 closed
 		time.Sleep(5 * time.Millisecond)
-		_ = r.IsCircuitBreakerOpen() // 触发 open→half-open 转换（Allow 的副作用）
+		_ = r.IsCircuitBreakerOpen()
+
 		r.RecordLLMSuccess()
 		if r.IsCircuitBreakerOpen() {
 			t.Fatalf("successful half-open trial should close the breaker")
 		}
-		// 注："成功清零失败计数"语义已在 threshold=2 的子测试中固化；
-		// threshold=1 时再一次失败即达到阈值重新打开，无法在此验证。
 	})
 
 	t.Run("disabled when threshold is zero", func(t *testing.T) {
@@ -429,8 +381,6 @@ func TestCharacterizationRecoveryCircuitBreaker(t *testing.T) {
 	})
 }
 
-// TestCharacterizationComputeBackoff 固化指数退避序列：
-// 2^attempt 秒，上限 30 秒封顶。
 func TestCharacterizationComputeBackoff(t *testing.T) {
 	tests := []struct {
 		attempt int
@@ -441,7 +391,8 @@ func TestCharacterizationComputeBackoff(t *testing.T) {
 		{2, 4 * time.Second},
 		{3, 8 * time.Second},
 		{4, 16 * time.Second},
-		{5, 30 * time.Second}, // 封顶
+		{5, 30 * time.Second},
+
 		{10, 30 * time.Second},
 	}
 	for _, tt := range tests {
@@ -451,10 +402,6 @@ func TestCharacterizationComputeBackoff(t *testing.T) {
 	}
 }
 
-// TestCharacterizationRetryWithBackoff 固化重试语义：
-//   - 首次成功立即返回 nil 且只调用一次；
-//   - maxRetries=0 时失败不重试（无 sleep）；
-//   - ctx 已取消时在重试等待处返回 ctx.Err()。
 func TestCharacterizationRetryWithBackoff(t *testing.T) {
 	t.Run("returns nil on first success", func(t *testing.T) {
 		calls := 0
@@ -501,13 +448,4 @@ func TestCharacterizationRetryWithBackoff(t *testing.T) {
 	})
 }
 
-// ─── 组 3：Meta-Agent 生成路径（P9a 重写）────────────────────────────────────
 //
-// 历史这一组固化的 7 条 parseMetaAgentOutput 用例随函数一起删除：Go 侧不再解析
-// LLM 裸输出（生成职责移交 Python，bundle 由 plasma.Elaborate 归一化）。
-// 新路径的特征固化在 plasma_meta_test.go：可用性判据、降级、Link→5a→Ratchet 顺序、
-// 以及"执行参数来自 bundle.runtime"这一条。
-
-// 组 4（工作区根知识文件的加载与缓存）已随该注入一并删除：Director 不再预置任何根文件，
-// 子 Agent 只经 module_docs.go 拿目录级 AGENTS.md（browser 目标不注入），判据与闸门在
-// internal/agents/module_docs_test.go。

@@ -10,7 +10,6 @@ import (
 	"yagent/internal/blackboard"
 )
 
-// writeRawNoteFile 直接落一个便签文件，用来构造 v1 存量形态（WriteNote 只会写 v2）。
 func writeRawNoteFile(t *testing.T, boardID, agent, filename, content string) {
 	t.Helper()
 	dir := filepath.Join(blackboard.BoardDir(boardID), agent)
@@ -91,7 +90,6 @@ func TestListNotesLineFields(t *testing.T) {
 	if !strings.Contains(got, "artifact:20261013-000000-aaaaaaaa") {
 		t.Errorf("artifact id missing:\n%s", got)
 	}
-	// 枚举必须便宜：绝不把正文吐出来。
 	if strings.Contains(got, "正文正文正文") {
 		t.Errorf("list_notes must not return bodies:\n%s", got)
 	}
@@ -130,7 +128,6 @@ func TestListNotesPagination(t *testing.T) {
 	if !strings.Contains(page2, "showing 3-3") || strings.Contains(page2, "more:") {
 		t.Errorf("last page wrong:\n%s", page2)
 	}
-	// limit 有硬上限，越界 offset 要给可纠正的提示而不是空串。
 	clamped := callListNotes(t, "b1", map[string]interface{}{"limit": 9999})
 	if strings.Count(clamped, "\n") > 5 {
 		t.Errorf("limit was not clamped:\n%s", clamped)
@@ -141,7 +138,6 @@ func TestListNotesPagination(t *testing.T) {
 	}
 }
 
-// read_note 必须把 handoff 块渲染出来——那是这条便签的主要信息。
 func TestReadNoteRendersHandoff(t *testing.T) {
 	notesRoot(t)
 	ref, err := blackboard.WriteNote(blackboard.NoteInput{
@@ -177,13 +173,11 @@ func TestReadNoteRendersHandoff(t *testing.T) {
 			t.Errorf("read_note output missing %q:\n%s", want, text)
 		}
 	}
-	// 合规 handoff 不该出现降级标记。
 	if strings.Contains(text, "degraded:") {
 		t.Errorf("compliant handoff should not advertise degradation:\n%s", text)
 	}
 }
 
-// v1 存量便签读出来要诚实标降级。
 func TestReadNoteMarksV1Note(t *testing.T) {
 	notesRoot(t)
 	v1 := "---\n{\n  \"version\": 1,\n  \"note_ref\": \"repo_agent/20250601T090000Z_a1b2\",\n  \"board_id\": \"b1\",\n  \"agent\": \"repo_agent\",\n  \"tool\": \"delegate_repo\",\n  \"task\": \"t\",\n  \"summary\": \"当年那句摘要\",\n  \"body_size\": 8,\n  \"status\": \"ok\"\n}\n---\n正文内容在此\n"

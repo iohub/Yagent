@@ -1,12 +1,6 @@
 package gitinfo
 
-// gitinfo_test.go — P0.3 的闸门（docs/pause-resume-design.md §2 R6/R8、§5.2）。
 //
-// 这个包存在的唯一理由是"取消路径上也要拿得到仓库身份"：git_checkpoint.go 的
-// OnAgentExit 曾拿着已取消的 ctx 跑 git，每条命令都失败、错误被丢弃，于是
-// session 被记成"已完成"而状态文件被删。所以本文件最重要的是
-// TestCollect_SurvivesCancelledContext —— 去掉 Collect 里的 WithoutCancel，
-// 它必须变红；没有它，"best-effort"就只是注释。
 
 import (
 	"bytes"
@@ -29,9 +23,6 @@ func requireGit(t *testing.T) {
 	}
 }
 
-// gitRun 在 dir 里跑一条 git 命令，失败即 fatal。
-// 屏蔽用户全局配置：测试不能因为本机配了 core.hooksPath / credential helper /
-// init.defaultBranch 而改变行为。
 func gitRun(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
@@ -85,7 +76,6 @@ func TestIsRepo(t *testing.T) {
 	if !IsRepo(dir) {
 		t.Error("IsRepo(repo) = false, want true")
 	}
-	// 子目录里也要认得出仓库：rollout 的 cwd 可能落在项目根之外。
 	sub := filepath.Join(dir, "internal")
 	if err := os.MkdirAll(sub, 0o755); err != nil {
 		t.Fatalf("mkdir sub: %v", err)
@@ -109,7 +99,6 @@ func TestCollect_ReadsHeadBranchAndOrigin(t *testing.T) {
 	if info.Branch == "" || info.Branch == "HEAD" {
 		t.Errorf("Branch = %q, want a branch name (detached gives \"HEAD\")", info.Branch)
 	}
-	// 本地仓库没有 origin 是常态，不是错误。
 	if info.OriginURL != "" {
 		t.Errorf("OriginURL = %q, want empty for a repo without a remote", info.OriginURL)
 	}
@@ -121,12 +110,6 @@ func TestCollect_ReadsHeadBranchAndOrigin(t *testing.T) {
 	}
 }
 
-// TestCollect_SurvivesCancelledContext 是本包存在的理由。
-//
-// session_meta 与终止事件都可能在 ctx 已取消时写；直接拿这个 ctx 去 spawn git
-// 得到的是"全空身份 + 无人报错"，恢复侧就失去了判断"这份检查点属于哪个仓库、
-// 当时停在哪个提交"的唯一凭据。去掉 Collect 里的 context.WithoutCancel，
-// 这条必须变红。
 func TestCollect_SurvivesCancelledContext(t *testing.T) {
 	requireGit(t)
 	dir := repoWithCommit(t)
@@ -140,7 +123,6 @@ func TestCollect_SurvivesCancelledContext(t *testing.T) {
 		t.Errorf("SHA on a cancelled ctx = %q, want %q (WithoutCancel is load-bearing)", info.SHA, want)
 	}
 
-	// 已过期（不只是取消）也必须安全返回，而不是永久阻塞。
 	dead, cancelDead := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancelDead()
 	start := time.Now()
@@ -155,16 +137,13 @@ func TestCollect_SurvivesCancelledContext(t *testing.T) {
 func TestCollect_BestEffortShapes(t *testing.T) {
 	requireGit(t)
 
-	// 非仓库 → 零值，且不打扰用户（一次探测失败不是故障）。
 	if got := Collect(context.Background(), t.TempDir()); !got.Empty() {
 		t.Errorf("Collect(non-repo) = %+v, want zero Info", got)
 	}
-	// 空 dir 同样。
 	if got := Collect(context.Background(), ""); !got.Empty() {
 		t.Errorf(`Collect("") = %+v, want zero Info`, got)
 	}
 
-	// 仓库里还没有 commit：rev-parse HEAD 必然失败，SHA 要留空而不是编一个。
 	info := Collect(context.Background(), emptyRepo(t))
 	if info.SHA != "" {
 		t.Errorf("SHA in a repo with no commit = %q, want empty", info.SHA)

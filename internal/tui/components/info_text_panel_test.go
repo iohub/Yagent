@@ -8,14 +8,9 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// TextPanel 是 `/plasma`、`/proposals` 的共用输出面。它只借 infoDialogBase 的几何与
-// 按键，所以**必须**跟着那套矩阵一起被钉住：多行文本一旦换行，行数就不再等于条目数，
-// 而超出终端的那几行在 AltScreen 里既看不见也滚不回去（internal/tui/AGENTS.md 硬约束 11）。
-
 func textPanelLines(n int) []string {
 	lines := make([]string, 0, n)
 	for i := 0; i < n; i++ {
-		// 超长行 + 中文混排：Ellipsize 必须按显示宽度截断而不是按 rune 数。
 		lines = append(lines, fmt.Sprintf("%02d  fixtures.structural[%d]  PLS-501 结构夹具失败 %s",
 			i, i, strings.Repeat("很长的说明", 12)))
 	}
@@ -36,7 +31,8 @@ func TestTextPanel_SizeMatrix(t *testing.T) {
 				p.SetBounds(w, h)
 				out := p.View()
 				if out == "" {
-					continue // 尺寸守卫：窄于 40 列或矮于 5 行不渲染（与 /skills 同一套）
+					continue
+
 				}
 				lines := strings.Split(out, "\n")
 				if len(lines) > h {
@@ -52,8 +48,6 @@ func TestTextPanel_SizeMatrix(t *testing.T) {
 	}
 }
 
-// 面板必须能滚到底：这是"多行输出不进日志条目"这条选择的前提 ——
-// 放不下的内容得能看见，否则等于换个方式截断。
 func TestTextPanel_ScrollsToEnd(t *testing.T) {
 	p := NewTextPanel("t", "◆ proposals", textPanelLines(40), "")
 	p.SetBounds(100, 24)
@@ -74,13 +68,11 @@ func TestTextPanel_ScrollsToEnd(t *testing.T) {
 	if n := len(strings.Split(last, "\n")); n > 24 {
 		t.Errorf("滚到底之后 %d 行，超过终端高度", n)
 	}
-	// Esc 是"该退了"，Pop 由 model 做（与 /skills、/mcp 同形）。
 	if !p.HandleInfoKey(keyPress("esc")) {
 		t.Error("Esc 没有被当成关闭请求")
 	}
 }
 
-// 空内容不许画一个空框：那是"面板坏了"与"真的没有内容"无法区分的形态。
 func TestTextPanel_EmptyPlaceholderAndSetLines(t *testing.T) {
 	p := NewTextPanel("t", "◆ plasma", nil, "")
 	if got := p.Lines(); len(got) != 1 || got[0] != "（空）" {
@@ -91,7 +83,6 @@ func TestTextPanel_EmptyPlaceholderAndSetLines(t *testing.T) {
 	if got := p.Lines(); len(got) != 2 || got[0] != "a" || got[1] != "b" {
 		t.Fatalf("SetLines 后 Lines() = %v, want [a b]", got)
 	}
-	// 换一批行必须把滚动位置复位：停在旧 offset 上会让人以为新内容"只剩一半"。
 	p.SetBounds(100, 24)
 	p.HandleInfoKey(keyPress("j"))
 	p.SetLines([]string{"x"})
@@ -103,7 +94,6 @@ func TestTextPanel_EmptyPlaceholderAndSetLines(t *testing.T) {
 	}
 }
 
-// 实现 InfoPanel 才会被 model 的按键分发自动认领（漏了它，Esc 关不掉面板）。
 func TestTextPanel_ImplementsInfoPanel(t *testing.T) {
 	var panel InfoPanel = NewTextPanel("t", "◆ plasma", []string{"x"}, "")
 	if panel.ID() != "t" {

@@ -7,8 +7,6 @@ import (
 	"yagent/internal/tools"
 )
 
-// TestWorkspaceGuard_BrowserEvalAuthByRisk 验证 browser_eval 只对敏感 JS 要求授权：
-// 良性逃生口（reload/back/dispatchEvent）不该弹窗，否则模型会把 eval 当禁区。
 func TestWorkspaceGuard_BrowserEvalAuthByRisk(t *testing.T) {
 	guard := tools.NewWorkspaceGuard(t.TempDir(), tools.NewUserConfirmManager())
 

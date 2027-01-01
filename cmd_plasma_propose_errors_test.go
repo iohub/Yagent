@@ -14,11 +14,6 @@ import (
 	"yagent/internal/plasma"
 )
 
-// 本文件是 `yagent plasma propose` 的**失败可见性**与遥测口径：
-// Python 不可用必须给修复建议、信封坏了必须点名、坏行/窗口必须计数。
-// 每条都对应一次"静默失败"事故 —— 只 slog.Debug 了事的那种不算通过。
-
-// 假 zipapp：Available 判据只看它存不存在，内容无所谓。
 func fakeProposePyz(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "plasma.pyz")
@@ -28,7 +23,6 @@ func fakeProposePyz(t *testing.T) string {
 	return path
 }
 
-// 未知 agent 是**用法错**（exit 2），且文案要列出可用取值。
 func TestPlasmaProposeUnknownAgentIsUsageError(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	runner := &plasmaProposeStubRunner{}
@@ -58,7 +52,6 @@ func TestPlasmaProposeUnknownAgentIsUsageError(t *testing.T) {
 	}
 }
 
-// Python 不可用：返回可读错误（含 python 与修复建议），不 panic、不启动子进程。
 func TestPlasmaProposePythonUnavailable(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	settings := config.DefaultPlasmaConfig()
@@ -71,8 +64,7 @@ func TestPlasmaProposePythonUnavailable(t *testing.T) {
 		Settings: settings,
 		Pyz:      fakeProposePyz(t),
 		Runner:   runner,
-		// Available 留空：走 ADR-15 的唯一判据（plasmaInterpreter 会给原因）。
-		Notice: io.Discard,
+		Notice:   io.Discard,
 	})
 	if err == nil {
 		t.Fatal("[plasma] python 指向不存在的路径，propose 却成功了")
@@ -87,7 +79,6 @@ func TestPlasmaProposePythonUnavailable(t *testing.T) {
 	}
 }
 
-// 信封坏了 / 指向不存在的文件：都必须是错误，且把可诊断的片段打出来。
 func TestPlasmaProposeRejectsBadEnvelope(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -144,7 +135,6 @@ func TestPlasmaProposeRejectsBadEnvelope(t *testing.T) {
 	}
 }
 
-// 子进程失败必须可见，且保留 stderr 里的原因。
 func TestPlasmaProposeSurfacesPythonFailure(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	runner := &plasmaProposeStubRunner{err: fmt.Errorf("plasma: 子进程退出码 1（失败）；stderr 尾部：%s",
@@ -168,11 +158,9 @@ func TestPlasmaProposeSurfacesPythonFailure(t *testing.T) {
 	}
 }
 
-// 遥测口径：窗口取尾部 200 条匹配记录、坏行计数、别的 agent 不泄漏。
 func TestPlasmaProposeTelemetryWindowAndSkippedLines(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "telemetry.jsonl")
 	lines := make([]string, 0, 260)
-	// 前 50 条 steps=1，后 200 条 steps=2：窗口取尾部 ⇒ avg 必须是 2（不是 1.8）。
 	for i := 0; i < 250; i++ {
 		steps := 1
 		stopReason := "finished"
@@ -208,7 +196,6 @@ func TestPlasmaProposeTelemetryWindowAndSkippedLines(t *testing.T) {
 	if summary.StopReasons["max_steps"] != 1 {
 		t.Errorf("stop_reasons[max_steps] = %d，want 1", summary.StopReasons["max_steps"])
 	}
-	// 三条坏行：截断 JSON、null、42（都能 Unmarshal 失败或顶层不是对象）。
 	if summary.skipped != 3 {
 		t.Errorf("skipped = %d，want 3（坏行必须计数，不许静默跳过）", summary.skipped)
 	}
@@ -217,7 +204,6 @@ func TestPlasmaProposeTelemetryWindowAndSkippedLines(t *testing.T) {
 	}
 }
 
-// 账本不存在是正常状态（还没跑过生产委派），不是错误。
 func TestPlasmaProposeTelemetryMissingLedger(t *testing.T) {
 	summary, err := aggregatePlasmaTelemetry(filepath.Join(t.TempDir(), "nope.jsonl"), "coding")
 	if err != nil {
@@ -234,9 +220,6 @@ func TestPlasmaProposeTelemetryMissingLedger(t *testing.T) {
 	}
 }
 
-// argv 形状：恰 5 个 token，且**没有 --workdir**。
-// 这一条钉的是"别把 P8 的 ExecSpawner 用在这里"：它会强制追加 --workdir，
-// 而 propose 的 argparse 不认识 ⇒ 每次 exit 2，症状却像"Python 挂了"。
 func TestPlasmaProposeArgvHasNoWorkdir(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	outDir := filepath.Join(t.TempDir(), "props")
@@ -256,7 +239,6 @@ func TestPlasmaProposeArgvHasNoWorkdir(t *testing.T) {
 	runner := &plasmaProposeStubRunner{raw: []byte(raw)}
 
 	result, err := runPlasmaPropose(context.Background(), plasmaProposeOptions{
-		// Agent 留空：缺省取 coding（--agent 在 Use 里是可选项）。
 		Agent:     "",
 		Out:       outDir,
 		Settings:  config.DefaultPlasmaConfig(),

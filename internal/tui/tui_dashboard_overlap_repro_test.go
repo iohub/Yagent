@@ -10,34 +10,19 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// 回归闸门：dashboard 显示在右侧时，agent 消息面板的正文不许在 dashboard 左边缘被截断。
 //
-// 根因（修前）：rebuildContentCache 拿 m.viewport.Width()（含 Style 的 Padding(0,1)，比内宽大 2 列）
-// 当渲染预算，各渲染器据此排出宽过内宽的行；viewport 在 SoftWrap=false 下用
-// ansi.Cut(line, 0, Width()-frameSize) 硬切，切口正好落在 dashboard 左边框前两列 ——
-// 用户看到的就是"dashboard 遮挡了消息内容"。
 //
-// 本文件钉四件事（真实路径：事件进 Update → logEntries → rebuildContentCache → renderSingleEntry
-// → 排版块 → 行索引 → viewport.SetContent(窗口) → viewport.View() → joinColumns(正文, 滚动条, dashboard)）：
-//  1) 每条 contentParts 的每一行显示宽度 ≤ 正文内宽（viewport.Width()-2），且它就是按当前内宽
-//     渲染出来的（不是旧宽度留下的陈旧成品）；
-//  2) View() 每行 ≤ termWidth，正文区块每行 == termWidth（三列拼接后严格铺满）；
-//  3) 喂给 viewport 的窗口文本一行都没被 ansi.Cut 切掉（可见内容 == 窗口内容）；
-//  4) dashboard 出现/消失（taskRunning、token usage 变化）之后，glamour 的折行宽度跟着内宽走。
 
 const (
 	reproLongURL = "https://example.com/very/long/path/segment/that/has/no/break/chance?" +
 		"token=abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-	reproCJK = "这是一段没有空格的中文长文本用来测试宽字符折行是否会撑破正文面板的列宽限制并遮挡右侧仪表盘区域"
-	// reproTailWord 是 markdown 正文的收尾词：它必须原样出现在渲染结果里 ——
-	// 只断言"行宽不超内宽"会被"截断到合规"骗过去，这个标记用来抓内容丢失。
+	reproCJK      = "这是一段没有空格的中文长文本用来测试宽字符折行是否会撑破正文面板的列宽限制并遮挡右侧仪表盘区域"
 	reproTailWord = "TAILWORD9F3A"
 )
 
 type overlapScenario struct {
-	name string
-	feed func(m *model) *model
-	// marker 是该场景渲染后必须还看得见的收尾标记（空 = 不检查）。
+	name   string
+	feed   func(m *model) *model
 	marker string
 }
 
@@ -53,7 +38,6 @@ func reproDiffText() string {
 	}, "\n")
 }
 
-// dashboardOverlapScenarios 覆盖各种"真实条目类型"。
 func dashboardOverlapScenarios() []overlapScenario {
 	return []overlapScenario{
 		{
@@ -80,7 +64,6 @@ func dashboardOverlapScenarios() []overlapScenario {
 			},
 		},
 		{
-			// 流式还没结束：走 renderStreamEntry 的 streaming 分支（不套 markdown，原样吐字）。
 			name:   "ai_stream_live_streaming_long_url",
 			marker: reproTailWord,
 			feed: func(m *model) *model {
@@ -164,8 +147,6 @@ func dashboardOverlapScenarios() []overlapScenario {
 			},
 		},
 		{
-			// renderDiff 那条路只在 entry.toolEntry == nil 时可达（实时/恢复路径都带 toolEntry）。
-			// 修前它把 RenderDiffContent 硬编码成 100 列，与本条目的内宽无关。
 			name:   "diff_renderDiff_no_tool_entry",
 			marker: reproTailWord,
 			feed: func(m *model) *model {
@@ -197,12 +178,8 @@ func dashboardOverlapScenarios() []overlapScenario {
 
 const reproTailMarker = "TAILMARKER-OVERLAP-9F3A"
 
-// reproFillerCount 是撑溢出用的填充条目数；载荷条目从它之后开始。
 const reproFillerCount = 60
 
-// seedRealisticFill 用真实排版条目把正文撑到溢出（bodyTotalLines > 视图高度），
-// 这样 computeBodyLayout 才会给出 scrollbarCol=1，正文列宽 = termWidth - 1 - 50。
-// 只有溢出时才是"正文 + 滚动条 + dashboard"三列并存的几何。
 func seedRealisticFill(m *model, n int) {
 	entries := make([]logEntry, 0, n)
 	for i := 0; i < n; i++ {
@@ -215,8 +192,6 @@ func seedRealisticFill(m *model, n int) {
 	seedBodyEntries(m, entries...)
 }
 
-// staleGlamour 摆一个"按 termWidth-10 折行"的陈旧 glamour 渲染器（修前 tui_model.go 的建法）。
-// dashboard 出现后正文内宽只剩 69，这个宽度没人会去纠正 —— 正是 markdown 那条超宽来源。
 func staleGlamour(m *model, termW int) {
 	gr, err := glamour.NewTermRenderer(
 		glamour.WithStandardStyle("dark"),
@@ -226,7 +201,8 @@ func staleGlamour(m *model, termW int) {
 		return
 	}
 	m.glamourRenderer = gr
-	m.glamourWidth = termW - 10 // 假装它当初就是为这个宽度建的
+	m.glamourWidth = termW - 10
+
 	m.glamourCache = make(map[string]string)
 	m.glamourLRU = nil
 	for i := range m.logEntries {
@@ -245,7 +221,6 @@ func auditViewWidths(t *testing.T, label, view string, termW, vpHeight int) {
 				label, i, w, termW, w-termW, trimPreview(stripANSI(line)))
 			continue
 		}
-		// 正文区块（tab 栏之后那 vpHeight 行）由「viewport + 滚动条 + dashboard」拼成，必须严格铺满。
 		if i >= 1 && i <= vpHeight && w != termW {
 			t.Errorf("%s: 正文第 %d 行宽 %d != termWidth %d\n  前120rune: %q",
 				label, i-1, w, termW, trimPreview(stripANSI(line)))
@@ -264,7 +239,6 @@ func auditViewportViewPadded(t *testing.T, label string, m *model) {
 	}
 }
 
-// auditContentPartsWithinInner 断言每个条目的渲染结果都没越内宽，并且就是按当前内宽渲染的。
 func auditContentPartsWithinInner(t *testing.T, label string, m *model) {
 	t.Helper()
 	inner := m.viewportInnerWidth()
@@ -285,10 +259,9 @@ func auditContentPartsWithinInner(t *testing.T, label string, m *model) {
 			}
 		}
 		if i < reproFillerCount {
-			continue // 填充条目只需守住列宽，不查缓存一致性
+			continue
+
 		}
-		// 渲染缓存必须与"按当前内宽现渲染"逐字相同：不一致说明 contentParts 还是旧宽度留下的成品
-		// （那种成品会被出口裁剪成合规宽度，看着"没超宽"，实际内容已被砍掉一截）。
 		if want := m.renderSingleEntry(&m.logEntries[i], inner); part != want {
 			t.Errorf("%s: 条目[%d] eventType=%q 的 contentParts 不是按当前内宽 %d 渲染的（缓存陈旧）\n---- got ----\n%q\n---- want ----\n%q",
 				label, i, m.logEntries[i].eventType, inner, trimPreview(stripANSI(part)), trimPreview(stripANSI(want)))
@@ -296,9 +269,6 @@ func auditContentPartsWithinInner(t *testing.T, label string, m *model) {
 	}
 }
 
-// auditNoViewportCut 断言喂给 viewport 的窗口一行都没被 ansi.Cut 切掉：
-// viewport 每行的形态是"1 列左内边距 + 内容（裁到内宽、右侧补空格）"，
-// 所以去掉那一列内边距与补齐用的右空格之后，可见内容必须与窗口原文逐字一致。
 func auditNoViewportCut(t *testing.T, label string, m *model) {
 	t.Helper()
 	body := m.computeBodyLayout(m.bodyTotalLines())
@@ -311,7 +281,6 @@ func auditNoViewportCut(t *testing.T, label string, m *model) {
 		}
 		want := strings.TrimRight(stripANSI(ln), " ")
 		got := strings.TrimRight(stripANSI(visible[i]), " ")
-		// 去掉 viewport 自己加的 1 列左内边距（Padding(0,1)）。
 		got = strings.TrimPrefix(got, " ")
 		if got != want {
 			t.Errorf("%s: 窗口第 %d 行被 viewport 截断/改写\n---- 窗口 ----\n%q\n---- 可见 ----\n%q",
@@ -334,8 +303,6 @@ func auditGlamourTracksInner(t *testing.T, label string, m *model) {
 	}
 }
 
-// compactWhitespace 去掉全部空白（换行、空格）：折行会把收尾标记拆到两行上，
-// 想断言"内容还在"就得先把折行还原。
 func compactWhitespace(s string) string { return strings.Join(strings.Fields(s), "") }
 
 func trimPreview(s string) string {
@@ -346,8 +313,6 @@ func trimPreview(s string) string {
 	return string(runes)
 }
 
-// TestDashboardOverlapRepro 主闸门：dashboard + 滚动条同时在场时，
-// 9 类条目的渲染结果都不许超过正文内宽，View() 也不许顶出 termWidth。
 func TestDashboardOverlapRepro(t *testing.T) {
 	scenarios := dashboardOverlapScenarios()
 	if len(scenarios) < 9 {
@@ -362,7 +327,8 @@ func TestDashboardOverlapRepro(t *testing.T) {
 				t.Run(label, func(t *testing.T) {
 					m := chromeTestModel(t, termW, termH)
 					runningWithDashboard(m)
-					seedRealisticFill(m, reproFillerCount) // 撑出滚动条列：正文列宽 = termWidth - 1 - 50
+					seedRealisticFill(m, reproFillerCount)
+
 					if stale {
 						staleGlamour(m, termW)
 					}
@@ -391,9 +357,7 @@ func TestDashboardOverlapRepro(t *testing.T) {
 					auditNoViewportCut(t, label, m)
 					auditGlamourTracksInner(t, label, m)
 
-					// 内容完整性：收尾标记必须还在渲染结果里（抓"裁剪到合规但内容丢了"）。
 					if sc.marker != "" {
-						// 折行会在标记中间断行（markdown / 硬折行都会），所以比对前把空白全部去掉。
 						payload := compactWhitespace(stripANSI(strings.Join(m.contentParts[reproFillerCount:], "\n")))
 						if !strings.Contains(payload, compactWhitespace(sc.marker)) {
 							runes := []rune(payload)
@@ -422,14 +386,13 @@ func glmName(stale bool) string {
 	return "synced"
 }
 
-// TestDashboardOverlap_DashboardToggleSyncsMarkdown 钉住"dashboard 出现/消失不触发 WindowSizeMsg"
-// 这条路径：正文列宽变了，glamour 折行宽度与渲染缓存必须跟着重算，markdown 不许再被切。
 func TestDashboardOverlap_DashboardToggleSyncsMarkdown(t *testing.T) {
 	const termW, termH = 140, 45
 
 	m := chromeTestModel(t, termW, termH)
 	m.dashboardCollapsed = false
-	m.taskRunning = false // dashboard 此时不可见：无任务、无用量、无 timeline
+	m.taskRunning = false
+
 	seedRealisticFill(m, reproFillerCount)
 
 	body := strings.Join([]string{
@@ -458,7 +421,8 @@ func TestDashboardOverlap_DashboardToggleSyncsMarkdown(t *testing.T) {
 	wideInner := m.viewportInnerWidth()
 
 	t.Run("dashboard_appears", func(t *testing.T) {
-		runningWithDashboard(m) // taskRunning=false→true + token usage：内宽立即变小，不发 WindowSizeMsg
+		runningWithDashboard(m)
+
 		m.viewportViewValid = false
 		m.invalidateFooterCache()
 		m.bodyGotoBottom()

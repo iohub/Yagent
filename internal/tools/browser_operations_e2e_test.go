@@ -14,11 +14,7 @@ import (
 	"yagent/internal/tools"
 )
 
-// TestE2EBrowserStack 是设计文档 §11 P0 的验收脚本：
-// 走完整链路（tools.json 声明 → 适配器 → browserctl.Session → 真实 browser-control CLI → headless Chrome）。
-// 需要本机装了 browser-control 与 Chrome，并且能出网，因此默认跳过。
-//
-//	YAGENT_BROWSER_E2E=1 go test ./internal/tools/ -run TestE2EBrowserStack -v -timeout 180s
+// YAGENT_BROWSER_E2E=1 go test ./internal/tools/ -run TestE2EBrowserStack -v -timeout 180s
 func TestE2EBrowserStack(t *testing.T) {
 	if os.Getenv("YAGENT_BROWSER_E2E") != "1" {
 		t.Skip("需要真实 browser-control 与 Chrome：设 YAGENT_BROWSER_E2E=1 开启")
@@ -108,7 +104,6 @@ func TestE2EBrowserStack(t *testing.T) {
 		t.Errorf("screenshot file missing or empty: %v", err)
 	}
 
-	// 关键不变量：CLI 的状态目录只能落在会话工作区，绝不能污染被测仓库
 	if _, err := os.Stat(".browser-control"); !os.IsNotExist(err) {
 		t.Error(".browser-control appeared in the test working directory — cmd.Dir is not being honored")
 	}
@@ -126,7 +121,6 @@ func firstLines(s string, n int) string {
 	return strings.Join(parts, "\n")
 }
 
-// firstRef 从渲染后的快照里取第一个指定 kind 的 ref（形如 `@e1 link "…"`）。
 func firstRef(snapshot, kind string) string {
 	for _, line := range strings.Split(snapshot, "\n") {
 		line = strings.TrimSpace(line)

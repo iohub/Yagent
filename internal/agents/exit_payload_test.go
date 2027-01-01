@@ -1,15 +1,7 @@
 package agents
 
-// exit_payload_test.go — agent_exit 的载荷上限（P0-2）。
 //
-// 三条要钉住的事：
-//  1. 归一化与边界判据本身（含 YAGENT_MAX_EXIT_PAYLOAD_BYTES 覆盖、limit<=0 语义、
-//     schema 的 maxLength 与代码常数同源）；
-//  2. 子 Agent 侧：超限的 agent_exit **不调用工具**、可执行的错误文本回到模型手里、
-//     这次收尾不成立（exitpolicy 只认成功的那一次），下一轮合法的收尾照常认领；
-//  3. Director 侧：同一条判据（分层守卫逼出来的副本）与 agents 侧逐格一致，同样不执行工具。
 //
-// 载荷上限存在的理由写在 exit_payload.go 的头注释里：收尾曾是唯一没有预算的通道。
 
 import (
 	"context"
@@ -25,8 +17,6 @@ import (
 	"yagent/internal/toolspec"
 )
 
-// exitPayloadEnv 是上限的环境覆盖位；测试一旦依赖具体数字就得先把它清空，
-// 否则开发机上设过的值会把"默认 32768"这类断言变成假绿/假红。
 const exitPayloadEnv = "YAGENT_MAX_EXIT_PAYLOAD_BYTES"
 
 func unsetExitPayloadEnv(t *testing.T) {
@@ -64,15 +54,12 @@ func TestNormalizeMaxExitPayloadBytes(t *testing.T) {
 func TestCheckExitPayloadBoundaries(t *testing.T) {
 	unsetExitPayloadEnv(t)
 
-	// 别的工具再大也不进这条闸门：它们的结果有自己的截断层。
 	if err := CheckExitPayload("read_file", strings.Repeat("x", 100), 10); err != nil {
 		t.Errorf("非 agent_exit 工具被拦了: %v", err)
 	}
-	// limit <= 0 = 不检查（归一化在调用方做完）。
 	if err := CheckExitPayload(toolspec.ExitToolName, strings.Repeat("x", 100), 0); err != nil {
 		t.Errorf("limit=0 时不该检查: %v", err)
 	}
-	// 恰好等于上限要放行：上限是"允许的最大字节数"，不是"必须小于"。
 	if err := CheckExitPayload(toolspec.ExitToolName, strings.Repeat("x", 100), 100); err != nil {
 		t.Errorf("恰好等于上限被拦了: %v", err)
 	}
@@ -96,10 +83,6 @@ func TestCheckExitPayloadBoundaries(t *testing.T) {
 	}
 }
 
-// TestExitPayloadCheckersAgree 是两份同形实现的聚合闸门：director 子包不能 import 门面包
-// （scripts/check_no_agents_import.sh），所以判据被分层逼成了两份 —— 与
-// agents.classifyStop / director.StopKindOf 同一个原因。同一批输入喂给两侧，任何一侧的
-// 文案或边界漂了都要红（先例：TestStopKindClassifiersAgree）。
 func TestExitPayloadCheckersAgree(t *testing.T) {
 	if director.DefaultMaxExitPayloadBytes != DefaultMaxExitPayloadBytes {
 		t.Errorf("默认上限分叉了: director=%d agents=%d",
@@ -131,8 +114,6 @@ func TestExitPayloadCheckersAgree(t *testing.T) {
 	}
 }
 
-// TestAgentExitSchemaMaxLengths 钉住 P0-1 的 schema 收紧：这些数字是给模型的引导，
-// 掉一个就等于模型再也看不到边界；blueprint 的那两个还必须与代码常数同源。
 func TestAgentExitSchemaMaxLengths(t *testing.T) {
 	s, ok := toolspec.GetSchema("agent_exit")
 	if !ok {
@@ -172,15 +153,11 @@ func TestAgentExitSchemaMaxLengths(t *testing.T) {
 		}
 	}
 
-	// 顶层 description 必须把"正文写在最后一条 assistant 消息"这条引导写进去：
-	// 光有 maxLength 挡不住模型把报告塞进 reason（它只会重试同一种写法）。
 	if !strings.Contains(s.Description, "final assistant message") {
 		t.Errorf("agent_exit 的顶层 description 没写正文归属：%q", s.Description)
 	}
 }
 
-// TestExecutor_AgentExitPayloadTooLarge_NotExecuted：超限的 agent_exit 连工具都不许调，
-// 但错误必须回到模型手里、这次收尾不成立（模型自己把正文挪回正文区后重试成功）。
 func TestExecutor_AgentExitPayloadTooLarge_NotExecuted(t *testing.T) {
 	unsetExitPayloadEnv(t)
 
@@ -244,8 +221,6 @@ func TestExecutor_AgentExitPayloadTooLarge_NotExecuted(t *testing.T) {
 	}
 }
 
-// TestDirector_AgentExitPayloadTooLarge_NotExecuted：Director 自己调 agent_exit 时走同一条
-// 判据 —— 超限不执行工具、回执文本与 agents 侧逐字相同、且不认领收尾。
 func TestDirector_AgentExitPayloadTooLarge_NotExecuted(t *testing.T) {
 	unsetExitPayloadEnv(t)
 
@@ -319,8 +294,6 @@ func TestDirector_AgentExitPayloadTooLarge_NotExecuted(t *testing.T) {
 	}
 }
 
-// directorExitCall 与 makeToolCallResponse 同形，但 tool_call_id 可指定：同一条脚本里两次
-// agent_exit 若是同一个 id，memory 的配对修复会把它们当成重放。
 func directorExitCall(id, args string) *llm.Response {
 	return &llm.Response{Choices: []llm.Choice{{ToolCalls: []llm.ToolCall{{
 		ID:       id,

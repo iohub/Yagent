@@ -9,7 +9,6 @@ import (
 	"yagent/internal/toolspec"
 )
 
-// fakeSkills 是 SkillSource 的夹具：只回放一份固定技能与一份固定目录。
 type fakeSkills struct {
 	body   toolspec.SkillBody
 	err    error
@@ -42,8 +41,6 @@ func runSkill(t *testing.T, src toolspec.SkillSource, params map[string]interfac
 	return text
 }
 
-// 没有技能时工具仍在场并解释"放哪儿"：从工具面静默消失的话，
-// 模型会以为这个 Agent 不支持技能，用户也拿不到修复指引。
 func TestUseSkill_NoSkillsExplainsWhy(t *testing.T) {
 	out := runSkill(t, nil, map[string]interface{}{"name": "code-review"})
 	for _, want := range []string{".yagent/skills/<name>/SKILL.md", "~/.yagent/skills/<name>/SKILL.md"} {
@@ -53,7 +50,6 @@ func TestUseSkill_NoSkillsExplainsWhy(t *testing.T) {
 	}
 }
 
-// 名字不存在时回吐可用名单，让模型自我纠正，而不是拿着一条 not found 重试同一个名字。
 func TestUseSkill_UnknownNameListsAvailable(t *testing.T) {
 	src := &fakeSkills{err: toolspec.ErrSkillNotFound}
 	out := runSkill(t, src, map[string]interface{}{"name": "no-such-skill"})
@@ -62,7 +58,6 @@ func TestUseSkill_UnknownNameListsAvailable(t *testing.T) {
 	}
 }
 
-// 读取失败（不是"没找到"）必须冒泡成 error：那是磁盘问题，不该伪装成一次成功回执。
 func TestUseSkill_ReadFailureSurfacesError(t *testing.T) {
 	src := &fakeSkills{err: errors.New("permission denied")}
 	_, err := newSkillExecutor(src)(context.Background(), map[string]interface{}{"name": "code-review"})
@@ -78,8 +73,6 @@ func TestUseSkill_MissingNameIsAnError(t *testing.T) {
 	}
 }
 
-// front-matter 事实必须出现在回执里（模型据此知道来源与"这个技能期望哪些工具"），
-// 而 allowed-tools 只是咨询性的一行 —— 它不改工具面。
 func TestUseSkill_RendersFactsAndTruncationMarker(t *testing.T) {
 	src := &fakeSkills{body: toolspec.SkillBody{
 		Name:         "code-review",
@@ -114,7 +107,6 @@ func TestUseSkill_RendersFactsAndTruncationMarker(t *testing.T) {
 	}
 }
 
-// $10 不能被当成 $1 加一个 0；没有对应实参的占位符要整个删掉。
 func TestSubstituteSkillArgs_WholeTokensOnly(t *testing.T) {
 	cases := []struct {
 		text, args, want string
@@ -131,7 +123,6 @@ func TestSubstituteSkillArgs_WholeTokensOnly(t *testing.T) {
 			t.Errorf("substituteSkillArgs(%q, %q) = %q, want %q", tc.text, tc.args, got, tc.want)
 		}
 	}
-	// args 为空时逐字返回原文：把 $1 静默删掉会让技能正文缺一段话。
 	if got := substituteSkillArgs("$1 stays", ""); got != "$1 stays" {
 		t.Errorf("空 arguments 时 = %q, want 原文", got)
 	}

@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// projectWith 造一个"看起来像项目"的目录（有 manifest 或 .git 即通过边界判据）。
 func projectWith(t *testing.T, name string, files ...string) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), name)
@@ -37,9 +36,11 @@ func TestCheckProjectRootAcceptsRealProjects(t *testing.T) {
 		t.Fatalf("mkdir .git: %v", err)
 	}
 	cases := []string{
-		gitDir,                                 // git 仓库，没有任何 manifest
-		projectWith(t, "go-project", "go.mod"), // 有 manifest，不是 git
-		projectWith(t, "mixed", "Makefile", "pkg.a"), // Makefile 也算边界证据
+		gitDir,
+
+		projectWith(t, "go-project", "go.mod"),
+
+		projectWith(t, "mixed", "Makefile", "pkg.a"),
 	}
 	for _, p := range cases {
 		if err := CheckProjectRoot(p); err != nil {
@@ -73,8 +74,6 @@ func TestCheckProjectRootRefusesDangerousRoots(t *testing.T) {
 		}
 	}
 
-	// 主目录里有 go.mod 也照样拒绝：这条判据防的是"在家目录里扫出几千个模块"，
-	// 有 manifest 不代表那个目录是项目边界。
 	if err := os.WriteFile(filepath.Join(home, "go.mod"), []byte("module x\n"), 0o644); err != nil {
 		t.Fatalf("seed go.mod: %v", err)
 	}
@@ -82,7 +81,6 @@ func TestCheckProjectRootRefusesDangerousRoots(t *testing.T) {
 		t.Errorf("带 manifest 的主目录 reason = %q, want %q", got, ReasonIsHomeDir)
 	}
 
-	// 主目录的子目录仍然合法 —— 拒绝不能连坐。
 	sub := filepath.Join(home, "code", "proj")
 	if err := os.MkdirAll(sub, 0o755); err != nil {
 		t.Fatalf("MkdirAll sub: %v", err)

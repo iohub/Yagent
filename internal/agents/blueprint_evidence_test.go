@@ -8,20 +8,13 @@ import (
 	"yagent/internal/llm"
 )
 
-// 本文件钉 §7.5 第 2 条的证据采集：入参侧与**出参侧**都要算。
 //
-// v3 的理由照抄：只认入参，一轮"检索到 8 个文件、读过其中 3 个"的分析就只能提交 3 片，
-// 而那 8 片才是它真正掌握的 —— 只做入参侧的校验是个会误伤的校验。
-// 反向也钉：没有提交时**不扫 History**（每条委派都扫一遍是把 R6 的成本摊到每一轮）。
 
-// toolCallFixture 是一条"模型调了某个工具"的夹具（工具名 + 参数）。
-// 名字避开 scriptedCall —— 那是 e2e 脚本引擎记录**真实调用**的类型，同包不能重名。
 type toolCallFixture struct {
 	name string
 	args map[string]interface{}
 }
 
-// assistantCalls 造一条带工具调用的 assistant 消息。
 func assistantCalls(calls ...toolCallFixture) llm.Message {
 	m := llm.Message{Role: llm.RoleAssistant}
 	for i, c := range calls {
@@ -46,7 +39,6 @@ func exitText(items ...map[string]interface{}) string {
 	return string(b)
 }
 
-// 出参侧：只检索、没逐个 read_file，也必须把命中文件算进证据集。
 func TestEvidenceSetIncludesSearchResults(t *testing.T) {
 	hits := map[string]interface{}{"hits": []interface{}{
 		map[string]interface{}{"file_path": "internal/a/a.go", "score": 0.9},
@@ -73,7 +65,6 @@ func TestEvidenceSetIncludesSearchResults(t *testing.T) {
 	}
 }
 
-// 入参侧：不同工具用不同的键名放路径，采集必须认全（漏一个键 = 那条路径白读了）。
 func TestEvidenceSetReadsAllPathParams(t *testing.T) {
 	calls := []struct {
 		tool string
@@ -95,7 +86,6 @@ func TestEvidenceSetReadsAllPathParams(t *testing.T) {
 		})
 	}
 	history := []llm.Message{msg}
-	// search_by_regex 的命中行形态（`path:line:` 文本，不是 JSON）。
 	history = append(history, toolResult("search_by_regex", "internal/e/e.go:12: func Alpha() {}\n"))
 
 	exec := ExecutorResult{
@@ -111,8 +101,6 @@ func TestEvidenceSetReadsAllPathParams(t *testing.T) {
 	}
 }
 
-// 没有提交就不该扫 History —— 但**扫描本身也绝不能丢提交**。
-// 这条钉住两个方向：无提交 → 零开销；有提交但收尾不是 agent_exit → 不采集。
 func TestEvidenceCollectedOnlyForRealSubmissions(t *testing.T) {
 	history := []llm.Message{
 		assistantCalls(toolCallFixture{"read_file", map[string]interface{}{"target_file": "internal/a/a.go"}}),
@@ -136,7 +124,6 @@ func TestEvidenceCollectedOnlyForRealSubmissions(t *testing.T) {
 	}
 }
 
-// 提交的证据要能穿过真实工具名的形态：run_bash 的输出不是路径清单，不该被当成读过。
 func TestEvidenceIgnoresNonPathToolOutput(t *testing.T) {
 	exec := ExecutorResult{
 		Text: exitText(map[string]interface{}{"section": "gotchas", "claim": "x"}),

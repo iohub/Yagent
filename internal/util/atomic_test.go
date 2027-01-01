@@ -29,8 +29,6 @@ func TestAtomicWriteRoundTripAndNoTmpResidue(t *testing.T) {
 	assertNoTmpResidue(t, filepath.Dir(path))
 }
 
-// DirPerm 为 0 时必须保持"目录不存在就失败"的原有语义：
-// 悄悄建目录会把"配置目录还没准备好"这类真实错误压成成功。
 func TestAtomicWriteSkipsMkdirWhenDirPermZero(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing", "index.json")
 
@@ -64,7 +62,6 @@ func TestAtomicWritePermRules(t *testing.T) {
 		}
 	})
 
-	// 用户手工 chmod 过的配置文件不该被一次写回改掉权限。
 	t.Run("InheritPerm 沿用原权限", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "config.toml")
 		if err := os.WriteFile(path, []byte("old\n"), 0o640); err != nil {
@@ -92,8 +89,6 @@ func TestAtomicWritePermRules(t *testing.T) {
 	})
 }
 
-// 中间态不能长成数据文件的扩展名 —— blackboard 只认 *.md、datamanager 只认 *.jsonl，
-// 两处的列举过滤全靠这条。
 func TestAtomicWriteTmpSuffixDoesNotMimicDataFiles(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "20261017T000000Z_aaaa.md")
@@ -113,8 +108,6 @@ func TestAtomicWriteTmpSuffixDoesNotMimicDataFiles(t *testing.T) {
 	}
 }
 
-// rename 失败必须清掉临时文件：残留会在下一次启动时被当成垃圾重新发现一遍。
-// 用一个目录占住目标路径来制造 rename 失败（unix 上文件不能 rename 到目录上）。
 func TestAtomicWriteCleansTmpOnRenameFailure(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "out.json")
@@ -132,8 +125,6 @@ func TestAtomicWriteCleansTmpOnRenameFailure(t *testing.T) {
 	assertNoTmpResidue(t, dir)
 }
 
-// 同一路径被多个写者同时命中时（两个 TUI tab 的索引写回、向导与主进程写 config.toml），
-// 固定 tmp 名会让后来者截断前者的中间态。随机名必须保证每个写者写完整份。
 func TestAtomicWriteConcurrentWritersNeverMix(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "index.json")

@@ -21,7 +21,6 @@ func TestBudgetIssuesSortsByLine(t *testing.T) {
 	if d.Issues[2].Line != 30 {
 		t.Errorf("最大行应在最后：%+v", d.Issues)
 	}
-	// 原切片不被改写（调用方可能还要用）。
 	if issues[0].Line != 30 {
 		t.Errorf("BudgetIssues 改写了入参顺序")
 	}
@@ -39,7 +38,6 @@ func TestBudgetIssuesTruncatesByCountAndBytes(t *testing.T) {
 	if d.Elided != 7 {
 		t.Errorf("Elided=%d，期望 7", d.Elided)
 	}
-	// 字节预算：一条诊断的 JSON 约 100 字节，给 250 字节 → 只能留 1–2 条。
 	d2 := BudgetIssues(issues, 20, 250)
 	if len(d2.Issues) == 0 {
 		t.Fatalf("maxBytes 再小也要至少留第一条")

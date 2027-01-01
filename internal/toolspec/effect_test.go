@@ -4,8 +4,6 @@ import (
 	"testing"
 )
 
-// 能力位必须互不重叠：`1 << iota + 6` 会被解析成 `(1<<iota)+6`，
-// 那样 CogReflect 就等于 7 = FSRead|SearchRegex，Match() 会把工具发给错误的 Agent。
 func TestEffectBitsAreDistinctPowersOfTwo(t *testing.T) {
 	all := append([]Effect(nil),
 		EffectFSRead, EffectSearchRegex, EffectCodeSemantic, EffectCodeGraph, EffectContext, EffectToolLoad,
@@ -38,8 +36,6 @@ func TestEffectBitsAreDistinctPowersOfTwo(t *testing.T) {
 		t.Errorf("got %d distinct bits, want %d", len(seen), len(all))
 	}
 
-	// 手写清单必须与 effectNames 双向相等：新增常量只补了 const 块、
-	// 忘了进 Names() 的表（或忘了进本清单），都会在这里失败，而不是静默漏检。
 	if len(effectNames) != len(all) {
 		t.Errorf("effectNames 有 %d 项，测试清单有 %d 项 —— 新增/删除 Effect 常量请同步两处",
 			len(effectNames), len(all))
@@ -66,14 +62,14 @@ func TestEffectBitsAreDistinctPowersOfTwo(t *testing.T) {
 		}
 	}
 
-	// 每个已注册工具用到的位都必须能在 Names() 里读出名字。
 	for _, name := range Names() {
 		spec, ok := Get(name)
 		if !ok {
 			continue
 		}
 		if spec.Effect == 0 {
-			continue // Validate() 负责报零 Effect
+			continue
+
 		}
 		if len(spec.Effect.Names()) != bitCount(spec.Effect) {
 			t.Errorf("%s: Effect %d 有 %d 个置位但只有 %d 个名字",
@@ -104,8 +100,6 @@ func TestEffectNamesRoundTrip(t *testing.T) {
 	}
 }
 
-// TruncTier 的零值必须映射到压缩层的历史默认值 1，
-// 否则没显式声明档位的老工具会被当成"最先截断"。
 func TestTruncTierZeroValueMatchesLegacyDefault(t *testing.T) {
 	if got := TruncNormal.ToPriority(); got != 1 {
 		t.Errorf("TruncNormal → %d, want 1", got)

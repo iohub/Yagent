@@ -1,9 +1,4 @@
-// project_context_test.go — ComputeProjectID 的行为固化（以实现为准）。
 //
-// 这里原本还有三条 ProjectContextLoader 用例（首次加载 / 缓存命中 / 空目录）：那个加载器负责把
-// 工作区根的 YAGENT.md/CLAUDE.md/AGENTS.md 注进 Director 的 system prompt，那条注入已整体删除，
-// 用例随之删除。留下来的 projectID 仍是 rollout / artifact / 蓝图共用的主键，取值规则必须继续被
-// 钉住 —— 改坏它会让同一个仓库在三个地方落进三个不同目录。
 
 package director
 
@@ -14,12 +9,6 @@ import (
 	"testing"
 )
 
-// TestComputeProjectID 固化 projectID 计算行为（以实现为准）：
-//   - 空路径 → "default"；
-//   - "/" 与 "." → "root_" 前缀；
-//   - 非字母数字字符替换为下划线；
-//   - 后缀为 projectPath 的 sha256 前 8 个 hex 字符（确定性、路径敏感）；
-//   - base 超过 100 字符时截断至 100。
 func TestComputeProjectID(t *testing.T) {
 	t.Run("empty path yields default", func(t *testing.T) {
 		if got := ComputeProjectID(""); got != "default" {
@@ -66,7 +55,6 @@ func TestComputeProjectID(t *testing.T) {
 	t.Run("truncates long base to 100 chars", func(t *testing.T) {
 		path := "/x/" + strings.Repeat("a", 150)
 		got := ComputeProjectID(path)
-		// 截断后：100 个字符 + "_" + 8 位哈希 = 109
 		if len(got) != 109 {
 			t.Errorf("len(ComputeProjectID) = %d, want 109", len(got))
 		}

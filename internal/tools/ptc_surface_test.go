@@ -9,11 +9,6 @@ import (
 	"yagent/internal/toolspec"
 )
 
-// TestPTCManifest_OnlyProgrammaticReadyTools 钉住 PTC manifest 的两条边界（docs/ptc-design.md §5）：
-//
-//	只收 Callers 含 CallerProgrammatic 的工具 —— 写工具、ptc_* 自身（CallerDirect）一律不许进；
-//	只收 hidden(name)==false（= StateReady）的条目 —— deferred 下还没取回 schema 的冷工具，
-//	脚本连参数都看不到，不许出现在 manifest 里；取回之后才进。
 func TestPTCManifest_OnlyProgrammaticReadyTools(t *testing.T) {
 	s := deferredSurface(t, 0)
 
@@ -23,13 +18,11 @@ func TestPTCManifest_OnlyProgrammaticReadyTools(t *testing.T) {
 			t.Errorf("%s 声明了 CallerProgrammatic 且此刻可见，应进 PTC manifest", name)
 		}
 	}
-	// 写工具、shell、ptc_* 自身（CallerDirect）都不允许被脚本回调。
 	for _, name := range []string{"create_file", "run_bash", "ptc_help", "ptc_run"} {
 		if byName[name] {
 			t.Errorf("%s 没声明 CallerProgrammatic，不该进 PTC manifest", name)
 		}
 	}
-	// Fixture 前提：print_dir_tree 在 ProfileCoding 里是 Cold 档。
 	if s.Tier("print_dir_tree") != toolspec.Cold {
 		t.Fatalf("fixture moved: print_dir_tree tier = %v, want Cold", s.Tier("print_dir_tree"))
 	}
@@ -44,7 +37,6 @@ func TestPTCManifest_OnlyProgrammaticReadyTools(t *testing.T) {
 		t.Error("取回后 print_dir_tree 应进入 PTC manifest")
 	}
 
-	// 每条条目都要带齐脚本生成能用的四件事实，且 output 必须是 object（工具对生成代码的统一形状）。
 	for _, e := range s.PTCManifest() {
 		if e.Name == "" || e.Description == "" || len(e.Parameters) == 0 || len(e.Output) == 0 {
 			t.Errorf("%s 的 manifest 条目缺字段: %+v", e.Name, e)
@@ -56,9 +48,6 @@ func TestPTCManifest_OnlyProgrammaticReadyTools(t *testing.T) {
 	}
 }
 
-// TestPTCCall_RejectsNonProgrammaticAndCold 钉住 PTCCall 的入口拒绝：
-//   - 非 programmatic（写工具 / ptc_* 自身 / 未知名字）一律拒；
-//   - 尚未 materialize 的冷工具同样拒 —— 脚本无权把冷工具"变热"（PTCCall 不做 Materialize）。
 func TestPTCCall_RejectsNonProgrammaticAndCold(t *testing.T) {
 	s := deferredSurface(t, 0)
 	ctx := context.Background()
@@ -69,10 +58,8 @@ func TestPTCCall_RejectsNonProgrammaticAndCold(t *testing.T) {
 	}{
 		{"create_file", `{"target_file":"x","content":"y"}`},
 		{"run_bash", `{"command":"echo hi"}`},
-		// ptc_* 自身是 CallerDirect：脚本不能递归调 ptc_run。
 		{"ptc_help", `{}`},
 		{"totally_made_up", `{}`},
-		// 冷工具未 Materialize：Lookup 是 StateColdKnown，不是 StateReady。
 		{"print_dir_tree", `{}`},
 	}
 	for _, tc := range cases {
@@ -87,8 +74,6 @@ func TestPTCCall_RejectsNonProgrammaticAndCold(t *testing.T) {
 	}
 }
 
-// TestPTCCall_RejectsBadArguments 钉住参数二次校验：required 齐全、未知键拒绝、基本类型匹配。
-// 脚本是生成出来的——"拼错一个字段名被静默忽略"只会换来一个拿默认值跑出来的错误结论。
 func TestPTCCall_RejectsBadArguments(t *testing.T) {
 	s := deferredSurface(t, 0)
 	ctx := context.Background()
@@ -117,12 +102,9 @@ func TestPTCCall_RejectsBadArguments(t *testing.T) {
 	}
 }
 
-// TestPTCCall_WrapsPlainStringResultAsTextObject 钉住输出归一化：工具返回纯文本时，
-// 宿主包成 {"text": ...}（toolspec.Schema.Output 的 object 约定，见 schemas.go 注释）。
 func TestPTCCall_WrapsPlainStringResultAsTextObject(t *testing.T) {
 	s := deferredSurface(t, 0)
 
-	// 探针工具：唯一目的是返回一段纯字符串（tools 包自带的 CallerAll 工具都返回 object）。
 	spec := &toolspec.Spec{
 		Name:      "ptc_text_probe",
 		Brief:     "纯文本结果探针",

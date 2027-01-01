@@ -9,10 +9,6 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// compressGoldenModel 是与批准视觉稿等价的数据 fixture：三档累计 + 截断榜 + 8 个采样点。
-//
-// 采样值刻意选成 lo=100000 / hi=200000，归一化后正好落进 ▁▂▄▇█▃▃▄ 八档。
-// Σsaved = 180200 + 1240000 = 1.4202m → 标题 "−1.42m"；pct = 1.4202m / 3.75m = 38%。
 func compressGoldenModel() *model {
 	return &model{
 		contextWindow: 200000,
@@ -36,8 +32,6 @@ func compressGoldenModel() *model {
 	}
 }
 
-// compressGoldenWant 是侧栏 inner=46 的批准稿七行。
-// 档位行的列网格：indent 2 + label 13 + gap 1 + saved 9(右) + gap 1 + count 3(右) + gap 1 + bar 16 = 46。
 func compressGoldenWant() []string {
 	return []string{
 		"──────────────────────────────────────────────",
@@ -50,7 +44,6 @@ func compressGoldenWant() []string {
 	}
 }
 
-// compressFeed 直接喂一个档位事件（绕过 Update），返回并入后的快照。
 func compressFeed(m *model, eventType string, original, compressed, saved int) compressSnapshot {
 	m.recordCompression(eventType, map[string]interface{}{
 		"original_tokens":   original,
@@ -60,8 +53,6 @@ func compressFeed(m *model, eventType string, original, compressed, saved int) c
 	return m.compressSnapshot()
 }
 
-// TestCompressPanel_Golden 钉住侧栏 inner=46 的七行：逐行 stripANSI 比对，
-// 并断言每行恰好 46 列（cut: 行是例外 —— 它不拉伸，36 列）。
 func TestCompressPanel_Golden(t *testing.T) {
 	rows := buildCompressBlock(compressGoldenModel().compressSnapshot(),
 		compressPanelSpec{innerWidth: 46})
@@ -79,7 +70,8 @@ func TestCompressPanel_Golden(t *testing.T) {
 		}
 		wantWidth := 46
 		if i == len(want)-1 {
-			wantWidth = 36 // cut: 行不拉伸
+			wantWidth = 36
+
 		}
 		if lw := lipgloss.Width(rows[i]); lw != wantWidth {
 			t.Errorf("line %d 宽度 = %d, want %d（%q）", i, lw, wantWidth, got)
@@ -87,8 +79,6 @@ func TestCompressPanel_Golden(t *testing.T) {
 	}
 }
 
-// TestCompressPanel_HeightLadder 钉住高度阶梯：每档只砍一整行、行数不超预算、
-// 标题永不被砍；连"分隔线+标题"都放不下时整块让位（绝不留空壳）。
 func TestCompressPanel_HeightLadder(t *testing.T) {
 	snap := compressGoldenModel().compressSnapshot()
 
@@ -101,7 +91,6 @@ func TestCompressPanel_HeightLadder(t *testing.T) {
 		joined := strings.Join(stripANSILines(rows), "\n")
 
 		if maxRows == 1 {
-			// 只剩分隔线或只剩标题都是空壳：整块让位。
 			if len(rows) != 0 {
 				t.Errorf("maxRows=1 必须整块为空，实际 %d 行\n----\n%s----", len(rows), joined)
 			}
@@ -126,9 +115,6 @@ func TestCompressPanel_HeightLadder(t *testing.T) {
 		}
 	}
 
-	// NoIdle 档：到过 T1 时省掉 T2/T3 两行。
-	// 直接比对两个档位（不靠 buildCompressBlock 自动选档），否则 fixture 的固定行
-	// 数量会把档位选择结果带偏。
 	onlyT1 := (&model{compress: compressStats{
 		tiers: [compressTierCount]tierStat{{count: 1, saved: 200, original: 1000}},
 	}}).compressSnapshot()
@@ -144,8 +130,6 @@ func TestCompressPanel_HeightLadder(t *testing.T) {
 	}
 }
 
-// TestCompressPanel_PercentUsesPeakOriginal 钉死 §3.3：三档串行嵌套，
-// 分母只能取单次最大的 original_tokens；用 Σoriginal 会把 60% 算成 33%。
 func TestCompressPanel_PercentUsesPeakOriginal(t *testing.T) {
 	m := &model{}
 	snap := compressFeed(m, "context_compressed", 1000, 800, 200)
@@ -164,8 +148,6 @@ func TestCompressPanel_PercentUsesPeakOriginal(t *testing.T) {
 	}
 }
 
-// TestCompressPanel_PercentCapsAtHundred 盯住多轮任务：Σsaved 会超过任何单次
-// original，不封顶就报出"省掉了比上下文还多的 token"。
 func TestCompressPanel_PercentCapsAtHundred(t *testing.T) {
 	m := &model{}
 	for i := 0; i < 5; i++ {
@@ -180,8 +162,6 @@ func TestCompressPanel_PercentCapsAtHundred(t *testing.T) {
 	}
 }
 
-// TestCompressPanel_EmergencyHasNoSavedPercent 只喂 emergency（事件里没有
-// saved_percent 键）也要得到正确的 saved / pct / 徽标。
 func TestCompressPanel_EmergencyHasNoSavedPercent(t *testing.T) {
 	m := &model{}
 	snap := compressFeed(m, "context_emergency_compressed", 5000, 1000, 4000)
@@ -195,8 +175,6 @@ func TestCompressPanel_EmergencyHasNoSavedPercent(t *testing.T) {
 	if snap.maxTier != 2 {
 		t.Errorf("maxTier = %d, want 2（徽标 T2）", snap.maxTier)
 	}
-	// 徽标 T2：NoIdle 档只砍"高于已触发档"的行 —— T1 虽然没触发过（低于已触发档），
-	// 仍然留着当暗色对照，这样"到过 T2 却从没到过 T1"这件事本身才是看得见的。
 	rows := stripANSILines(renderCompressTier(snap, compressPanelSpec{innerWidth: 46}, compressTierNoIdle))
 	joined := strings.Join(rows, "\n")
 	if strings.Contains(joined, "T3 ultimate") {
@@ -209,12 +187,8 @@ func TestCompressPanel_EmergencyHasNoSavedPercent(t *testing.T) {
 	}
 }
 
-// TestCompressPanel_CutRankingAndOverflow 验证 cut: 榜的两级排序与溢出提示。
 func TestCompressPanel_CutRankingAndOverflow(t *testing.T) {
 	m := &model{compress: compressStats{
-		// 次数与 omitted 交叉：delete_file 的 omitted 最大却只被截过 1 次，
-		// 用它能证明"次数"是主键；print_dir_tree 与 run_bash 同次数，用它们
-		// 证明 omitted 是次键。
 		tiers: [compressTierCount]tierStat{{count: 1, saved: 100, original: 1000}},
 		cutByTool: map[string]*cutStat{
 			"read_file":       {tool: "read_file", count: 5, omitted: 10},
@@ -246,18 +220,12 @@ func TestCompressPanel_CutRankingAndOverflow(t *testing.T) {
 	if strings.Contains(line, "delete_file") || strings.Contains(line, "run_bash") {
 		t.Errorf("落榜的工具不该出现：%q", line)
 	}
-	// inner < 30 时整行不渲染
 	rows := buildCompressBlock(snap, compressPanelSpec{innerWidth: 29})
 	if joined := strings.Join(stripANSILines(rows), "\n"); strings.Contains(joined, "cut:") {
 		t.Errorf("inner=29 不该画 cut: 行\n----\n%s----", joined)
 	}
 }
 
-// TestCompressPanel_CutFeedsFromEvent 验证 truncated_tools[] 的两种具体形状都能解析。
-//
-// 两个发布方给的是 []map[string]interface{}（总线在 TUI 这条路上不做 JSON 往返），
-// 只有经 HTTP/WebSocket 或测试构造才会是 []interface{} —— 只认后者的话 cut: 榜
-// 与 ctrl+l 明细在真机上永远是空的。
 func TestCompressPanel_CutFeedsFromEvent(t *testing.T) {
 	entries := []map[string]interface{}{
 		{"tool_name": "read_file", "omitted_tokens": 100},
@@ -265,8 +233,6 @@ func TestCompressPanel_CutFeedsFromEvent(t *testing.T) {
 		{"tool_name": "list_dir", "omitted_tokens": 30},
 		{"tool_name": "", "omitted_tokens": 9},
 	}
-	// read_file 在一次事件里有两条被截断的消息 → 记 2 次、omitted 累加：
-	// truncated_tools[] 是每条被截断的消息一项，不是按工具汇总。
 	const readFileCount = 2
 
 	for _, tc := range []struct {
@@ -302,9 +268,6 @@ func TestCompressPanel_CutFeedsFromEvent(t *testing.T) {
 	}
 }
 
-// TestCompressPanel_RealPublisherShapeEndToEnd 用发布方构造事件的同一份代码形状走完整条链
-// （Update → 统计 → 侧栏渲染 → timeline 明细）。这是唯一能抓住
-// "类型断言写错 ⇒ 面板静默少一行数据"的闸门。
 func TestCompressPanel_RealPublisherShapeEndToEnd(t *testing.T) {
 	testLang(t)
 	m := tabTestModel(t, 140, 40)
@@ -313,7 +276,6 @@ func TestCompressPanel_RealPublisherShapeEndToEnd(t *testing.T) {
 	m.totalInputTokens = 140000
 	m.tokenUsagePerAgent = map[string]*AgentTokenUsage{}
 
-	// 与 internal/agents/executor.go:423 的构造方式逐字一致
 	type truncation struct {
 		tool                    string
 		original, kept, omitted int
@@ -357,7 +319,6 @@ func TestCompressPanel_RealPublisherShapeEndToEnd(t *testing.T) {
 		t.Errorf("cut: 行没解析出真实事件里的工具\n----\n%s----", joined)
 	}
 
-	// ctrl+l 的明细同样依赖这个形状：过去它永远只有一行标题、下面空着
 	var detail string
 	for _, e := range m.timelineEntries {
 		if e.Name == "Context Compressed" {
@@ -369,7 +330,6 @@ func TestCompressPanel_RealPublisherShapeEndToEnd(t *testing.T) {
 	}
 }
 
-// TestCompressPanel_SamplesDedupAndCap 验证采样：连续同值只记一次、窗口只留最近 8 个。
 func TestCompressPanel_SamplesDedupAndCap(t *testing.T) {
 	m := &model{}
 
@@ -380,7 +340,6 @@ func TestCompressPanel_SamplesDedupAndCap(t *testing.T) {
 		t.Fatalf("连续同值应只记 1 点，实际 %v", m.compress.ctxSamples)
 	}
 
-	// 交替取值才能塞满窗口
 	for i := 0; i < 12; i++ {
 		v := int64(1000 + i*100)
 		if i%2 == 0 {
@@ -392,7 +351,6 @@ func TestCompressPanel_SamplesDedupAndCap(t *testing.T) {
 	if n := len(samples); n != maxCtxSamples {
 		t.Fatalf("窗口应封顶 %d，实际 %d：%v", maxCtxSamples, n, samples)
 	}
-	// i=11 是奇数 → v = 1000+1100 = 2100，它必须是窗口里最新的那一点
 	if last := samples[len(samples)-1]; last != 2100 {
 		t.Errorf("最后一个采样点 = %d, want 2100（丢的应该是最旧）：%v", last, samples)
 	}
@@ -402,7 +360,6 @@ func TestCompressPanel_SamplesDedupAndCap(t *testing.T) {
 	if got := m.currentRun().ContextTokens; got != 2100 {
 		t.Errorf("setContextTokens 必须继续覆写 ContextTokens，实际 %d", got)
 	}
-	// 采样点在快照里归一化成 0..7，点数<2 时不渲染趋势行
 	if levels := m.compressSnapshot().samples; len(levels) != maxCtxSamples {
 		t.Errorf("levels = %v, want %d 个", levels, maxCtxSamples)
 	}
@@ -413,8 +370,6 @@ func TestCompressPanel_SamplesDedupAndCap(t *testing.T) {
 	}
 }
 
-// TestCompressPanel_IdleStateIsTwoRows 钉住空闲态：没压缩过时区块**不消失**，
-// 而是退到最低档形态（分隔线 + 标题，徽标 T0）。"这段存在但还没数据"必须可见。
 func TestCompressPanel_IdleStateIsTwoRows(t *testing.T) {
 	m := &model{}
 	m.setContextTokens("Director", 1000)
@@ -444,25 +399,20 @@ func TestCompressPanel_IdleStateIsTwoRows(t *testing.T) {
 			t.Errorf("line %d 宽度 = %d, want 46（%q）", i, w, r)
 		}
 	}
-	// 只有采样点不该长出档位行/采样行/榜行
 	joined := strings.Join(rows, "\n")
 	for _, must := range []string{"T1 rule", "ctx ▁", "cut:"} {
 		if strings.Contains(joined, must) {
 			t.Errorf("空闲态不该有 %q\n----\n%s----", must, joined)
 		}
 	}
-	// 高度实在放不下 2 行时整段让位，绝不留孤零零的分隔线或标题
 	if rows := buildCompressBlock(snap, compressPanelSpec{innerWidth: 46, maxRows: 1}); len(rows) != 0 {
 		t.Errorf("maxRows=1 时空闲态也必须整块为空，实际 %d 行", len(rows))
 	}
-	// 底部摘要行同样常驻（与侧栏同一条口径）
 	if got := stripANSI(compressSummaryRow(snap, 46)); got != "  ⧉ 0 (0%) T0" {
 		t.Errorf("空闲摘要 = %q, want \"  ⧉ 0 (0%%) T0\"", got)
 	}
 }
 
-// TestCompressPanel_FeedsFromAllThreeEvents 验证三个事件名各归各档，
-// 且徽标是"到过第几档"而不是"最后一次触发第几档"。
 func TestCompressPanel_FeedsFromAllThreeEvents(t *testing.T) {
 	m := &model{}
 	for _, ev := range []struct {
@@ -489,14 +439,12 @@ func TestCompressPanel_FeedsFromAllThreeEvents(t *testing.T) {
 	if snap.saved != 800 || m.compress.maxOriginal != 1000 {
 		t.Errorf("saved=%d maxOriginal=%d, want 800 / 1000", snap.saved, m.compress.maxOriginal)
 	}
-	// 回落到 T1 之后徽标仍是 T3
 	compressFeed(m, "context_compressed", 700, 600, 100)
 	if got := m.compressSnapshot(); got.maxTier != 3 || got.tiers[tierRule].count != 2 {
 		t.Errorf("徽标应记住到过过的最高档，实际 maxTier=%d T1count=%d", got.maxTier, got.tiers[tierRule].count)
 	}
 }
 
-// TestCompressPanel_UnknownEventTypeIgnored 防止把别的事件误记成压缩。
 func TestCompressPanel_UnknownEventTypeIgnored(t *testing.T) {
 	m := &model{}
 	m.recordCompression("context_loaded", map[string]interface{}{"original_tokens": 9999, "saved_tokens": 9999})
@@ -505,8 +453,6 @@ func TestCompressPanel_UnknownEventTypeIgnored(t *testing.T) {
 	}
 }
 
-// TestCompressPanel_EventChainFeedsStats 端到端：三个压缩事件穿过 Update 之后，
-// 既进了统计，也仍然更新 ⛁ 行、仍然各自产出 timeline 条目（共享分支不能吞掉档位分支）。
 func TestCompressPanel_EventChainFeedsStats(t *testing.T) {
 	m := newTestModel()
 	m.tokenUsagePerAgent = map[string]*AgentTokenUsage{}
@@ -554,7 +500,6 @@ func TestCompressPanel_EventChainFeedsStats(t *testing.T) {
 	if len(m.compress.ctxSamples) != 3 {
 		t.Errorf("采样点 = %d, want 3：%v", len(m.compress.ctxSamples), m.compress.ctxSamples)
 	}
-	// 每档仍各产一条 timeline 条目
 	names := map[string]bool{}
 	for _, e := range m.timelineEntries {
 		names[e.Name] = true
@@ -566,8 +511,6 @@ func TestCompressPanel_EventChainFeedsStats(t *testing.T) {
 	}
 }
 
-// TestCompressPanel_RestoredFromRollout 验证 /resume 的重建：三档统计与徽标接上，
-// 而 cut 榜与采样序列（没落盘）为空但不报错、不留空壳行。
 func TestCompressPanel_RestoredFromRollout(t *testing.T) {
 	m := newTestModel()
 	m.tokenUsagePerAgent = map[string]*AgentTokenUsage{}
@@ -603,7 +546,6 @@ func TestCompressPanel_RestoredFromRollout(t *testing.T) {
 	}
 }
 
-// TestCompressPanel_CloneIsolatesTabs 钉住 tab 快照：两个 tab 不共享 cut 表与采样数组。
 func TestCompressPanel_CloneIsolatesTabs(t *testing.T) {
 	origin := compressStats{
 		tiers:      [compressTierCount]tierStat{{count: 1, saved: 10}},
@@ -625,8 +567,6 @@ func TestCompressPanel_CloneIsolatesTabs(t *testing.T) {
 	}
 }
 
-// TestCompressPanel_RoundTripThroughTabs 走一遍真实的 save/restore，
-// 确认 compress 进了 sessionTab 的字段清单。
 func TestCompressPanel_RoundTripThroughTabs(t *testing.T) {
 	m := tabTestModel(t, 120, 40)
 
@@ -650,14 +590,12 @@ func TestCompressPanel_RoundTripThroughTabs(t *testing.T) {
 		t.Errorf("restore 后 cut 榜丢失：%+v", snap.cuts)
 	}
 
-	// 清空会话必须把它一起清掉
 	m.clearCurrentSession()
 	if m.compressSnapshot().any() {
 		t.Error("clearCurrentSession 应清零压缩统计")
 	}
 }
 
-// TestCompressPanel_NarrowWidthDropsBar 验证宽度阶梯：bar 不足 8 格时去条形。
 func TestCompressPanel_NarrowWidthDropsBar(t *testing.T) {
 	snap := compressGoldenModel().compressSnapshot()
 	rows := stripANSILines(buildCompressBlock(snap, compressPanelSpec{innerWidth: 30}))
@@ -675,7 +613,6 @@ func TestCompressPanel_NarrowWidthDropsBar(t *testing.T) {
 	}
 }
 
-// TestCompressPanel_SummaryWidthLadder 钉住 §4.4 的底部摘要行宽度阶梯。
 func TestCompressPanel_SummaryWidthLadder(t *testing.T) {
 	snap := compressGoldenModel().compressSnapshot()
 
@@ -691,7 +628,6 @@ func TestCompressPanel_SummaryWidthLadder(t *testing.T) {
 	if got := compressSummaryRow(snap, 0); got != "" {
 		t.Errorf("inner=0 不该渲染，实际 %q", got)
 	}
-	// 没有截断记录时 cut 段整体省略（不是留一个 "· cut"）
 	noCuts := compressGoldenModel()
 	noCuts.compress.cutByTool = nil
 	if got := stripANSI(compressSummaryRow(noCuts.compressSnapshot(), 60)); strings.Contains(got, "cut") {
@@ -699,7 +635,6 @@ func TestCompressPanel_SummaryWidthLadder(t *testing.T) {
 	}
 }
 
-// TestCompressPanel_CollapsedFooterHasNoSummary 折叠态（dashboard 折叠后的最小化单行）不加行。
 func TestCompressPanel_CollapsedFooterHasNoSummary(t *testing.T) {
 	testLang(t)
 	m := s1Model()
@@ -722,8 +657,6 @@ func TestCompressPanel_CollapsedFooterHasNoSummary(t *testing.T) {
 	}
 }
 
-// TestCompressPanel_BlockWidthsAcrossInner 扫宽度矩阵：任何一档都不许超出 inner，
-// 标题行恒在。
 func TestCompressPanel_BlockWidthsAcrossInner(t *testing.T) {
 	snap := compressGoldenModel().compressSnapshot()
 	for _, inner := range []int{30, 40, 46, 60, 80, 100, 120, 160, 200, 240} {

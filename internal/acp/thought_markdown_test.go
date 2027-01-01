@@ -194,7 +194,7 @@ func TestThoughtStreamFilter(t *testing.T) {
 	cases := []struct {
 		name   string
 		chunks []string
-		want   string // Feed 各段 + Flush 各段按序拼接后的全文
+		want   string
 	}{
 		{
 			name:   "无标签原样透传",
@@ -272,24 +272,18 @@ func TestThoughtStreamFilter(t *testing.T) {
 	}
 }
 
-// TestThoughtStreamFilterHoldsTagPrefix 钉住"半截标签绝不漏给客户端"：
-// 开标签前缀被切开时留住缓冲、块内闭合标签被切开时不提前渲染。
 func TestThoughtStreamFilterHoldsTagPrefix(t *testing.T) {
 	f := &thoughtStreamFilter{}
 
-	// 开标签前缀被切开：半截标签留在缓冲，前面的正文立即发出
 	if segs := f.Feed("hello<tho"); len(segs) != 1 || segs[0] != "hello" {
 		t.Fatalf("应当只发出 hello 并留住半截标签，实际 %q", segs)
 	}
-	// 块内内容不能泄漏
 	if segs := f.Feed("ught>goal: g"); len(segs) != 0 {
 		t.Fatalf("块未闭合时不该输出任何段，实际 %q", segs)
 	}
-	// 闭合标签前缀跨 chunk：未补齐前不触发渲染
 	if segs := f.Feed("</thou"); len(segs) != 0 {
 		t.Fatalf("半截闭合标签不该触发渲染，实际 %q", segs)
 	}
-	// 闭合后整块渲染，段前按已有输出补一个空行
 	want := "\n\n" + RenderThoughtMarkdown("goal: g")
 	if segs := f.Feed("ght>"); len(segs) != 1 || segs[0] != want {
 		t.Fatalf("闭合后应当渲染整块，实际 %q，期望 %q", segs, want)
@@ -301,8 +295,6 @@ func TestThoughtStreamFilterHoldsTagPrefix(t *testing.T) {
 	}
 }
 
-// TestThoughtStreamFilterByteByByte 逐字节喂一整套"正文 + 跨行结构化块 + 正文"：
-// 流式拼接结果必须与非流式的 FormatThoughtsInText 完全一致，且任何一段都不含半截标签。
 func TestThoughtStreamFilterByteByByte(t *testing.T) {
 	full := "开场白<thought>goal: 逐字节\nstep: 第二步\nplan:\n- [x] 完成\n- [>] 进行</thought>收尾"
 
@@ -326,8 +318,6 @@ func TestThoughtStreamFilterByteByByte(t *testing.T) {
 	}
 }
 
-// TestThoughtStreamFilterByteByByteUnclosed 未闭合块（含尾部被截断的半截闭合标签）：
-// 流式 Flush 的宽容渲染必须与非流式 FormatThoughtsInText 的尾部未闭合块同一口径。
 func TestThoughtStreamFilterByteByByteUnclosed(t *testing.T) {
 	full := "开场白<thought>goal: 未闭合\nstep: 尾巴断在</thou"
 
@@ -354,7 +344,6 @@ func TestThoughtStreamFilterByteByByteUnclosed(t *testing.T) {
 func TestThoughtStreamFilterFlushAndReset(t *testing.T) {
 	f := &thoughtStreamFilter{}
 
-	// 块内闭合前一个字节都不发
 	if segs := f.Feed("<thought>goal: 没写完"); len(segs) != 0 {
 		t.Fatalf("块未闭合时不该输出任何段，实际 %q", segs)
 	}
@@ -366,7 +355,6 @@ func TestThoughtStreamFilterFlushAndReset(t *testing.T) {
 		t.Errorf("Flush 后状态应清空，实际再吐出 %q", again)
 	}
 
-	// Reset：上一轮的块内缓冲不能污染下一轮
 	f.Feed("<thought>goal: 上一轮没闭合")
 	f.Reset()
 	if segs := f.Feed("新一轮正文"); len(segs) != 1 || segs[0] != "新一轮正文" {

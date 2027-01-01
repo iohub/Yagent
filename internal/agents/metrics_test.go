@@ -9,8 +9,6 @@ import (
 	"yagent/internal/tools"
 )
 
-// ADR-13 的补偿控制：跑完一次带 agent_exit 的委派后，三个指标必须都是非零值。
-// 只断言"字段存在"是不够的——加了字段没人填正好是这个坑的形状。
 func TestRunAgentLoop_ReportsExecutionMetrics(t *testing.T) {
 	exitAdapter := newFastAdapter("agent_exit", "exit", `{"finished":true,"reason":"done"}`)
 	resp := &llm.Response{
@@ -49,21 +47,18 @@ func TestRunAgentLoop_ReportsExecutionMetrics(t *testing.T) {
 		t.Errorf("Usage.TotalTokens = %d, want > 0", result.Usage.TotalTokens)
 	}
 	if result.Usage.PromptTokens != 120*int64(result.Steps) {
-		// 跨步累加：每步都该计入，而不是只留最后一步。
 		t.Errorf("Usage.PromptTokens = %d, want %d（跨步累加）", result.Usage.PromptTokens, 120*int64(result.Steps))
 	}
 	if result.StopKind != StopKindAgentExit {
 		t.Errorf("StopKind = %q, want %q", result.StopKind, StopKindAgentExit)
 	}
 
-	// AgentResult 必须透传（经 FinalizeResult 的包装，所有返回分支一致）。
 	ar := FinalizeResultFull("metrics-agent", "do it", result)
 	if ar.Steps != result.Steps || ar.Usage.TotalTokens != result.Usage.TotalTokens || ar.StopKind != result.StopKind {
 		t.Errorf("AgentResult 指标没透传: Steps=%d Usage=%d Stop=%q", ar.Steps, ar.Usage.TotalTokens, ar.StopKind)
 	}
 }
 
-// 纯文本收尾的路径也要带指标（四个返回分支里最容易漏的那个）。
 func TestRunAgentLoop_PlainTextCarriesMetrics(t *testing.T) {
 	mock := &mockLLM{responses: []*llm.Response{{
 		Choices: []llm.Choice{{Content: "这是纯文本交付。"}},
@@ -90,7 +85,6 @@ func TestRunAgentLoop_PlainTextCarriesMetrics(t *testing.T) {
 	}
 }
 
-// StopKind 词表必须与 rollout 侧同源（ADR-13 要求复用 memory.StopKind*，不另造一套）。
 func TestStopKindVocabularyIsSharedWithRollout(t *testing.T) {
 	pairs := map[string]string{
 		StopKindAgentExit:      memory.StopKindAgentExit,

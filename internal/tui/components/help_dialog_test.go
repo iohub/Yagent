@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// TestHelpDialog_Smoke_TwoLanguages 验证中英文帮助数据均非空，且两套语言
-// 的分组结构一一对应（新增分组时最容易漏掉其中一种语言）。
 func TestHelpDialog_Smoke_TwoLanguages(t *testing.T) {
 	zh := buildHelpData(LanguageZh)
 	en := buildHelpData(LanguageEn)
@@ -40,32 +38,33 @@ func TestHelpDialog_Smoke_TwoLanguages(t *testing.T) {
 	}
 }
 
-// TestHelpDialog_View_NarrowNoPanic 验证窄终端（单列降级）渲染不 panic 且非空。
 func TestHelpDialog_View_NarrowNoPanic(t *testing.T) {
 	for _, lang := range []Language{LanguageZh, LanguageEn} {
 		d := NewHelpDialog(lang)
-		d.SetBounds(50, 12) // 刚好越过门槛，contentWidth=44 < twoColMinWidth → 单列
-		view := d.View()    // 不应 panic
+		d.SetBounds(50, 12)
+
+		view := d.View()
+
 		if view == "" {
 			t.Errorf("lang=%s: 窄宽度 View() 返回空", lang)
 		}
 	}
 }
 
-// TestHelpDialog_View_BelowThreshold 验证低于最小尺寸门槛时返回空且不 panic。
 func TestHelpDialog_View_BelowThreshold(t *testing.T) {
 	d := NewHelpDialog(LanguageEn)
-	d.SetBounds(40, 8) // width<50 → 返回空
+	d.SetBounds(40, 8)
+
 	if v := d.View(); v != "" {
 		t.Errorf("低于门槛应返回空，实际长度 %d", len(v))
 	}
 }
 
-// TestHelpDialog_View_WideTwoColumn 验证宽终端触发双栏且渲染不 panic、含色块标记。
 func TestHelpDialog_View_WideTwoColumn(t *testing.T) {
 	for _, lang := range []Language{LanguageZh, LanguageEn} {
 		d := NewHelpDialog(lang)
-		d.SetBounds(120, 40) // contentWidth=min(114,92)=92 >= 84 → 双栏
+		d.SetBounds(120, 40)
+
 		view := d.View()
 		if view == "" {
 			t.Errorf("lang=%s: 宽宽度 View() 返回空", lang)
@@ -76,7 +75,6 @@ func TestHelpDialog_View_WideTwoColumn(t *testing.T) {
 	}
 }
 
-// TestSplitSectionsBalanced 验证均衡分割保持顺序、两栏非空且高度接近。
 func TestSplitSectionsBalanced(t *testing.T) {
 	sections := buildHelpData(LanguageZh).Sections
 	left, right := splitSectionsBalanced(sections)
@@ -86,13 +84,11 @@ func TestSplitSectionsBalanced(t *testing.T) {
 	if len(left)+len(right) != len(sections) {
 		t.Errorf("分割后总数应守恒：%d+%d != %d", len(left), len(right), len(sections))
 	}
-	// 保持相对顺序：left 应是 sections 的前缀
 	for i := range left {
 		if left[i].Title != sections[i].Title {
 			t.Errorf("左栏第 %d 组顺序错误", i)
 		}
 	}
-	// 高度差不应过大（均衡）
 	leftH, rightH := 0, 0
 	for _, s := range left {
 		leftH += 2 + len(s.Items)
@@ -105,7 +101,6 @@ func TestSplitSectionsBalanced(t *testing.T) {
 	}
 }
 
-// TestSplitSectionsBalanced_Single 验证分组数 ≤1 时全部归左栏。
 func TestSplitSectionsBalanced_Single(t *testing.T) {
 	one := []keySection{{Title: "A", Items: []keyItem{{[]string{"x"}, "desc"}}}}
 	left, right := splitSectionsBalanced(one)
@@ -114,11 +109,6 @@ func TestSplitSectionsBalanced_Single(t *testing.T) {
 	}
 }
 
-// TestHelpDialog_DocumentsProfileCreate `:profile create` 必须出现在中英两套"命令行"分组里。
-//
-// 值得一条守卫的理由：help 面板是用户在界面内唯一能查到命令的地方，而中英两套数据是
-// 两份**手写**表 —— 漏掉一边不会报错，只会让一半用户看不到这条命令。
-// 顺带钉住描述里要提到 `from <src>`：只说"新建配置档"的话，复制来源这个能力没人会发现。
 func TestHelpDialog_DocumentsProfileCreate(t *testing.T) {
 	for _, lang := range []Language{LanguageZh, LanguageEn} {
 		data := buildHelpData(lang)

@@ -12,13 +12,8 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// 决策面板家族的闸门（docs/ask-panel-redesign.md §12）。
 //
-// 断言一律走**精确的显示宽度/行数**而不是子串（internal/tui/AGENTS.md 测试约定）：
-// 这块面板的全部风险都在"行数与拼接对不对得上"，子串断言看不见那种漂移。
 
-// askTestModel 接真实总线 + 记录器：断言"发出去的那条回答"而不是"内部调了什么函数"，
-// 否则测试与生产走的是两条路（根 AGENTS.md §11 坑 33）。
 func askTestModel(t *testing.T, w, h int) (*model, *askRecorder) {
 	t.Helper()
 	m := chromeTestModel(t, w, h)
@@ -32,8 +27,6 @@ func askTestModel(t *testing.T, w, h int) (*model, *askRecorder) {
 	return m, rec
 }
 
-// askRecorder 挂在 dispatcher 上。投递是异步的，所以取用一律带截止时间，
-// 而不是 sleep 之后再数 —— 数早了恒真，数晚了测试变慢。
 type askRecorder struct{ ch chan map[string]interface{} }
 
 func (r *askRecorder) Consume(event *messaging.MessageEvent) error {
@@ -55,7 +48,6 @@ func (r *askRecorder) Consume(event *messaging.MessageEvent) error {
 	return nil
 }
 
-// next 等一条回答；等不到就是被测行为没发生，直接失败。
 func (r *askRecorder) next(t *testing.T) map[string]interface{} {
 	t.Helper()
 	select {
@@ -67,7 +59,6 @@ func (r *askRecorder) next(t *testing.T) map[string]interface{} {
 	return nil
 }
 
-// assertQuiet 断言这段时间内**没有**发布任何东西（负向断言也要有窗口，不能靠运气）。
 func (r *askRecorder) assertQuiet(t *testing.T, d time.Duration) {
 	t.Helper()
 	select {
@@ -104,8 +95,6 @@ func longList(n int) []string {
 	return out
 }
 
-// TestAskPanel_WidthIsExact 每一行的显示宽度必须正好等于 termWidth。
-// 差一列的代价不是"难看"，是 View 每轮纠正宽度 + 整段正文白排一遍（硬约束 3）。
 func TestAskPanel_WidthIsExact(t *testing.T) {
 	for _, w := range []int{30, 40, 60, 80, 100, 120, 160, 200, 240} {
 		for _, nOpts := range []int{1, 3, 20, 45} {
@@ -127,9 +116,6 @@ func TestAskPanel_WidthIsExact(t *testing.T) {
 	}
 }
 
-// TestScreen_NeverExceedsTermHeight 整屏行数契约的全矩阵闸门：
-// 面板 + 输入框 + 正文加起来必须正好等于 termHeight。
-// 没有这块面板时 footer 与正文恰好填满、零余量，所以各自封顶一定会溢出。
 func TestScreen_NeverExceedsTermHeight(t *testing.T) {
 	longAnswer := strings.Repeat("这是一段会软折行的长答案，用来验证高度按渲染后的行数算。", 30)
 	cases := []struct {
@@ -168,8 +154,6 @@ func TestScreen_NeverExceedsTermHeight(t *testing.T) {
 	}
 }
 
-// TestAskPanel_HintBarKeepsEscape 窄屏时键帽从尾部整段丢弃，
-// 所以"怎么出去"必须排在第一位 —— 用户最需要它的时候恰好在最窄的屏上。
 func TestAskPanel_HintBarKeepsEscape(t *testing.T) {
 	for _, w := range []int{30, 40, 60} {
 		m, _ := askTestModel(t, w, 30)
@@ -182,23 +166,17 @@ func TestAskPanel_HintBarKeepsEscape(t *testing.T) {
 	}
 }
 
-// TestAskPanel_FoldMarkerIsPresent 被折叠时必须留下"还有多少没看见"的那一行。
-// 今天的实现砍到 3 行之后不留任何痕迹（设计稿 R3）。
 func TestAskPanel_FoldMarkerIsPresent(t *testing.T) {
 	m, _ := askTestModel(t, 80, 30)
 	long := strings.Repeat("这段上下文需要被折叠，因为它明显超过面板给它的两行预算。", 20)
 	p := feedHelpAsk(m, "问题", long, []string{"甲", "乙"}, protocol.InteractionSelect)
 	p.allowCustom = false
 	blk := stripANSI(m.askPanelBlock())
-	// 提示行必须同时给出"还剩多少"和"去哪看全文"：只截断不留痕是今天的病（R3）。
 	if !strings.Contains(blk, "more") || !strings.Contains(blk, "ctrl+o") {
 		t.Errorf("长上下文被折叠，却没有给出行数与展开出口:\n%s", blk)
 	}
 }
 
-// TestAskPanel_ChoiceRowKeycapsAllWork 把每个键帽逐个按一遍，断言发出去的答案
-// 就是键帽旁边那一项。这是 R4 的直接闸门：今天第 10 项起键帽写着 a…k、
-// 而按键只 case "1".."9"，按下去什么都没发生。
 func TestAskPanel_ChoiceRowKeycapsAllWork(t *testing.T) {
 	list := longList(20)
 	for i := range list {
@@ -209,7 +187,6 @@ func TestAskPanel_ChoiceRowKeycapsAllWork(t *testing.T) {
 		m, rec := askTestModel(t, 100, 40)
 		p := feedHelpAsk(m, "选择候选项", "", list, protocol.InteractionSelect)
 		p.allowCustom = false
-		// 焦点走到第 i 项，然后**按键帽上写的那张键**。
 		for p.focusIndex < i {
 			p.moveCursor(1, m.askWindowRows())
 		}
@@ -224,7 +201,6 @@ func TestAskPanel_ChoiceRowKeycapsAllWork(t *testing.T) {
 	}
 }
 
-// TestQuickKeyRoundTrip 键帽文本与可点的键必须是同一个定义的两个方向。
 func TestQuickKeyRoundTrip(t *testing.T) {
 	for i := 0; i < 9+len(quickKeyLabels); i++ {
 		key := askQuickKey(i)
@@ -242,9 +218,6 @@ func TestQuickKeyRoundTrip(t *testing.T) {
 	}
 }
 
-// TestAskPanel_WrapDoesNotSplitIdentifiers 硬切必须落在分隔符之后，且优先落在
-// 层级分隔符（/）而不是文件名内部的分隔符（_）—— 今天的 wrapPlain 按 rune 切，
-// 把路径切成 `...components/user` + `_help_dialog.go`，标识符照样被劈开。
 func TestAskPanel_WrapDoesNotSplitIdentifiers(t *testing.T) {
 	path := "internal/tui/components/user_help_dialog.go"
 	lines := wrapKeepingSeparators("候选实现是 "+path+"，维护五态状态机。", 40)
@@ -268,12 +241,10 @@ func TestAskPanel_WrapDoesNotSplitIdentifiers(t *testing.T) {
 	}
 }
 
-// TestAnswerInput_HeightCountsSoftWrappedLines 长答案必须拿到够高的输入框，
-// 并且答案的**结尾**真的出现在面板里。今天按 strings.Count("\\n") 数行，
-// 单行长答案被算成 1 行，尾部被 textarea 内部裁掉（设计稿 §6.4 第 2 条）。
 func TestAnswerInput_HeightCountsSoftWrappedLines(t *testing.T) {
 	m, _ := askTestModel(t, 100, 40)
-	long := strings.Repeat("abcd", 250) // 1000 字符，无换行
+	long := strings.Repeat("abcd", 250)
+
 	m.input.SetValue(long)
 	m.invalidateFooterCache()
 	if got := m.computeInputHeight(); got < 11 {
@@ -285,8 +256,6 @@ func TestAnswerInput_HeightCountsSoftWrappedLines(t *testing.T) {
 	}
 }
 
-// TestAskQueue_SecondRequestIsNotDropped 并发委派同时问两个问题时，
-// 今天第二条被静默丢弃（实测栈深 1→1），而提问的 Agent 一直阻塞等回答。
 func TestAskQueue_SecondRequestIsNotDropped(t *testing.T) {
 	m, rec := askTestModel(t, 100, 32)
 	m.eventCh = make(chan *messaging.MessageEvent, 4)
@@ -320,8 +289,6 @@ func TestAskQueue_SecondRequestIsNotDropped(t *testing.T) {
 	}
 }
 
-// TestAskPanel_CanceledAskSendsCancelled esc 交回 cancelled=true，
-// 工具侧的语义不能变（flow_control.go:135-137）。
 func TestAskPanel_CanceledAskSendsCancelled(t *testing.T) {
 	m, rec := askTestModel(t, 100, 32)
 	p := feedHelpAsk(m, "要跑完整测试集吗？", "", []string{"跑", "跳过"}, protocol.InteractionConfirm)
@@ -338,9 +305,6 @@ func TestAskPanel_CanceledAskSendsCancelled(t *testing.T) {
 	}
 }
 
-// TestAuthPanel_BodyIsNotEmpty 授权面板必须显示正文。
-// 今天 guard 只发 tool_name+reason，TUI 只读 command/warning，
-// 于是屏幕上只有工具名、看不到要执行什么（设计稿 R5）。
 func TestAuthPanel_BodyIsNotEmpty(t *testing.T) {
 	m, _ := askTestModel(t, 100, 32)
 	p := m.enqueueAsk(map[string]interface{}{
@@ -370,8 +334,6 @@ func TestAuthPanel_BodyIsNotEmpty(t *testing.T) {
 	}
 }
 
-// TestAuthOptionActionTable 五档的显示顺序、字母快捷键与 guard 认的动作词必须同源。
-// 顺序错一位，"允许 (本次)"就会把 allow_all_project 交回去。
 func TestAuthOptionActionTable(t *testing.T) {
 	opts, acts := authOptions(), authActions()
 	if len(opts) != len(acts) {
@@ -387,8 +349,6 @@ func TestAuthOptionActionTable(t *testing.T) {
 	}
 }
 
-// TestAskPanel_InputModeLabelsAnswer 求助期间输入框必须改标签：
-// 此刻 alt+s 发的是答案，继续写 "alt+s submit" 就是键帽骗人。
 func TestAskPanel_InputModeLabelsAnswer(t *testing.T) {
 	m, _ := askTestModel(t, 100, 30)
 	p := feedHelpAsk(m, "贴出报错原文", "", nil, protocol.InteractionInput)
@@ -404,7 +364,6 @@ func TestAskPanel_InputModeLabelsAnswer(t *testing.T) {
 	}
 }
 
-// TestAskPanel_EmptyAnswerIsNotSent 空答案不能发出去，且要在屏上说出为什么。
 func TestAskPanel_EmptyAnswerIsNotSent(t *testing.T) {
 	m, _ := askTestModel(t, 100, 30)
 	m.input.SetValue("")
@@ -418,8 +377,6 @@ func TestAskPanel_EmptyAnswerIsNotSent(t *testing.T) {
 	}
 }
 
-// TestAskPanel_CustomOptionIsNotSentAsAnswer 选中"自由输入…"必须切到输入态，
-// 而不是把 Custom input... 这行字当答案发出去（今天的实现就发的是标签原文）。
 func TestAskPanel_CustomOptionIsNotSentAsAnswer(t *testing.T) {
 	m, rec := askTestModel(t, 100, 30)
 	p := feedHelpAsk(m, "选一个测试框架", "", []string{"pytest", "unittest"}, protocol.InteractionSelect)
@@ -434,8 +391,6 @@ func TestAskPanel_CustomOptionIsNotSentAsAnswer(t *testing.T) {
 	}
 }
 
-// TestAskReader_WrapsAtPanelWidth 面板与阅读器必须共用同一份折行：
-// 两处各写一份，同一段上下文会在两个地方断在不同位置。
 func TestAskReader_WrapsAtPanelWidth(t *testing.T) {
 	m, _ := askTestModel(t, 100, 30)
 	body := strings.Repeat("候选实现都能改，需要你定方向。", 10)
@@ -455,13 +410,11 @@ func TestAskReader_WrapsAtPanelWidth(t *testing.T) {
 			t.Errorf("阅读器某行宽 %d 超过 termWidth: %q", got, l)
 		}
 	}
-	// 同一个折行函数：面板与阅读器都用 wrapKeepingSeparators。
 	if strings.Contains(reader, "s/user_help") || strings.Contains(stripANSI(m.askPanelBlock()), "component\n") {
 		t.Error("标识符在某一边被从中间切断，两处用的不是同一份折行")
 	}
 }
 
-// TestAskReader_ListenerStaysArmed 覆盖层消费事件后必须接替监听器（坑 6）。
 func TestAskReader_ListenerStaysArmed(t *testing.T) {
 	m, _ := askTestModel(t, 100, 30)
 	m.eventCh = make(chan *messaging.MessageEvent, 1)
@@ -475,18 +428,12 @@ func TestAskReader_ListenerStaysArmed(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("阅读器消费掉一条事件却没有接替监听器")
 	}
-	// esc 退回主界面，求助本身还在（阅读器只是"看"，不是"答"）。
 	m.handleAskKey("esc")
 	if m.pendingAsk() == nil {
 		t.Error("阅读器里的 esc 把求助一起取消了")
 	}
 }
 
-// TestWrap_NoPunctuationAtLineStart 中文折行不能把收尾标点挂到行首。
-//
-// "夹具到底有没有踩到规则"必须独立证明：用测试自己的一份"按宽度取到装不下为止"扫描算出
-// **裸断点**落在哪个字符上。只数违规的话，规则生效时它恒为 0，这条断言就变成永远不会失败的
-// 装饰（scripts/check_test_hygiene.sh 管的就是这一类）。
 func TestWrap_NoPunctuationAtLineStart(t *testing.T) {
 	text := strings.Repeat("字，", 40) +
 		strings.Repeat("当前工作区里有两个候选实现，一处改完另一处的对账测试也要跟着动。", 4)

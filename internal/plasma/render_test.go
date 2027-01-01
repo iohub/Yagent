@@ -8,14 +8,8 @@ import (
 	"yagent/internal/plasma"
 )
 
-// 本文件钉住"人读账目"的唯一实现（CLI 与 TUI 共用）。
 //
-// 为什么这些断言值得写：CLI 早有 `plasma list` / `plasma promote` / `plasma test`，
-// TUI 的 `/plasma` 面板读的是同一批函数 —— 一旦有人为了"面板更好看"在 TUI 侧另写一份
-// 格式化，两边对同一份 store 会说两种话，而**没有任何一处会报错**。
 
-// 空 store 的那一行文案是 CLI 既有契约（cmd_plasma_test.go 断言过），不许改写成
-// "no agents" 之类的同义词：中文文案是给中文界面的一致性，不是随手写的。
 func TestFormatEntriesEmptyStore(t *testing.T) {
 	var b bytes.Buffer
 	if err := plasma.FormatEntries(&b, nil); err != nil {
@@ -26,8 +20,6 @@ func TestFormatEntriesEmptyStore(t *testing.T) {
 	}
 }
 
-// 表格列：name / 前 12 位 hash / grade / score / runs。
-// hash 必须**截断**（全文 64 位会把一行撑爆，面板里也放不下）。
 func TestFormatEntriesRowShape(t *testing.T) {
 	full := strings.Repeat("ab", 32)
 	entries := []plasma.Entry{{
@@ -64,7 +56,6 @@ func TestShortHash(t *testing.T) {
 	}
 }
 
-// 未升档的原因必须**两半都写**：只说一半会让人去改错的地方。
 func TestPromoteBlockedReason(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -85,7 +76,6 @@ func TestPromoteBlockedReason(t *testing.T) {
 			}
 		}
 	}
-	// 可升档时必须返回空串：返回任何文本都会被 FormatPromote 当成"被拒"。
 	if got := plasma.PromoteBlockedReason(plasma.GradeVerified, 5, 5); got != "" {
 		t.Errorf("够条件时 = %q，want 空串", got)
 	}
@@ -112,14 +102,11 @@ func TestFormatPromote(t *testing.T) {
 	if !strings.Contains(got, "未升档") {
 		t.Errorf("未升档输出 = %q，want 含「未升档」", got)
 	}
-	// CLI 的既有测试只钉了"未升档"三个字；这里补上"原因必须可见"（静默是缺陷）。
 	if !strings.Contains(got, "runs 不足") {
 		t.Errorf("未升档输出 = %q，want 含具体原因", got)
 	}
 }
 
-// 一条夹具怎么念只有一份实现：通过的条目不许出现 reason 行，
-// 失败的那条必须带 reason（"FAIL" 两个字说明不了该改哪里）。
 func TestFormatOutcomes(t *testing.T) {
 	out := plasma.Outcomes{
 		{FixtureID: "ok", Passed: true, Steps: 2},

@@ -9,11 +9,6 @@ import (
 	"yagent/internal/messaging"
 )
 
-// 「模型正在生成长工具参数」的进度上报复用 status_update（phase=tool_args）。
-// 这里钉三件事：① 它落到该 Agent 当前 running 的 LLMCall 条目上；② 渲染期文案
-// 含「生成参数」与 KB 数字；③ 匹配不到条目或 phase 不对时什么都不新建 —— 那条
-// 兜底分支会给每个事件 append 一条日志，每 2 秒一条的噪音会把正文冲走。
-
 func runningLLMCallEntry(agent string) *TimelineEntry {
 	return &TimelineEntry{
 		ID:        "llm_" + agent + "_1",
@@ -34,7 +29,6 @@ func toolArgsStatusEvent(agent string, bytes int, phase string) *messaging.Messa
 	})
 }
 
-// status_update(phase=tool_args) 必须落在匹配的 running 条目上，且不产生日志行。
 func TestToolArgsProgress_UpdatesRunningLLMCallEntry(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true
@@ -56,7 +50,6 @@ func TestToolArgsProgress_UpdatesRunningLLMCallEntry(t *testing.T) {
 	}
 }
 
-// 匹配坐标是 Agent：事件不能写到别的 Agent 那一行上。
 func TestToolArgsProgress_MatchesByAgent(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true
@@ -73,7 +66,6 @@ func TestToolArgsProgress_MatchesByAgent(t *testing.T) {
 	}
 }
 
-// 没有匹配条目（事件先于 llm_call_start 到 / 那一行被丢了）就静默忽略：不新建条目。
 func TestToolArgsProgress_WithoutRunningEntryCreatesNothing(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true
@@ -90,7 +82,6 @@ func TestToolArgsProgress_WithoutRunningEntryCreatesNothing(t *testing.T) {
 	}
 }
 
-// 认不出的 phase 一律忽略（status_update 是通用类型，别处也可能会发）。
 func TestToolArgsProgress_IgnoresOtherPhases(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true
@@ -107,7 +98,6 @@ func TestToolArgsProgress_IgnoresOtherPhases(t *testing.T) {
 	}
 }
 
-// 渲染期文案：running 条目带字节计数时显示「生成参数 128KB · <耗时>」。
 func TestToolArgsProgress_RendersInTimelineRow(t *testing.T) {
 	entry := runningLLMCallEntry("Coding-Agent")
 	entry.ProgressBytes = 131072 // 128KB
@@ -122,7 +112,6 @@ func TestToolArgsProgress_RendersInTimelineRow(t *testing.T) {
 		}
 	}
 
-	// 非 running（已完成）条目不再显示进度：那句话的语义是"正在生成"。
 	done := runningLLMCallEntry("Coding-Agent")
 	done.ProgressBytes = 131072
 	done.Status = ToolStatusSuccess
@@ -131,7 +120,6 @@ func TestToolArgsProgress_RendersInTimelineRow(t *testing.T) {
 	}
 }
 
-// 字节数分档：B / KB / MB 各一档，别把 128KB 打成 131072B。
 func TestFormatByteSize(t *testing.T) {
 	cases := []struct {
 		in   int
@@ -149,8 +137,6 @@ func TestFormatByteSize(t *testing.T) {
 	}
 }
 
-// 状态栏在 taskRunning 时带一格「任务已跑多久」：它是"卡住了吗"在运行期唯一的答案。
-// 空闲态不显示这一格（信息量为零且占宽度）。
 func TestStatusBar_ElapsedSegment(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true
@@ -175,8 +161,6 @@ func TestStatusBar_ElapsedSegment(t *testing.T) {
 	}
 }
 
-// 秒级刷新：状态栏缓存只在 animChanged || !statusBarValid 时重建，动画帧没变的那一拍
-// 必须由"整秒数变了"来作废，否则那一格会一直停在上一秒。
 func TestStatusBar_ElapsedSecondsInvalidateCache(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true

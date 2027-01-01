@@ -9,8 +9,6 @@ import (
 	"yagent/internal/llm"
 )
 
-// microAgentMockEngine 是 MicroAgentTool 测试用的最小 Engine：记录收到的 messages、
-// tools 与 CallOptions，返回可配置的 Choice（默认一段固定正文）。
 type microAgentMockEngine struct {
 	gotMessages []llm.Message
 	gotTools    []llm.ToolDef
@@ -72,10 +70,6 @@ func TestMicroAgentTool_Execute_BuildsMessages(t *testing.T) {
 	}
 }
 
-// TestMicroAgentTool_Execute_StreamHandlerForwarded 钉住流式的唯一接缝：
-// 引擎只看 CallOptions.StreamHandler 是否为 nil 分流（engine_openai.go / engine_anthropic.go），
-// 所以工具必须把 handler 原样放进 CallOptions；未设置时 CallOptions 不携带 StreamHandler，
-// 其余字段也保持零值（不引入任何非流式下会生效的改动）。
 func TestMicroAgentTool_Execute_StreamHandlerForwarded(t *testing.T) {
 	engine := &microAgentMockEngine{}
 	tool := NewMicroAgentTool(engine)
@@ -96,7 +90,6 @@ func TestMicroAgentTool_Execute_StreamHandlerForwarded(t *testing.T) {
 	if engine.gotOpts == nil || engine.gotOpts.StreamHandler == nil {
 		t.Fatal("StreamHandler should be forwarded via CallOptions")
 	}
-	// 主动调用一次验证 handler 被透传且可用
 	if err := engine.gotOpts.StreamHandler(context.Background(), []byte("x")); err != nil {
 		t.Fatalf("forwarded StreamHandler: %v", err)
 	}
@@ -109,7 +102,6 @@ func TestMicroAgentTool_Execute_StreamHandlerForwarded(t *testing.T) {
 		t.Error("handler not invoked")
 	}
 
-	// 对照：handler 为空时 CallOptions 不携带 StreamHandler（也不携带任何别的调用选项）
 	engine2 := &microAgentMockEngine{}
 	plain := NewMicroAgentTool(engine2)
 	if _, err := plain.Execute(context.Background(), map[string]interface{}{
@@ -131,7 +123,6 @@ func TestMicroAgentTool_Execute_StreamHandlerForwarded(t *testing.T) {
 	}
 }
 
-// 返回值语义不变：仍然走 choice.ContentWithNotice()（截断时带提示）。
 func TestMicroAgentTool_Execute_ReturnsContentWithNotice(t *testing.T) {
 	engine := &microAgentMockEngine{choice: llm.Choice{
 		Content:      "half an answer",
@@ -182,7 +173,6 @@ func TestMicroAgentTool_Execute_ValidatesParams(t *testing.T) {
 	}
 }
 
-// 错误文案是上游（Agent 循环 / 模型）唯一能看到的信号，必须保持原样并保留 %w 链。
 func TestMicroAgentTool_Execute_WrapsEngineError(t *testing.T) {
 	base := errors.New("boom")
 	engine := &microAgentMockEngine{err: base}

@@ -9,20 +9,10 @@ import (
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 阶段 C：瀑布图（waterfall）时间条列的几何与装配覆盖。
 //
-// 锁定的语义（与 tui_timeline_fullscreen.go 实现一一对应）：
-//   - timelineEntryInterval：Duration>0 → end=Timestamp+Duration；Duration<=0 且
-//     Running → end=now（经 timelineNowFunc）；否则 end=Timestamp+1ns；始终 end>s。
-//   - renderTimelineWaterfall：跨度取窗口内可见行 minStart/maxEnd，barStart/barEnd
-//     映射到 [0,width-1]，每行显示宽严格 == width；空窗口或 width<=0 返回 nil；
-//     hasAbove/hasBelow 行输出 ▲/▼。
-//   - 树列与瀑布列共用 computeTimelineWindow 的同一窗口，行数严格一致。
 //
-// 全部用生产函数，时钟经 stub timelineNowFunc 固定，比较前用同包 stripANSI 去色。
 // ─────────────────────────────────────────────────────────────────────────────
 
-// waterfallTool 构造一个瀑布测试用的 Tool 条目。
 func waterfallTool(id string, ts time.Time, dur time.Duration, status ToolStatus) *TimelineEntry {
 	return &TimelineEntry{
 		ID:        id,
@@ -34,8 +24,6 @@ func waterfallTool(id string, ts time.Time, dur time.Duration, status ToolStatus
 	}
 }
 
-// newWaterfallModel 用 newTestModel + buildTimelineTreeRows 装配一个带条目的全屏 model。
-// 生产路径（derivations）已在 B1/B2 测过，这里直接赋值 timelineTreeRows。
 func newWaterfallModel(entries []*TimelineEntry) *model {
 	m := newTestModel()
 	m.timelineFullscreenMode = true
@@ -44,8 +32,6 @@ func newWaterfallModel(entries []*TimelineEntry) *model {
 	return m
 }
 
-// barMetrics 返回去色行的 (前导空格数, 紧随其后的 █ 连续段长度)。
-// 注意 █ 是多字节 rune，必须按 rune 而非 byte 比较。
 func barMetrics(line string) (int, int) {
 	r := []rune(stripANSI(line))
 	lead := 0
@@ -60,7 +46,6 @@ func barMetrics(line string) (int, int) {
 }
 
 // ---------------------------------------------------------------------------
-// 1) 逐行精确几何
 // ---------------------------------------------------------------------------
 
 func TestTimelineWaterfall_GeometryExact(t *testing.T) {
@@ -80,10 +65,6 @@ func TestTimelineWaterfall_GeometryExact(t *testing.T) {
 		t.Fatalf("renderTimelineWaterfall 行数 = %d, want 3 (win 0..3)", len(got))
 	}
 
-	// 跨度 minStart=base，maxEnd=base+4s → span=4s；colSpan=width-1=20。
-	// e0: barStart=0, barEnd=int(1/4*20)=5 → 6 个 █, 0 前导空格, 15 尾空格。
-	// e1: barStart=int(1/4*20)=5, barEnd=int(2/4*20)=10 → 6 个 █, 5 前导, 10 尾。
-	// e2: barStart=int(2/4*20)=10, barEnd=int(4/4*20)=20 → 11 个 █, 10 前导, 0 尾。
 	want := []string{
 		strings.Repeat("█", 6) + strings.Repeat(" ", 15),
 		strings.Repeat(" ", 5) + strings.Repeat("█", 6) + strings.Repeat(" ", 10),
@@ -100,22 +81,21 @@ func TestTimelineWaterfall_GeometryExact(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 2) 零/负时长：兜底 1 列 + 运行中延伸到 now
 // ---------------------------------------------------------------------------
 
 func TestTimelineWaterfall_ZeroAndNegativeDuration(t *testing.T) {
 	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	now := base.Add(3 * time.Second)
 
-	// 固定时钟，保证运行中条目条尾稳定落在 now，断言可成立。
 	orig := timelineNowFunc
 	timelineNowFunc = func() time.Time { return now }
 	defer func() { timelineNowFunc = orig }()
 
 	entries := []*TimelineEntry{
-		waterfallTool("zero_success", base, 0, ToolStatusSuccess),             // [base, base+1ns]
-		waterfallTool("neg_success", base, -1*time.Second, ToolStatusSuccess), // 同样兜底 1ns
-		waterfallTool("zero_running", base, 0, ToolStatusRunning),             // [base, now]
+		waterfallTool("zero_success", base, 0, ToolStatusSuccess), // [base, base+1ns]
+		waterfallTool("neg_success", base, -1*time.Second, ToolStatusSuccess),
+
+		waterfallTool("zero_running", base, 0, ToolStatusRunning), // [base, now]
 	}
 	m := newWaterfallModel(entries)
 
@@ -127,7 +107,6 @@ func TestTimelineWaterfall_ZeroAndNegativeDuration(t *testing.T) {
 		t.Fatalf("行数 = %d, want %d", len(got), len(entries))
 	}
 
-	// 跨度 minStart=base，maxEnd=now=base+3s → span=3s；colSpan=40。
 	for i, line := range got {
 		_, bars := barMetrics(line)
 		if bars < 1 {
@@ -135,19 +114,16 @@ func TestTimelineWaterfall_ZeroAndNegativeDuration(t *testing.T) {
 		}
 	}
 
-	// 运行中(Duration=0)条宽度严格大于 完成(Duration=0)条宽度。
 	_, runningBars := barMetrics(got[2])
 	_, successBars := barMetrics(got[0])
 	if runningBars <= successBars {
 		t.Errorf("运行中条宽度 %d 未严格大于 完成零时长条宽度 %d（运行中应延伸到 now）",
 			runningBars, successBars)
 	}
-	// 运行中条应铺满到 colSpan（now 即 maxEnd）：barStart=0, barEnd=40 → 41 个 █。
 	if runningBars != width {
 		t.Errorf("运行中条宽度 = %d, want %d（now 是跨度终点，应铺满）", runningBars, width)
 	}
 
-	// 直接核对 timelineEntryInterval 的三条分支语义。
 	for _, tc := range []struct {
 		name    string
 		entries []*TimelineEntry
@@ -165,7 +141,6 @@ func TestTimelineWaterfall_ZeroAndNegativeDuration(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 3) 与树列严格对齐
 // ---------------------------------------------------------------------------
 
 func TestTimelineWaterfall_AlignsWithTree(t *testing.T) {
@@ -182,7 +157,7 @@ func TestTimelineWaterfall_AlignsWithTree(t *testing.T) {
 	m := newWaterfallModel(entries)
 
 	const height = 10
-	m.timelineFullscreenCursor = 25 // 居中，制造上下溢出
+	m.timelineFullscreenCursor = 25
 
 	win := computeTimelineWindow(m, height)
 	const width = 30
@@ -198,7 +173,6 @@ func TestTimelineWaterfall_AlignsWithTree(t *testing.T) {
 		t.Fatalf("瀑布行数 = %d, 树列行数 = %d，两列必须严格一致", len(wf), len(treeLines))
 	}
 
-	// 居中光标 + 上下都有溢出：首行 ▲、末行 ▼。
 	if first := stripANSI(wf[0]); !strings.HasPrefix(first, "▲") {
 		t.Errorf("首行应为 ▲ 占位，got=%q", first)
 	}
@@ -211,14 +185,12 @@ func TestTimelineWaterfall_AlignsWithTree(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 4) 退化窄尺寸：WaterfallW==0 时整段让位
 // ---------------------------------------------------------------------------
 
 func TestTimelineWaterfall_DegenerateNarrow(t *testing.T) {
 	const termW, termH = 40, 24
 	layout := computeTimelineLayout(termW, termH)
 
-	// 前提：此尺寸下瀑布列必须整段让位（== 0）。
 	if layout.WaterfallW != 0 {
 		t.Fatalf("前提不成立：computeTimelineLayout(%d,%d).WaterfallW = %d, want 0",
 			termW, termH, layout.WaterfallW)
@@ -234,12 +206,10 @@ func TestTimelineWaterfall_DegenerateNarrow(t *testing.T) {
 
 	win := computeTimelineWindow(m, layout.ContentH)
 
-	// width<=0 → nil。
 	if wf := renderTimelineWaterfall(m, 0, win); wf != nil {
 		t.Errorf("renderTimelineWaterfall(m,0,win) = %v, want nil", wf)
 	}
 
-	// 左列装配退化为纯树：每行显示宽 <= LeftW 且不含 █。
 	left := renderTimelineFullscreenLeft(m, layout)
 	for i, line := range strings.Split(left, "\n") {
 		if dw := lipgloss.Width(line); dw > layout.LeftW {
@@ -252,7 +222,6 @@ func TestTimelineWaterfall_DegenerateNarrow(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 5) 全屏视图宽度矩阵（带瀑布）
 // ---------------------------------------------------------------------------
 
 func TestTimelineFullscreenRenderWidthMatrix_WithWaterfall(t *testing.T) {
@@ -283,7 +252,6 @@ func TestTimelineFullscreenRenderWidthMatrix_WithWaterfall(t *testing.T) {
 					}
 				}
 
-				// 瀑布列存在时，视图必须含时间条 █。
 				if computeTimelineLayout(termW, termH).WaterfallW > 0 {
 					if !strings.Contains(v.Content, "█") {
 						t.Errorf("WaterfallW>0 但视图不含 █（termW=%d termH=%d）", termW, termH)

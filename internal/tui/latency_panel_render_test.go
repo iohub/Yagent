@@ -8,11 +8,6 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// ⧗ LATENCY 段的排版闸门。网格、让位序、时间序、冷静规则、⊘N —— 每一条都对应
-// docs/dashboard-latency-panel.md 里的一个决定，改掉决定必须让这里红，
-// 而不是"看起来也还行"。
-
-// latencyFixture 造一个宽屏模型：有 token 用量、有 timeline、窗口里 n 条样本。
 func latencyFixture(t *testing.T, durs []time.Duration) *model {
 	t.Helper()
 	testLang(t)
@@ -39,10 +34,6 @@ func latencyFixture(t *testing.T, durs []time.Duration) *model {
 	return m
 }
 
-// ── 几何 ──
-
-// TestLatencyGlyphsAreOneCell 段名与两个行首标记都必须占一格。
-// ⏱/💭 那类 emoji 形态是两格，换上去就整行错位 —— 而肉眼看不出来。
 func TestLatencyGlyphsAreOneCell(t *testing.T) {
 	for _, g := range []string{"⧗", "▲", "◉", "⊘"} {
 		if w := lipgloss.Width(g); w != 1 {
@@ -51,9 +42,6 @@ func TestLatencyGlyphsAreOneCell(t *testing.T) {
 	}
 }
 
-// TestLatencyRows_NeverExceedInner 每一行都不许超过内宽：lipgloss 的 Width()
-// 会把超宽的行再折一次，多出来的行在 AltScreen 里看不见也滚不回去
-// （internal/tui/AGENTS.md 硬约束 11）。
 func TestLatencyRows_NeverExceedInner(t *testing.T) {
 	s := latencyFixture(t, []time.Duration{
 		400 * time.Millisecond, 2 * time.Second, 8900 * time.Millisecond,
@@ -70,8 +58,6 @@ func TestLatencyRows_NeverExceedInner(t *testing.T) {
 	}
 }
 
-// TestLatencySectionRows_SumToPanelWidth 侧栏那档（inner 恒 46）里，带子与分隔线
-// 必须逐格铺满 —— 短一截就是视觉裂缝。
 func TestLatencySectionRows_SumToPanelWidth(t *testing.T) {
 	s := latencyFixture(t, []time.Duration{time.Second, 6 * time.Second}).latency.snapshot(baseTime())
 	rows := renderLatencyTier(s, latencyPanelSpec{innerWidth: dashboardPanelWidth - 4}, latencyTierFull)
@@ -86,16 +72,11 @@ func TestLatencySectionRows_SumToPanelWidth(t *testing.T) {
 	}
 }
 
-// ── 分布的形状 ──
-
-// TestLatencyHeat_IsChronologicalNotSorted 高度必须按**输入顺序**归一，不许先排序。
-// 排序后永远是同一道楼梯，形状就没信息了；这个决定只能靠这条测试守住。
 func TestLatencyHeat_IsChronologicalNotSorted(t *testing.T) {
 	m := latencyFixture(t, []time.Duration{
 		3 * time.Second, 1 * time.Second, 2 * time.Second,
 	})
 	s := m.latency.snapshot(baseTime())
-	// lo=1s hi=3s，span=2s → (3,1,2) 归一到 (7,0,4)（八档里取 0..7）
 	want := []int{7, 0, 4}
 	if len(s.levels) != len(want) {
 		t.Fatalf("levels = %v, want %v", s.levels, want)
@@ -108,8 +89,6 @@ func TestLatencyHeat_IsChronologicalNotSorted(t *testing.T) {
 	}
 }
 
-// TestLatencyCalmWindowHasNoHotCell 整批都低于冷静门槛时一律最暗档：
-// 高速会话里 400ms 的 read_file 不该被染成"慢"。
 func TestLatencyCalmWindowHasNoHotCell(t *testing.T) {
 	m := latencyFixture(t, []time.Duration{
 		100 * time.Millisecond, 400 * time.Millisecond, 900 * time.Millisecond, 1900 * time.Millisecond,
@@ -124,15 +103,12 @@ func TestLatencyCalmWindowHasNoHotCell(t *testing.T) {
 		}
 	}
 
-	// 反向的一半：越过门槛就必须开始上色，否则"冷静"其实是"永不上色"。
 	hot := latencyFixture(t, []time.Duration{100 * time.Millisecond, 15 * time.Second}).latency.snapshot(baseTime())
 	if hot.bands[1] == 0 {
 		t.Errorf("15s 那条还在最暗档：bands=%v", hot.bands)
 	}
 }
 
-// TestLatencyBands_EachThresholdIsReachable 四档各有一条越界数据（根 AGENTS.md §11 坑 15：
-// 校验规则本身必须能被触发）。
 func TestLatencyBands_EachThresholdIsReachable(t *testing.T) {
 	for _, tc := range []struct {
 		dur  time.Duration
@@ -153,10 +129,7 @@ func TestLatencyBands_EachThresholdIsReachable(t *testing.T) {
 	}
 }
 
-// TestLatencyP50IsMedianNotMax n=9 时 p90 会退化成 max；中位数不会。
-// 断言的是"报的数不是榜首那个数"，换回 p90 即红。
 func TestLatencyP50IsMedianNotMax(t *testing.T) {
-	// 前 8 条都在毫秒级：写成裸整数就是纳秒，中位数会跟着错一个量级。
 	durs := []time.Duration{
 		100 * time.Millisecond, 200 * time.Millisecond, 300 * time.Millisecond,
 		400 * time.Millisecond, 500 * time.Millisecond, 600 * time.Millisecond,
@@ -174,10 +147,6 @@ func TestLatencyP50IsMedianNotMax(t *testing.T) {
 	}
 }
 
-// ── 两榜的归属 ──
-
-// TestLatencyNestedDelegateStaysOffBoard 子事件在窗口里可见的那些委派不进具名榜：
-// 它会压过一切叶子，而它自己已经由 ◉ 行承载。
 func TestLatencyNestedDelegateStaysOffBoard(t *testing.T) {
 	base := baseTime()
 	var l latencyStats
@@ -197,9 +166,6 @@ func TestLatencyNestedDelegateStaysOffBoard(t *testing.T) {
 	}
 }
 
-// TestLatencyOrphanDelegateStaysOnBoard 反向的一半：恢复出来的会话没有子事件
-// （子 Agent 的调用在另一个 rollout 文件里），这时委派必须仍然上榜 ——
-// 否则 sparkline 有尖峰而榜上没有名字。
 func TestLatencyOrphanDelegateStaysOnBoard(t *testing.T) {
 	base := baseTime()
 	var l latencyStats
@@ -215,8 +181,6 @@ func TestLatencyOrphanDelegateStaysOnBoard(t *testing.T) {
 	}
 }
 
-// TestLatencyRunRowCarriesOwnStats ◉ 行的轮内计数与轮内最慢值来自各自那一轮，
-// 两行互不污染。
 func TestLatencyRunRowCarriesOwnStats(t *testing.T) {
 	base := baseTime()
 	var l latencyStats
@@ -239,14 +203,11 @@ func TestLatencyRunRowCarriesOwnStats(t *testing.T) {
 	if !strings.Contains(rows, "1c ▲2.0s") {
 		t.Errorf("call_b 那行没带上它自己的账：%q", rows)
 	}
-	// 名字来自子事件的 From，不是从工具名截出来的
 	if !strings.Contains(rows, "Coding·") || !strings.Contains(rows, "Repo·") {
 		t.Errorf("轮次名字不对：%q", rows)
 	}
 }
 
-// TestLatencyOverlapsStampParallelRuns 并行才标 ⊘N：串行时各行时长可以相加，
-// 界面上就不该出现一个谁都会误读的符号。
 func TestLatencyOverlapsStampParallelRuns(t *testing.T) {
 	base := baseTime()
 
@@ -268,7 +229,6 @@ func TestLatencyOverlapsStampParallelRuns(t *testing.T) {
 		t.Errorf("两段同时在跑却没标出来：parallel=%d, want 2", got)
 	}
 
-	// 而标出来必须真的落到带子上
 	m := latencyFixture(t, []time.Duration{time.Second, 3 * time.Second})
 	m.latency.observe(latencySample{id: "a", label: "delegate_coding", dur: 8 * time.Second,
 		ts: base.Add(8 * time.Second), agent: "director", isDelegate: true})
@@ -280,11 +240,6 @@ func TestLatencyOverlapsStampParallelRuns(t *testing.T) {
 	}
 }
 
-// ── 让位阶梯与行预算 ──
-
-// TestLatencyTierLadderRows 每一档砍掉正好一行，砍的顺序是 轮次 → 事件 → 分布。
-// 多一行就会把 Activity 挤掉，少一行就是白让 —— 所以逐档数行数。
-// 夹具喂满 2 轮 + 4 条样本，让 T0 真的能长满 7 行。
 func TestLatencyTierLadderRows(t *testing.T) {
 	base := baseTime()
 	var l latencyStats
@@ -296,8 +251,6 @@ func TestLatencyTierLadderRows(t *testing.T) {
 		l.observe(latencySample{id: "s", label: "read_file", dur: d,
 			ts: base.Add(time.Duration(i) * time.Second), agent: "Coding", delegation: "call_a"})
 	}
-	// call_b 也得有一个子事件：没有子事件、又不知道是哪个 Agent 的轮次
-	// 不占 ◉ 行（那时长已经在具名榜上了），阶梯行数就对不上。
 	l.observe(latencySample{id: "s2", label: "grep", dur: 6 * time.Second,
 		ts: base, agent: "Repo", delegation: "call_b"})
 	s := l.snapshot(base)
@@ -306,7 +259,8 @@ func TestLatencyTierLadderRows(t *testing.T) {
 	}
 
 	for tier, want := range map[int]int{
-		latencyTierFull:     7, // 分隔 带 分布 ▲▲ ◉◉
+		latencyTierFull: 7,
+
 		latencyTierNoRun2:   6,
 		latencyTierNoBoard2: 5,
 		latencyTierNoHeat:   4,
@@ -320,19 +274,15 @@ func TestLatencyTierLadderRows(t *testing.T) {
 		}
 	}
 
-	// 预算决定档位：给 2 行就只能剩"分隔+带子"
 	rows := buildLatencyBlock(s, latencyPanelSpec{innerWidth: 46, maxRows: 2})
 	if len(rows) != 2 || !strings.HasPrefix(stripANSI(rows[1]), "⧗ LATENCY") {
 		t.Errorf("预算 2 行时形态不对：%q", stripANSILines(rows))
 	}
-	// 预算 1 行：整段让位，绝不画空壳
 	if rows := buildLatencyBlock(s, latencyPanelSpec{innerWidth: 46, maxRows: 1}); rows != nil {
 		t.Errorf("预算 1 行时该整段消失，实际 %q", stripANSILines(rows))
 	}
 }
 
-// TestLatencyIdleCostsExactlyTwoRows 一条时长都没测到时：恰好"分隔线 + 带子"两行，
-// 带子上写着 total —（这段存在、还没数据必须是看得见的）。
 func TestLatencyIdleCostsExactlyTwoRows(t *testing.T) {
 	m := latencyFixture(t, nil)
 	s := m.latency.snapshot(baseTime())
@@ -354,16 +304,12 @@ func TestLatencyIdleCostsExactlyTwoRows(t *testing.T) {
 	}
 }
 
-// TestLatency_NeverStarvesTokensAndActivity 优先级是 token > Activity > ⧗/⧉：
-// 加第四个抢行方之后，矮终端里 ◆ 与 ⚙ 仍必须在，而 ⧗ 只会整段消失。
-// 这条与 TestDashboard_ActivityNeverStarvedByCompress 同一手法扫 height。
 func TestLatency_NeverStarvesTokensAndActivity(t *testing.T) {
 	for height := 8; height <= 24; height++ {
 		m := latencyFixture(t, []time.Duration{
 			500 * time.Millisecond, 3 * time.Second, 12 * time.Second, 8 * time.Second,
 			2 * time.Second, 6 * time.Second, 1 * time.Second,
 		})
-		// 一条在跑，避开"运行中绕过缓存"那条分支的干扰
 		m.timelineEntries[0].Status = ToolStatusSuccess
 		lines := dashboardLines(m, dashboardPanelWidth, height)
 		joined := strings.Join(lines, "\n")
@@ -374,8 +320,6 @@ func TestLatency_NeverStarvesTokensAndActivity(t *testing.T) {
 		if !strings.Contains(joined, "⚙ Activity") {
 			t.Errorf("height=%d 时 ⚙ Activity 被 ⧗ 段挤掉了\n----\n%s----", height, joined)
 		}
-		// ⧗ 的带子不许变成孤零零一行（要么带着自己的分隔线，要么后面有内容）——
-		// 与 ⧉ 段同一条禁令，复用它的三个 helper 而不是再抄一份。
 		if row := indexOfLine(lines, "⧗ LATENCY"); row >= 0 {
 			hasSepBefore := row >= 1 && isPureSeparator(panelContent(lines[row-1]))
 			hasContentAfter := row+1 <= len(lines)-2 && panelContent(lines[row+1]) != ""
@@ -386,11 +330,8 @@ func TestLatency_NeverStarvesTokensAndActivity(t *testing.T) {
 	}
 }
 
-// TestLatencySection_EntersDashboardCacheKey 只动耗时账、其他一个都不改，
-// 面板必须重画。删掉 key += "|lat:" 那一行，这条立刻红。
 func TestLatencySection_EntersDashboardCacheKey(t *testing.T) {
 	m := latencyFixture(t, []time.Duration{time.Second, 2 * time.Second})
-	// 没有运行中的条目，缓存这条路才会被走到
 	m.taskRunning = false
 
 	first := stripANSI(m.renderDashboard(dashboardPanelWidth, 30))

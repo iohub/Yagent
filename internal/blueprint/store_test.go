@@ -31,8 +31,6 @@ func TestRootUsesHomeLayoutAndEnvOverride(t *testing.T) {
 	}
 }
 
-// 拿不到 home 时报错，**不退回当前目录**：当前目录就是用户的项目仓库，
-// 退回那里等于把真源写进工作区（I7 + 会被 stash_dirty_worktree 收走）。
 func TestRootFailsInsteadOfFallingBackToCwd(t *testing.T) {
 	t.Setenv(RootEnv, "")
 	t.Setenv("HOME", "")
@@ -65,18 +63,15 @@ func TestPrepareEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
-	// 目录名必须与 rollout/artifact 同一把主键（I12）——否则同一仓库的数据散在两个名字里。
 	if base := filepath.Base(root); !strings.HasPrefix(base, "proj_") {
 		t.Errorf("存储目录名 = %q, want 前缀 proj_", base)
 	}
 
-	// 覆盖根指到项目里面时，Prepare 必须拦住（I7 的可执行形态）。
 	t.Setenv(RootEnv, filepath.Join(project, "sneaky"))
 	if _, err := Prepare(project); err == nil {
 		t.Fatal("存储根落在项目内时 Prepare 本该拒绝")
 	}
 
-	// 危险项目根在算 ID 之前就被拒绝：顺序反了会先把 "$HOME" 折算成目录名。
 	t.Setenv(RootEnv, t.TempDir())
 	if _, err := Prepare(""); err == nil {
 		t.Error("空项目路径本该被拒")

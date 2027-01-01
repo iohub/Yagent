@@ -17,18 +17,8 @@ import (
 	"yagent/internal/tools"
 )
 
-// 本包的测试二进制不调用 models.Load，目录未加载时 ContextWindow 恒为 0，
-// 于是第一档（软阈值）直接采用 Compression.Threshold —— 下面的极小阈值可用。
-// 第二/三档的门是 hard：未知窗口时是 180000，小夹具够不到；需要它们可达的用例
-// 用 loadTinyWindowCatalog 注入一个只含 test/tiny-window 的微型目录把窗口缩下来。
-
-// tinyWindowModel 是微型窗口目录里的测试模型名（只在本文件用，不与其它用例的模型名相撞）。
 const tinyWindowModel = "test/tiny-window"
 
-// loadTinyWindowCatalog 注入只含 tinyWindowModel、窗口为 window 的模型目录。
-// 窗口 100 ⇒ soft = min(configured, 75)、hard = min(180000, 90) = 90，极小夹具即可触发第二/三档。
-// 目录是包级全局状态：用例结束必须还原成空目录（本包平时就是未加载状态），
-// 免得后续用例意外命中窗口。本包没有 t.Parallel 的压缩用例，串行即可。
 func loadTinyWindowCatalog(t *testing.T, window int) {
 	t.Helper()
 	body := fmt.Sprintf(`{%q: {"limit": {"context": %d}}}`, tinyWindowModel, window)
@@ -65,18 +55,10 @@ func hasEvent(pub *spyPublisher, evType string) bool {
 	return false
 }
 
-// textOnlyMock 返回一步就收尾的引擎（StopOnFinish 下文本回复即结束）。
 func textOnlyMock(text string) *mockLLM {
 	return &mockLLM{responses: []*llm.Response{{Choices: []llm.Choice{{Content: text}}}}}
 }
 
-// TestRunAgentLoop_CompressionEventFeedsTUIPanel 把生产端与展示端钉在一条真实链上。
-//
-// 这条测试的存在理由是一次真 bug：TUI 按 `[]interface{}` 断言 truncated_tools，
-// 而两个发布方送的是 `[]map[string]interface{}`（总线在 TUI 这条路上不做 JSON 往返），
-// 于是 ⧉ 面板的 cut: 榜与 ctrl+l 的截断明细在真机上永远为空 —— 而两侧各自的单测都是绿的。
-// 只有让**真实的 RunAgentLoop** 送出事件，再检查它的具体 Go 类型与 rollout 字段，
-// 这类"接口对得上、形状对不上"的错误才无处藏身。
 func TestRunAgentLoop_CompressionEventFeedsTUIPanel(t *testing.T) {
 	pub := &spyPublisher{}
 	bigResult := strings.Repeat("observed output line that is quite long. ", 120)
@@ -132,7 +114,6 @@ func TestRunAgentLoop_CompressionEventFeedsTUIPanel(t *testing.T) {
 		t.Fatal("第一档没被触发：夹具的阈值或工具结果体积需要调整")
 	}
 
-	// 1) 发布方送出的具体类型，必须就是 TUI 的 compressionToolEntries 吃得到的形状
 	truncated, ok := content["truncated_tools"].([]map[string]interface{})
 	if !ok {
 		t.Fatalf("truncated_tools = %T, want []map[string]interface{}", content["truncated_tools"])
@@ -156,7 +137,6 @@ func TestRunAgentLoop_CompressionEventFeedsTUIPanel(t *testing.T) {
 		}
 	}
 
-	// 2) rollout 必须带 kind/saved_tokens —— 否则 /resume 后 ⧉ 段只能靠 Summary 前缀猜
 	_, info, err := memory.ReadRolloutMemory(path, memory.DefaultRolloutReadOptions())
 	if err != nil {
 		t.Fatalf("ReadRolloutMemory: %v", err)
@@ -175,8 +155,6 @@ func TestRunAgentLoop_CompressionEventFeedsTUIPanel(t *testing.T) {
 		t.Errorf("tokens %d → %d，压缩前的规模没记进去", rec.TokensBefore, rec.TokensAfter)
 	}
 
-	// 3) 诊断字段必须真落进 rollout（子 Agent 侧的 compacted 写点与 Director 同源）：
-	// 事后看文件就能知道这条记录是按哪个阈值、对哪个模型判出来的、本地估了多少。
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read rollout: %v", err)
@@ -188,9 +166,6 @@ func TestRunAgentLoop_CompressionEventFeedsTUIPanel(t *testing.T) {
 	}
 }
 
-// TestRunAgentLoop_UltimateCompressionNeedsFlagAndStore 第三档的两个条件缺一不可：
-// 只给 store 会让 [enhanced_commander] enable_ultimate_compression = false 变成空头承诺，
-// 只给 flag 则没有重建原料。
 func TestRunAgentLoop_UltimateCompressionNeedsFlagAndStore(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -205,16 +180,12 @@ func TestRunAgentLoop_UltimateCompressionNeedsFlagAndStore(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// 第二/三档的门是 hard：微型窗口（100）⇒ hard = 90，系统提示本身（≈400 token）
-			// 就超过它，于是"紧急压缩后系统提示仍超 hard"这一条仍然把第三档逼出来。
 			loadTinyWindowCatalog(t, 100)
 			pub := &spyPublisher{}
 			mock := textOnlyMock("done")
 			mock.model = tinyWindowModel
 
 			cfg := ExecutorConfig{
-				// 系统提示必须大到第二档也压不进阈值：第二档只截 user 消息，
-				// 截完仍超限才会把第三档的条件逼出来。
 				SystemPrompt: strings.Repeat("system rule that must stay. ", 60),
 				UserInput:    strings.Repeat("long delegated task description. ", 80),
 				Surface:      tools.NewSurfaceFromAdapters("test-agent", newFastAdapter("probe_tool", "probe", "ok")),
@@ -238,7 +209,6 @@ func TestRunAgentLoop_UltimateCompressionNeedsFlagAndStore(t *testing.T) {
 				t.Fatalf("RunAgentLoop: %v", err)
 			}
 
-			// 第二档应当始终可达（它只依赖 Compression.Enabled）。
 			if !hasEvent(pub, "context_emergency_compressed") {
 				t.Fatal("expected emergency compression to run; threshold too high for the fixture?")
 			}
@@ -256,9 +226,6 @@ func TestRunAgentLoop_UltimateCompressionNeedsFlagAndStore(t *testing.T) {
 	}
 }
 
-// TestRunAgentLoop_RecordsThoughtPlanIntoThinkLink 主循环必须把 assistant 的 <thought>
-// 块写进注入的 store 并发 thinklink_entry —— 这是第三档唯一的重建原料，
-// 也是 TUI thinklink 面板的数据来源。
 func TestRunAgentLoop_RecordsThoughtPlanIntoThinkLink(t *testing.T) {
 	pub := &spyPublisher{}
 	store := thinklink.NewStore(0)
@@ -302,12 +269,7 @@ func TestRunAgentLoop_RecordsThoughtPlanIntoThinkLink(t *testing.T) {
 	}
 }
 
-// TestBrowserAgent_UltimateCompressionIsPerDelegation BrowserAgent 实例被 Director 与
-// Coding 的 delegate_browser 共用，而 RebuildPrompt 会保留全部用户输入：
-// store 若跨委派复用，第二次终极压缩会把第一次的任务一起塞回上下文。
 func TestBrowserAgent_UltimateCompressionIsPerDelegation(t *testing.T) {
-	// 同 TestRunAgentLoop_UltimateCompressionNeedsFlagAndStore：第三档要可达，hard 必须小到
-	// 系统提示一档就超过它 —— 用微型窗口目录把 hard 压到 90。
 	loadTinyWindowCatalog(t, 100)
 	pub := &spyPublisher{}
 	mock := &mockLLM{model: tinyWindowModel, responses: []*llm.Response{
@@ -321,9 +283,6 @@ func TestBrowserAgent_UltimateCompressionIsPerDelegation(t *testing.T) {
 		Flow:       stubFlow{},
 		Browser:    &stubController{ok: true},
 		BrowserCfg: config.DefaultBrowserConfig(),
-		// 下面写的是 config 层（TOML 键）的字段名，不是执行层选项：本用例走的是
-		// "配置文件 → 装配 → 执行层"的真实路径，执行层载体只有一个 ExecutorConfig.Compression，
-		// 由 compressionOptionsFromConfig 单点转换出来。
 		EnhancedCommanderCfg: config.EnhancedCommanderConfig{
 			EnableContextCompression:    true,
 			ContextCompressionThreshold: 8,

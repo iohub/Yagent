@@ -10,14 +10,9 @@ import (
 	"yagent/internal/toolspec"
 )
 
-// testPalette 是只读族 + 收尾 + 取回冷工具，形状与 P1 的 PlasmaPalette 一致。
-// P0 刻意不在包里定义 PlasmaPalette：palette 由调用方注入，这里注入的就是测试画像。
 var testPalette = toolspec.EffectFSRead | toolspec.EffectSearchRegex |
 	toolspec.EffectCodeGraph | toolspec.EffectFlow | toolspec.EffectToolLoad
 
-// goodPrompt 是一份真正合规的系统提示：点名全部所选工具 + agent_exit 收尾契约 +
-// 合规的 <thought> 模板。阶段 4 的一致性对账要求这些，所以"干净 bundle"必须真的干净，
-// 否则每条规则用例都会带上无关的 warning，精确码集断言就失去意义。
 const goodPrompt = "You are a security auditor.\n" +
 	"Use `read_file` to inspect code, `search_by_regex` to locate patterns, " +
 	"and `find_function_caller` to trace callers.\n" +
@@ -51,8 +46,6 @@ func codes(r *plasma.Report) []string {
 	return out
 }
 
-// errorCodes 只取 error 档：阶段 4 的 warning 是另一组判据（consistency_test.go 单独钉），
-// 混进来会让每条规则用例都带上无关噪声，"只触发它自己"这条隔离断言就失去意义。
 func errorCodes(r *plasma.Report) []string {
 	out := make([]string, 0, len(r.Diagnostics))
 	for _, d := range r.Errors() {
@@ -74,8 +67,6 @@ func equalCodes(got, want []string) bool {
 	return true
 }
 
-// 每条规则都必须能被触发，且**只**触发它自己 —— 后半句是防止规则互相误响
-// （照 toolspec 的 TestValidate_ReportsEachRule + _CleanSpecReportsNothingForItself 取向）。
 func TestCompile_ReportsEachRule(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -121,7 +112,7 @@ func TestCompile_ReportsEachRule(t *testing.T) {
 		{
 			name:   "工具超出 palette",
 			mutate: func(b *plasma.Bundle) { b.Tools = append(b.Tools, "run_bash") },
-			want:   []string{plasma.CodeOutsidePalette}, // PLS-210 是 warning，由 palette_test 钉
+			want:   []string{plasma.CodeOutsidePalette},
 		},
 		{
 			name:    "palette 不含 flow 就没有收尾通道",
@@ -193,7 +184,6 @@ func TestCompile_ReportsEachRule(t *testing.T) {
 	}
 }
 
-// 编译失败时 Grade 必须清空：留着一个"provisional"会让调用方以为可以装配。
 func TestCompile_FailureClearsGrade(t *testing.T) {
 	b := cleanBundle()
 	b.Tools = []string{"read_filez"}
@@ -216,7 +206,6 @@ func TestCompile_CleanBundleIsProvisional(t *testing.T) {
 	}
 }
 
-// palette 忘配时应当拒掉一切，而不是放行一切。
 func TestCompile_ZeroPaletteRejectsEverything(t *testing.T) {
 	r := (&plasma.Compiler{}).Compile(context.Background(), cleanBundle())
 	if !r.HasErrors() {
@@ -234,7 +223,6 @@ func TestCompile_NilBundle(t *testing.T) {
 	}
 }
 
-// agent_exit 由 MatchNames 自动追加，生成侧不需要显式写它。
 func TestCompile_ExitIsAutoAppended(t *testing.T) {
 	b := cleanBundle()
 	for _, tool := range b.Tools {
@@ -248,7 +236,6 @@ func TestCompile_ExitIsAutoAppended(t *testing.T) {
 	}
 }
 
-// did-you-mean 必须指向真实存在的工具，且并列时确定（不依赖 map 迭代）。
 func TestCompile_UnknownToolSuggestion(t *testing.T) {
 	b := cleanBundle()
 	b.Tools = []string{"read_filez"}
@@ -265,14 +252,12 @@ func TestCompile_UnknownToolSuggestion(t *testing.T) {
 	if _, ok := toolspec.Get("read_file"); !ok {
 		t.Error("建议的工具不在注册表里")
 	}
-	// 同一输入跑两次必须逐字相同（前缀缓存与 golden 都靠它）。
 	again := (&plasma.Compiler{Palette: testPalette}).Compile(context.Background(), b)
 	if again.Text() != r.Text() {
 		t.Error("两次编译的诊断文本不一致")
 	}
 }
 
-// 诊断必须指向原始 tools 的下标，而不是 MatchNames 去重/追加后的下标。
 func TestCompile_DiagnosticPointsAtOriginalIndex(t *testing.T) {
 	b := cleanBundle()
 	b.Tools = []string{"read_file", "read_file", "totally_bogus_name"}

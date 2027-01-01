@@ -51,7 +51,6 @@ func TestDocRenderParseRoundTrip(t *testing.T) {
 	if strings.TrimSpace(back.Body) != strings.TrimSpace(sampleBody) {
 		t.Errorf("正文漂移:\n%s", back.Body)
 	}
-	// 再渲染一次必须逐字节相同 —— 否则每次读写都会产出一整片 diff（§7.4 第 5 条的同一条纪律）。
 	again, err := back.Render()
 	if err != nil {
 		t.Fatalf("re-Render: %v", err)
@@ -61,8 +60,6 @@ func TestDocRenderParseRoundTrip(t *testing.T) {
 	}
 }
 
-// 计数是正文的派生态：手改（或旧版本写歪）的 atoms/stale/unanchored 必须在渲染时被重算覆盖。
-// 留着它们就是让"两份事实"从第一天开始漂。
 func TestRenderRecomputesDerivedCounters(t *testing.T) {
 	d := docForTest()
 	d.Front.Atoms = 999
@@ -104,7 +101,6 @@ func TestParseRejectsBadFrontMatter(t *testing.T) {
 		}
 	}
 
-	// 版本认不出的必须**单独可判**：调用方据此决定"整份语义丢弃"，而不是猜。
 	_, err := Parse([]byte("---\n{\"version\":9}\n---\n"))
 	if !errors.Is(err, ErrUnknownVersion) {
 		t.Errorf("未来的版本号应命中 ErrUnknownVersion，实得: %v", err)
@@ -164,7 +160,6 @@ func TestSaveLoadRoundTripViaAtomicWrite(t *testing.T) {
 		t.Errorf("落盘正文不符:\n%s", back.Body)
 	}
 
-	// 真源文件与修订快照都不该给同机其他用户读。
 	st, err := os.Stat(DocPath(root))
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
@@ -183,7 +178,6 @@ func TestSaveLoadRoundTripViaAtomicWrite(t *testing.T) {
 	}
 }
 
-// "还没有蓝图"不是错误：调用方据此决定是新建还是折叠。
 func TestLoadMissingDocIsNotAnError(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "never_written")
 	d, err := Load(root)

@@ -9,10 +9,6 @@ import (
 	"testing"
 )
 
-// read_file 的行为回归网。这个工具在此之前没有任何直接单测
-// （file_operations_test.go 只有 print_dir_tree 的两条），所以下面每条都带
-// "夹具必须真的触发被测分支"的前置断言 —— 否则上限断言会恒真。
-
 func readFileOrFail(t *testing.T, tool *FileOperationsTool, params map[string]interface{}) map[string]interface{} {
 	t.Helper()
 	res, err := tool.ExecuteReadFile(context.Background(), params)
@@ -26,7 +22,6 @@ func readFileOrFail(t *testing.T, tool *FileOperationsTool, params map[string]in
 	return m
 }
 
-// readFieldInt 读一个整数回执字段；执行器返回的是 Go 原生 int/int64，不是 JSON。
 func readFieldInt(t *testing.T, m map[string]interface{}, key string) int64 {
 	t.Helper()
 	v, ok := m[key]
@@ -71,7 +66,6 @@ func readFieldBool(t *testing.T, m map[string]interface{}, key string) bool {
 	return b
 }
 
-// readErrorPayload 断言"失败也是回执、不是 Go error"这条语义：返回 error 文本。
 func readErrorPayload(t *testing.T, m map[string]interface{}) string {
 	t.Helper()
 	v, ok := m["error"]
@@ -93,7 +87,6 @@ func mapKeys(m map[string]interface{}) string {
 	return strings.Join(keys, ", ")
 }
 
-// writeNumberedFile 写 lines 行 "NNNNN\n"（每行 6 字节），用于让**行数**帽生效的夹具。
 func writeNumberedFile(t *testing.T, dir, name string, lines int) string {
 	t.Helper()
 	var b strings.Builder
@@ -103,7 +96,6 @@ func writeNumberedFile(t *testing.T, dir, name string, lines int) string {
 	return writeRaw(t, dir, name, []byte(b.String()))
 }
 
-// writeFixedWidthFile 写每行恰好 width 字节的文件，用于让**字节**帽生效的夹具。
 func writeFixedWidthFile(t *testing.T, dir, name string, lines, width int) string {
 	t.Helper()
 	var b strings.Builder
@@ -122,8 +114,6 @@ func writeRaw(t *testing.T, dir, name string, data []byte) string {
 	return p
 }
 
-// truncateSparse 造一个"声明这么大、但不占磁盘"的文件：尺寸硬限制与 NUL 嗅探
-// 都在读到这些字节之前判定，所以用例不需要真的读它们。
 func truncateSparse(t *testing.T, dir, name string, size int64) string {
 	t.Helper()
 	p := filepath.Join(dir, name)
@@ -138,8 +128,6 @@ func truncateSparse(t *testing.T, dir, name string, size int64) string {
 	return p
 }
 
-// 预算的两个 seam：把上限调到 KB 级才能测到"到顶之后"的形状，
-// 又不必在 CI 里造几百 KB / 500MB 的真文件。
 func setReadContentBudget(t *testing.T, n int) {
 	t.Helper()
 	old := maxReadContentBytes
@@ -220,8 +208,6 @@ func TestExecuteReadFile_MaxLinesIsClampedToCeiling(t *testing.T) {
 	}
 }
 
-// 夹具设计要点：2000 行 × 6B = 12KB，远在字节预算（50KB）之内，
-// 所以这条断言测的是**行数**帽而不是字节帽。
 func TestExecuteReadFile_LineCapBinds(t *testing.T) {
 	dir := t.TempDir()
 	writeNumberedFile(t, dir, "f.txt", 2000)
@@ -243,11 +229,10 @@ func TestExecuteReadFile_LineCapBinds(t *testing.T) {
 	}
 }
 
-// 字节帽是**硬**上限：判定在 append 之后（旧写法在 append 之前，正文能超出整整一行）。
 func TestExecuteReadFile_ByteCapIsHardCeiling(t *testing.T) {
 	dir := t.TempDir()
 	const width = 1000
-	p := writeFixedWidthFile(t, dir, "wide.txt", 200, width) // 200KB，行帽 1500 碰不到
+	p := writeFixedWidthFile(t, dir, "wide.txt", 200, width)
 
 	info, err := os.Stat(p)
 	if err != nil {
@@ -273,7 +258,6 @@ func TestExecuteReadFile_ByteCapIsHardCeiling(t *testing.T) {
 	}
 }
 
-// 首行就装满预算（minified bundle）：收下前缀，而不是返回一段空正文。
 func TestExecuteReadFile_FirstLineOverBudgetKeepsPrefix(t *testing.T) {
 	setReadContentBudget(t, 1024)
 	dir := t.TempDir()
@@ -297,12 +281,9 @@ func TestExecuteReadFile_FirstLineOverBudgetKeepsPrefix(t *testing.T) {
 	}
 }
 
-// 超长单行不再让整次读取失败（旧写法靠 Scanner 的 1MiB 缓冲，
-// 一行超过它，即使只要第 1-10 行也直接返回 Go error）。
 func TestExecuteReadFile_HugeSingleLineDoesNotFail(t *testing.T) {
 	setReadContentBudget(t, 1024)
 	dir := t.TempDir()
-	// 第 1 行 5KB（超预算），第 2 行正常
 	writeRaw(t, dir, "f.txt", []byte(strings.Repeat("z", 5000)+"\nsecond\n"))
 
 	got := readFileOrFail(t, NewFileOperationsTool(dir), map[string]interface{}{
@@ -335,10 +316,8 @@ func TestExecuteReadFile_TotalLinesExactWhenRangeIsSmall(t *testing.T) {
 	}
 }
 
-// 区间之后的部分靠 bytes.Count 尾扫，跨过 chunk 边界也不能漏。
 func TestExecuteReadFile_TotalLinesExactAcrossChunkBoundary(t *testing.T) {
 	dir := t.TempDir()
-	// 行宽 700B，让 200 行 = 140KB 横跨多个 64KB chunk
 	p := writeFixedWidthFile(t, dir, "f.txt", 200, 700)
 	want, err := os.ReadFile(p)
 	if err != nil {
@@ -398,7 +377,6 @@ func TestExecuteReadFile_PreservesCRLF(t *testing.T) {
 	got := readFileOrFail(t, NewFileOperationsTool(dir), map[string]interface{}{
 		"target_file": "crlf.txt",
 	})
-	// 只按 \n 切、\r 留在行内容里；正文末尾不带换行（与旧写法一致）。
 	want := "alpha\r\nbravo\r\ncharlie\r"
 	if c := readFieldString(t, got, "content"); c != want {
 		t.Errorf("content = %q, want %q（行尾必须字节保真，否则照抄进 search_replace_in_file 匹配不上）", c, want)
@@ -410,7 +388,6 @@ func TestExecuteReadFile_PreservesCRLF(t *testing.T) {
 
 func TestExecuteReadFile_BinaryRefusedWithSuggestion(t *testing.T) {
 	dir := t.TempDir()
-	// ELF 头：第 8 个字节就是 NUL（PNG 签名反而没有 NUL，用它当夹具会测不到嗅探分支）
 	writeRaw(t, dir, "blob.bin", append([]byte{0x7f, 'E', 'L', 'F', 0x02, 0x01, 0x01, 0x00}, []byte("junk")...))
 
 	got := readFileOrFail(t, NewFileOperationsTool(dir), map[string]interface{}{
@@ -425,8 +402,6 @@ func TestExecuteReadFile_BinaryRefusedWithSuggestion(t *testing.T) {
 	}
 }
 
-// 零填充的稀疏文件（前 8KB 全是 NUL）也走二进制拒读：
-// 否则一条 truncate 出来的 11MB 洞会被当成"一行超长文本"扫完。
 func TestExecuteReadFile_SparseZerosRefusedAsBinary(t *testing.T) {
 	dir := t.TempDir()
 	big := truncateSparse(t, dir, "hole.bin", 11*1024*1024)
@@ -439,7 +414,6 @@ func TestExecuteReadFile_SparseZerosRefusedAsBinary(t *testing.T) {
 	}
 }
 
-// 非法 UTF-8 只警告、不拒读：latin-1 之类的文本文件是合法的，一刀切会误伤。
 func TestExecuteReadFile_InvalidUTF8WarnsButReturns(t *testing.T) {
 	dir := t.TempDir()
 	writeRaw(t, dir, "latin.txt", []byte("caf\xe9 au lait\n"))
@@ -459,7 +433,7 @@ func TestExecuteReadFile_InvalidUTF8WarnsButReturns(t *testing.T) {
 func TestExecuteReadFile_FileAboveSizeCapRefused(t *testing.T) {
 	setReadSizeCap(t, 1024)
 	dir := t.TempDir()
-	writeNumberedFile(t, dir, "f.txt", 400) // 2.4KB > seam 的 1KB
+	writeNumberedFile(t, dir, "f.txt", 400)
 
 	got := readFileOrFail(t, NewFileOperationsTool(dir), map[string]interface{}{
 		"target_file": "f.txt",
@@ -469,7 +443,6 @@ func TestExecuteReadFile_FileAboveSizeCapRefused(t *testing.T) {
 	}
 }
 
-// 生产默认值本身也要有人钉住：常量打错一个数量级时这条会红。
 func TestExecuteReadFile_DefaultSizeCapRefuses500MB(t *testing.T) {
 	dir := t.TempDir()
 	huge := truncateSparse(t, dir, "huge.bin", maxFileSizeForRead+1)
@@ -552,8 +525,6 @@ func TestExecuteReadFile_MissingTargetFileReturnsGoError(t *testing.T) {
 	}
 }
 
-// 预算按"整文件一次给满"算：本仓最大的源文件（实测 42.2KB）必须一次读完。
-// 这条钉的是 50KB 这个数字为什么是 50KB —— 调小到 10KB 它就该红。
 func TestExecuteReadFile_ReadsLargestRepoFileInOneCall(t *testing.T) {
 	dir := t.TempDir()
 	body := strings.Repeat("x", 42*1024) + "\n"

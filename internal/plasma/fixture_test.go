@@ -10,9 +10,6 @@ import (
 	"yagent/internal/plasma"
 )
 
-// stubRunner 是 5a 的诊断侧探针：它不执行任何东西，只按夹具 ID 回一个观测。
-// VerifyStructural 的判据（码分派、Path、Reason 非空、一条失败不影响其余）全在这里钉，
-// 真执行由 agents 侧的 PlasmaFixtureRunner 负责。
 type stubRunner struct {
 	fn func(plasma.Fixture) (plasma.Outcome, error)
 }
@@ -36,8 +33,6 @@ func fixtureIDs(fs []plasma.Fixture) []string {
 	return out
 }
 
-// 四条夹具的 ID、形状、步数与生成幂等必须一起钉：任何一条改了，测试里失败的
-// 是"形状"而不是"某个断言恰好没触发"。
 func TestStructuralFixtures_Generated(t *testing.T) {
 	b := cleanBundle()
 	b.Runtime.MaxSteps = 7
@@ -59,8 +54,6 @@ func TestStructuralFixtures_Generated(t *testing.T) {
 	}
 
 	exit := got[0]
-	// 一条响应里既带正文又带 agent_exit：循环在"没有 tool_calls"时直接按纯文本
-	// 收尾，所以两步写法走不到第二步（夹具会以"stop_kind 不匹配"的假象失败）。
 	if len(exit.Script) != 1 {
 		t.Fatalf("exit-contract 脚本 %d 步, want 1", len(exit.Script))
 	}
@@ -68,7 +61,6 @@ func TestStructuralFixtures_Generated(t *testing.T) {
 		t.Errorf("exit-contract 那一步应同时带正文 %q 与 agent_exit，得到 %+v",
 			plasma.FixtureDeliverableBody, exit.Script[0])
 	}
-	// 交付内容必须是内容级断言：只判非空的话，deliverableText 的 JSON 回落也满足。
 	if exit.Expect.DeliverableEquals != plasma.FixtureDeliverableBody {
 		t.Errorf("exit-contract 必须比对交付内容，得到 %q", exit.Expect.DeliverableEquals)
 	}
@@ -80,7 +72,6 @@ func TestStructuralFixtures_Generated(t *testing.T) {
 	}
 
 	budget := got[1]
-	// 恰好 max_steps+1 步：多一步证明预算生效，少一步脚本先耗尽。
 	if len(budget.Script) != b.Runtime.MaxSteps+1 {
 		t.Fatalf("step-budget 脚本 %d 步, want %d（max_steps+1）",
 			len(budget.Script), b.Runtime.MaxSteps+1)
@@ -103,7 +94,6 @@ func TestStructuralFixtures_Generated(t *testing.T) {
 	}
 }
 
-// 作者提供的夹具一条都不许被覆盖（ADR-5：夹具一经落盘即不可变）。
 func TestStructuralFixtures_CompileKeepsAuthorFixtures(t *testing.T) {
 	b := cleanBundle()
 	b.Fixtures = &plasma.Fixtures{
@@ -121,7 +111,6 @@ func TestStructuralFixtures_CompileKeepsAuthorFixtures(t *testing.T) {
 	}
 }
 
-// 自动生成的夹具必须落进 hash，并且能被 store 接受（provenance 补齐）。
 func TestStructuralFixtures_HashCoversFixtures(t *testing.T) {
 	ctx := context.Background()
 	c := &plasma.Compiler{Palette: testPalette}
@@ -141,7 +130,6 @@ func TestStructuralFixtures_HashCoversFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 改一条夹具 ⇒ 换 hash ⇒ 新目录 ⇒ grade 不继承，这条链不靠额外逻辑。
 	b2 := cleanBundle()
 	if r := c.Compile(ctx, b2); r.HasErrors() {
 		t.Fatalf("编译: %s", r.Text())
@@ -178,13 +166,11 @@ func TestOutcomes_Queries(t *testing.T) {
 	if _, ok := outs.Get("nope"); ok {
 		t.Error("Get 不该命中不存在的 ID")
 	}
-	// 空集是全称量化的真值（Ratchet 另外判 len==0，两件事分开）。
 	if !plasma.Outcomes(nil).AllPassed() {
 		t.Error("空集 AllPassed 应为 true")
 	}
 }
 
-// ADR-9 的四个臂 + 两条"没跑不等于通过"。
 func TestRatchet_Table(t *testing.T) {
 	passed := plasma.Outcomes{{FixtureID: "a", Passed: true}}
 	failed := plasma.Outcomes{{FixtureID: "a", Passed: false, Reason: "boom"}}
@@ -223,12 +209,17 @@ func TestCanPromote_Boundaries(t *testing.T) {
 		runs, min  int
 		wantPromot bool
 	}{
-		{plasma.GradeVerified, 4, 5, false},     // 差一次
-		{plasma.GradeVerified, 5, 5, true},      // 正好达标
-		{plasma.GradeVerified, 6, 5, true},      // 超额
-		{plasma.GradeVerified, 0, 5, false},     // 还没跑过生产
-		{plasma.GradeVerified, 5, 0, false},     // 阈值没配，不许自动升
-		{plasma.GradeProvisional, 10, 5, false}, // 未 verified
+		{plasma.GradeVerified, 4, 5, false},
+
+		{plasma.GradeVerified, 5, 5, true},
+
+		{plasma.GradeVerified, 6, 5, true},
+
+		{plasma.GradeVerified, 0, 5, false},
+
+		{plasma.GradeVerified, 5, 0, false},
+
+		{plasma.GradeProvisional, 10, 5, false},
 	}
 	for _, tc := range cases {
 		if got := plasma.CanPromote(tc.grade, tc.runs, tc.min); got != tc.wantPromot {
@@ -238,8 +229,6 @@ func TestCanPromote_Boundaries(t *testing.T) {
 	}
 }
 
-// 一条失败不影响其余：3 条夹具里 2 红 1 绿，Outcomes 长度必须是 3，
-// 诊断恰好 2 条且 Path 指向真实下标。
 func TestVerifyStructural_CollectsAllFailures(t *testing.T) {
 	b := cleanBundle()
 	b.Fixtures = &plasma.Fixtures{Structural: []plasma.Fixture{
@@ -277,7 +266,6 @@ func TestVerifyStructural_CollectsAllFailures(t *testing.T) {
 	}
 }
 
-// 五个 5xx 码各一条：按 FixtureID 分派，未登记的一类回落 501。
 func TestVerifyStructural_CodePerFixture(t *testing.T) {
 	b := cleanBundle()
 	b.Fixtures = &plasma.Fixtures{Structural: append(
@@ -306,8 +294,6 @@ func TestVerifyStructural_CodePerFixture(t *testing.T) {
 	}
 }
 
-// runner 缺失、runner 返回 error、runner 不给 Reason —— 三种"信息缺失"都必须是
-// 失败且 Reason 非空，绝不允许静默通过。
 func TestVerifyStructural_MissingEvidenceFailsLoudly(t *testing.T) {
 	b := cleanBundle()
 	b.Fixtures = &plasma.Fixtures{Structural: []plasma.Fixture{{ID: "a", Input: "x"}}}
@@ -342,7 +328,6 @@ func TestVerifyStructural_MissingEvidenceFailsLoudly(t *testing.T) {
 	}
 }
 
-// 没有夹具（bundle 为空）时 5a 不产诊断，也不该伪造一条。
 func TestVerifyStructural_NoFixturesNoDiagnostics(t *testing.T) {
 	c := &plasma.Compiler{Palette: testPalette}
 	outs, rep := c.VerifyStructural(context.Background(), cleanBundle(), &plasma.LinkPlan{}, stubRunner{})

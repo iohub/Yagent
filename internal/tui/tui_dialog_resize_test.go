@@ -1,11 +1,6 @@
 package tui
 
-// tui_dialog_resize_test.go — 面板打开期间终端 resize 的接线。
 //
-// 背景：对话框的 width/height 只在入栈前 SetBounds 快照一次（组件自己不问终端
-// 尺寸），而弹窗守卫会把非按键消息吞掉 —— 于是 resize 发生后面板高度预算/列宽
-// 仍按旧终端算：终端变小会溢出/截断，变大会白留空档，必须重开面板才生效。
-// 修法是 DialogStack.SetBounds 广播 + 守卫把 WindowSizeMsg 送到 handleWindowSizeMsg。
 
 import (
 	"strings"
@@ -16,8 +11,6 @@ import (
 	"yagent/internal/tui/components"
 )
 
-// resizeTestEntries 十行目标（global + 7 agent + 2 tool），多到高终端能全展示、
-// 矮终端必须裁剪 —— 否则"高度预算跟着 resize 收紧"无从断言。
 func resizeTestEntries() []components.ConfigEntry {
 	return []components.ConfigEntry{
 		{Target: "global", Group: components.TargetGroupGlobal, Provider: "autodl_glm53flash", Model: "GLM-5.3-flash", Context: 516000},
@@ -33,8 +26,6 @@ func resizeTestEntries() []components.ConfigEntry {
 	}
 }
 
-// TestWindowSizeMsgReboundsOpenDialog 面板开着收到 WindowSizeMsg：bounds 立刻换成
-// 新终端尺寸，渲染高度收进新高度，被裁掉的条目不再出现；再放大则重新全展示。
 func TestWindowSizeMsgReboundsOpenDialog(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	d := components.NewAgentSelectDialog(resizeTestEntries())
@@ -76,7 +67,6 @@ func TestWindowSizeMsgReboundsOpenDialog(t *testing.T) {
 		t.Error("变小后标题丢失，面板被整体裁掉")
 	}
 
-	// 再放大：空间该重新被用起来，被裁掉的条目回来。
 	updated, _ = m.Update(tea.WindowSizeMsg{Width: 140, Height: 46})
 	m = updated.(*model)
 	if w, h := d.Bounds(); w != 140 || h != 46 {
@@ -91,8 +81,6 @@ func TestWindowSizeMsgReboundsOpenDialog(t *testing.T) {
 	}
 }
 
-// TestWindowSizeMsgReboundsWholeStack 栈里不止一层时每一层都要拿到新尺寸
-// （两层都还开着，底下那层回到栈顶时不能还按旧终端画）。
 func TestWindowSizeMsgReboundsWholeStack(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	bottom := components.NewQuitConfirmDialogForQuit(components.LanguageEn)
@@ -115,8 +103,6 @@ func TestWindowSizeMsgReboundsWholeStack(t *testing.T) {
 	}
 }
 
-// TestWindowSizeMsgReboundsOpenDialogWhileTaskRunning 任务跑着的时候同样要生效，
-// 且事件链不能断（弹窗守卫那条分支原本只续 listenForEvents/ensureTick）。
 func TestWindowSizeMsgReboundsOpenDialogWhileTaskRunning(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true

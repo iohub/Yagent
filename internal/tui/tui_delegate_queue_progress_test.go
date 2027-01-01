@@ -9,11 +9,6 @@ import (
 	"yagent/internal/messaging"
 )
 
-// 委派槽排队复用 status_update（phase=delegate_queue，见 llm.DelegateQueueStatusPayload）。
-// 这里钉三件事：① 它落到那条 running 的 delegate_* 工具行上，不落日志行；② 渲染期文案
-// 是「等待委派槽 <耗时>」；③ 匹配不到 running 行时什么都不新建（兜底分支会 append 一条
-// 日志，排队心跳每 30 秒一条会把正文冲走）。
-
 func runningDelegateEntry(tool string) *TimelineEntry {
 	return &TimelineEntry{
 		ID:        "call_" + tool,
@@ -29,7 +24,6 @@ func delegateQueueStatusEvent(agent, tool string, waitedMS int64) *messaging.Mes
 	return buildEvent(llm.StatusUpdateEventType, "director", llm.DelegateQueueStatusPayload(agent, tool, time.Duration(waitedMS)*time.Millisecond))
 }
 
-// status_update(phase=delegate_queue) 必须落在匹配的 running 工具行上，且不产生日志行。
 func TestDelegateQueueProgress_UpdatesRunningDelegateRow(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true
@@ -51,7 +45,6 @@ func TestDelegateQueueProgress_UpdatesRunningDelegateRow(t *testing.T) {
 	}
 }
 
-// 匹配坐标是工具名：另一条 delegate_* 的行不该被写脏（并行排队时两条的 Agent 都是 director）。
 func TestDelegateQueueProgress_MatchesByToolName(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true
@@ -68,7 +61,6 @@ func TestDelegateQueueProgress_MatchesByToolName(t *testing.T) {
 	}
 }
 
-// payload 没带 tool 时按 agent 拼回 delegate_<agent>（发布侧总是两个都带，这条是兜底）。
 func TestDelegateQueueProgress_FallsBackToAgentName(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true
@@ -86,7 +78,6 @@ func TestDelegateQueueProgress_FallsBackToAgentName(t *testing.T) {
 	}
 }
 
-// 没有 running 的 delegate_* 行（事件先到 / 那一行被丢了 / 已经结束了）就静默忽略。
 func TestDelegateQueueProgress_WithoutRunningEntryCreatesNothing(t *testing.T) {
 	m := chromeTestModel(t, 120, 40)
 	m.taskRunning = true
@@ -109,7 +100,6 @@ func TestDelegateQueueProgress_WithoutRunningEntryCreatesNothing(t *testing.T) {
 	}
 }
 
-// 渲染期文案：running 的委派行带 ProgressPhase 时显示「等待委派槽 <耗时>」。
 func TestDelegateQueueProgress_RendersInTimelineRow(t *testing.T) {
 	entry := runningDelegateEntry("delegate_coding")
 	entry.ProgressPhase = llm.DelegateQueueProgressPhase
@@ -125,7 +115,6 @@ func TestDelegateQueueProgress_RendersInTimelineRow(t *testing.T) {
 		}
 	}
 
-	// 非 running（排到了 / 超时失败）不再显示：那句话的语义是"正在等"。
 	done := runningDelegateEntry("delegate_coding")
 	done.ProgressPhase = llm.DelegateQueueProgressPhase
 	done.Status = ToolStatusSuccess
@@ -134,8 +123,6 @@ func TestDelegateQueueProgress_RendersInTimelineRow(t *testing.T) {
 	}
 }
 
-// formatTimelineProgress 两种 phase 互不串味：只带 ProgressPhase 的行不出「生成参数」，
-// 只带 ProgressBytes 的行不出「等待委派槽」。
 func TestFormatTimelineProgress_PhaseSelection(t *testing.T) {
 	queue := runningDelegateEntry("delegate_coding")
 	queue.ProgressPhase = llm.DelegateQueueProgressPhase

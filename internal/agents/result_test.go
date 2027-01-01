@@ -12,15 +12,10 @@ import (
 	"yagent/internal/llm"
 )
 
-// newTestExecutor 构造 ExecutorResult。
 func newTestExecutor(text string) ExecutorResult {
 	return ExecutorResult{Text: text}
 }
 
-// setArtifactRoot 测试环境：YAGENT_ARTIFACT_ROOT 指向 t.TempDir()。
-// 同时清理 projectPathProvider：第二批次接线后 NewDirectorAgent 构造时会进程级
-// 注入 mock env 的路径，导致同包内后续测试的落盘 projectID 非 "default"；
-// 每个测试从干净 provider 状态开始（保留"无 provider 注入"的原测试意图）。
 func setArtifactRoot(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -30,10 +25,8 @@ func setArtifactRoot(t *testing.T) string {
 	return root
 }
 
-// TestFinalizeResultShortText 短文本（预算内）：全文即摘要、不落盘、Text=Summary。
 func TestFinalizeResultShortText(t *testing.T) {
 	setArtifactRoot(t)
-	// 400 ascii = 100 token <= 500。
 	text := strings.Repeat("a", 400)
 	got := FinalizeResult("repo_agent", "task1", newTestExecutor(text))
 
@@ -51,10 +44,8 @@ func TestFinalizeResultShortText(t *testing.T) {
 	}
 }
 
-// TestFinalizeResultLongText 长文本：落盘 + 分级摘要 + 往返一致 + summary 回写。
 func TestFinalizeResultLongText(t *testing.T) {
 	root := setArtifactRoot(t)
-	// 2004 ascii = 501 token > 500。
 	text := strings.Repeat("a", 2004)
 	got := FinalizeResult("repo_agent", "fix bug", newTestExecutor(text))
 
@@ -77,7 +68,6 @@ func TestFinalizeResultLongText(t *testing.T) {
 		t.Errorf("ArtifactRef.CharCount = %d, want 2004", got.ArtifactRef.CharCount)
 	}
 
-	// Load 往返：FullText 与输入一致。
 	full, err := artifact.DefaultStore().LoadFullText("default", got.ArtifactRef.ID)
 	if err != nil {
 		t.Fatalf("LoadFullText failed: %v", err)
@@ -86,7 +76,6 @@ func TestFinalizeResultLongText(t *testing.T) {
 		t.Errorf("FullText round-trip mismatch: got %d chars, want %d", len(full), len(text))
 	}
 
-	// summary 已回写进 artifact。
 	art, err := artifact.DefaultStore().Load("default", got.ArtifactRef.ID)
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
@@ -104,13 +93,11 @@ func TestFinalizeResultLongText(t *testing.T) {
 		t.Errorf("artifact.ProjectID = %q, want default (no provider injected)", art.ProjectID)
 	}
 
-	// 落盘位置：{root}/default/{id}.json。
 	if _, err := os.Stat(filepath.Join(root, "default", got.ArtifactRef.ID+".json")); err != nil {
 		t.Errorf("artifact file not found at expected path: %v", err)
 	}
 }
 
-// TestFinalizeResultDisabled kill-switch：不落盘、全文摘要。
 func TestFinalizeResultDisabled(t *testing.T) {
 	root := setArtifactRoot(t)
 	t.Setenv("YAGENT_ARTIFACT_DISABLE", "1")
@@ -133,7 +120,6 @@ func TestFinalizeResultDisabled(t *testing.T) {
 	}
 }
 
-// TestFinalizeResultEmptyText 空文本：直接返回、不落盘。
 func TestFinalizeResultEmptyText(t *testing.T) {
 	setArtifactRoot(t)
 	got := FinalizeResult("repo_agent", "task", ExecutorResult{})
@@ -145,7 +131,6 @@ func TestFinalizeResultEmptyText(t *testing.T) {
 	}
 }
 
-// TestFinalizeResultMemoryConvert Memory 来自 ConvertLLMHistoryToMemory。
 func TestFinalizeResultMemoryConvert(t *testing.T) {
 	setArtifactRoot(t)
 	exec := ExecutorResult{
@@ -161,14 +146,13 @@ func TestFinalizeResultMemoryConvert(t *testing.T) {
 	}
 }
 
-// TestFinalizeResultSaveFailure 落盘失败（root 指向一个文件）：降级为全文摘要、不 panic。
 func TestFinalizeResultSaveFailure(t *testing.T) {
 	root := t.TempDir()
 	notADir := filepath.Join(root, "notadir")
 	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
 		t.Fatalf("setup failed: %v", err)
 	}
-	t.Setenv("YAGENT_ARTIFACT_ROOT", notADir) // 非法：root 是文件，MkdirAll 必失败
+	t.Setenv("YAGENT_ARTIFACT_ROOT", notADir)
 
 	text := strings.Repeat("a", 2004)
 	got := FinalizeResult("repo_agent", "task", newTestExecutor(text))
@@ -184,7 +168,6 @@ func TestFinalizeResultSaveFailure(t *testing.T) {
 	}
 }
 
-// TestFormatForDirectorNoRef 无 ArtifactRef：旧格式（与 injectSubAgentMemory 一致）。
 func TestFormatForDirectorNoRef(t *testing.T) {
 	r := AgentResult{Summary: "hello world"}
 	got := FormatForDirector("delegate_repo", r, "", 0)
@@ -194,7 +177,6 @@ func TestFormatForDirectorNoRef(t *testing.T) {
 	}
 }
 
-// TestFormatForDirectorWithRef 有 ArtifactRef：逐行断言完整格式。
 func TestFormatForDirectorWithRef(t *testing.T) {
 	const id = "20260219-120000-3fa9c2d1"
 	r := AgentResult{
@@ -223,13 +205,11 @@ func TestFormatForDirectorWithRef(t *testing.T) {
 	}
 }
 
-// TestSetProjectPathProvider 提供者注入影响落盘 projectID。
 func TestSetProjectPathProvider(t *testing.T) {
 	root := setArtifactRoot(t)
 	t.Cleanup(func() { SetProjectPathProvider(nil) })
 
 	SetProjectPathProvider(func() string { return "/tmp/myproj" })
-	// "/tmp/myproj" -> base "myproj" + 短哈希。
 
 	text := strings.Repeat("a", 2004)
 	got := FinalizeResult("repo_agent", "task", newTestExecutor(text))
@@ -252,7 +232,6 @@ func TestSetProjectPathProvider(t *testing.T) {
 	}
 }
 
-// TestFinalizeResultConcurrent 并发 50 次：ID 唯一、文件数正确。
 func TestFinalizeResultConcurrent(t *testing.T) {
 	root := setArtifactRoot(t)
 

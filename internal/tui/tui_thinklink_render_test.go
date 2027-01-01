@@ -17,11 +17,8 @@ plan:
 - [>] Delegate patch to Coding-Agent
 - [ ] Verify with go build`
 
-// thinklinkRenderMarkers 是结构化 thought 块渲染在两个表面（全屏详情、主页面板）
-// 都必须产出的期望值集合；各自的表面专属标记在调用处追加。
 var thinklinkRenderMarkers = []string{"GOAL", "REASON", "PLAN", "✓", "▸", "○", "1/3"}
 
-// 结构化 thought 块详情渲染：字段标签、进度计数与状态图标都应出现。
 func TestThinklinkDetailLines_Structured(t *testing.T) {
 	entry := ThinklinkEntry{Kind: "thought_plan", Content: structuredBlock}
 	lines := thinklinkDetailLines(entry, 60)
@@ -37,7 +34,6 @@ func TestThinklinkDetailLines_Structured(t *testing.T) {
 	}
 }
 
-// 每行显示宽度不得超过 innerW（否则圆角边框会错位）。
 func TestThinklinkDetailLines_WidthBound(t *testing.T) {
 	for _, innerW := range []int{20, 40, 60, 100} {
 		entry := ThinklinkEntry{Kind: "thought_plan", Content: structuredBlock}
@@ -49,7 +45,6 @@ func TestThinklinkDetailLines_WidthBound(t *testing.T) {
 	}
 }
 
-// 长值按词折行且续行对齐到标签槽之后。
 func TestThinklinkDetailLines_WrapsLongValues(t *testing.T) {
 	long := "goal: " + strings.Repeat("word ", 30) + "\nreason: short why\nplan:\n- [>] only item"
 	entry := ThinklinkEntry{Kind: "thought_plan", Content: long}
@@ -57,14 +52,12 @@ func TestThinklinkDetailLines_WrapsLongValues(t *testing.T) {
 	if len(lines) < 4 {
 		t.Fatalf("expected long goal to wrap into multiple lines, got %d", len(lines))
 	}
-	// 续行以标签槽宽的空格开头（对齐）。
 	gutter := strings.Repeat(" ", thinklinkLabelGutter)
 	if !strings.HasPrefix(lines[1], gutter) {
 		t.Errorf("continuation line not aligned to gutter: %q", lines[1])
 	}
 }
 
-// 旧 markdown（非结构化）内容走原文兜底渲染，不丢内容。
 func TestThinklinkDetailLines_LegacyFallback(t *testing.T) {
 	legacy := "## Thought & Plan\n### Thought Process\nI will read the file first."
 	entry := ThinklinkEntry{Kind: "thought_plan", Content: legacy}
@@ -77,7 +70,6 @@ func TestThinklinkDetailLines_LegacyFallback(t *testing.T) {
 	}
 }
 
-// 列表行预览：结构化块优先取进行中条目文本。
 func TestThinklinkListPreview_CurrentItem(t *testing.T) {
 	entry := ThinklinkEntry{Kind: "thought_plan", Content: structuredBlock}
 	if got := thinklinkListPreview(entry); got != "Delegate patch to Coding-Agent" {
@@ -85,7 +77,6 @@ func TestThinklinkListPreview_CurrentItem(t *testing.T) {
 	}
 }
 
-// 列表行预览：无进行中条目时退回 GOAL。
 func TestThinklinkListPreview_GoalFallback(t *testing.T) {
 	entry := ThinklinkEntry{Kind: "thought_plan", Content: "goal: ship it\nreason: because\nplan:\n- [x] done"}
 	if got := thinklinkListPreview(entry); got != "ship it" {
@@ -93,9 +84,6 @@ func TestThinklinkListPreview_GoalFallback(t *testing.T) {
 	}
 }
 
-// ─── 主页面（viewport）里的 thought 渲染 ──────────────────────────────────
-
-// 主页面消息正文：Director 每轮回复都是"结构化 thought 块 + 回答"。
 const mainPageMessage = "<thought>\n" +
 	"goal: Analyze request and delegate coding\n" +
 	"step: Repo-Agent returned the auth module map\n" +
@@ -107,7 +95,6 @@ const mainPageMessage = "<thought>\n" +
 	"</thought>\n\n" +
 	"Answer: the validator is patched, verifying now."
 
-// panelContentRows 取圆角面板的正文行（│ 开头），剥掉左右边框与内边距。
 func panelContentRows(rendered string) []string {
 	var rows []string
 	for _, line := range strings.Split(rendered, "\n") {
@@ -120,8 +107,6 @@ func panelContentRows(rendered string) []string {
 	return rows
 }
 
-// 主页面的 thought 面板正文必须与全屏详情逐行一致 —— "样式一样"靠共用同一
-// 渲染函数成立，这条测试钉住它不被分叉成两套。面板不参与 alt+h 折叠。
 func TestMainPage_ThoughtPanelMatchesFullscreenDetail(t *testing.T) {
 	const width = 100
 	m := newTestModel()
@@ -157,7 +142,6 @@ func TestMainPage_ThoughtPanelMatchesFullscreenDetail(t *testing.T) {
 	}
 }
 
-// 面板每行的显示宽度不得超过视口内容区，否则折行会把圆角边框撕开。
 func TestMainPage_ThoughtPanelWidthMatrix(t *testing.T) {
 	for _, width := range []int{30, 40, 50, 60, 80, 100, 120, 160, 200, 240} {
 		m := newTestModel()
@@ -172,7 +156,6 @@ func TestMainPage_ThoughtPanelWidthMatrix(t *testing.T) {
 	}
 }
 
-// 没有 thought 块时不该出现任何面板痕迹。
 func TestMainPage_PlainResponseKeepsMarkdownPath(t *testing.T) {
 	m := newTestModel()
 	e := logEntry{eventType: "ai_response", from: "director", content: "**plain** answer, no thinking"}
@@ -185,7 +168,6 @@ func TestMainPage_PlainResponseKeepsMarkdownPath(t *testing.T) {
 	}
 }
 
-// 流式正文：块没闭合就先原样显示，闭合后立刻换成面板（与 markdown 的节奏一致）。
 func TestMainPage_StreamedBlockRendersOnceClosed(t *testing.T) {
 	m := newTestModel()
 	const width = 100
@@ -209,7 +191,6 @@ func TestMainPage_StreamedBlockRendersOnceClosed(t *testing.T) {
 	}
 }
 
-// 一条消息里的多个块各自成面板，正文合并到面板之后。
 func TestMainPage_MultipleBlocksStackPanels(t *testing.T) {
 	m := newTestModel()
 	e := logEntry{eventType: "ai_response", from: "director",

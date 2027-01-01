@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// 本文件钉住内建 prompt 导出的两件事：
-//  1. 六个 Agent 都能取到**非空全文**，且 Text 与对应 embed 变量逐字节相同
-//     （browser 的变量叫 browserPrompt、文件名是 browser.prompt.md —— 映射错位
-//     不会编译报错，只会让提案改错文件）；
-//  2. PromptAgents 排序且覆盖全部，未知名字返回 ok=false。
 func TestLookupPromptCoversBuiltinAgents(t *testing.T) {
 	cases := []struct {
 		agent string
@@ -43,7 +38,6 @@ func TestLookupPromptCoversBuiltinAgents(t *testing.T) {
 		}
 	}
 
-	// 大小写与空白不该改变判据（命令行上很容易多打一个空格）。
 	if info, ok := LookupPrompt("  Coding  "); !ok || info.Agent != "coding" {
 		t.Errorf("LookupPrompt(\"  Coding  \") = %+v, %v", info, ok)
 	}
@@ -63,7 +57,6 @@ func TestPromptAgentsIsSortedAndComplete(t *testing.T) {
 			break
 		}
 	}
-	// 返回的是副本：调用方改它不该影响下一次查询。
 	got[0] = "mutated"
 	if again := PromptAgents(); again[0] == "mutated" {
 		t.Error("PromptAgents() 返回了内部切片，调用方能改到清单")

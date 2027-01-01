@@ -8,10 +8,6 @@ import (
 	"yagent/internal/config"
 )
 
-// [llm] enable_fallback 已从 TOML 删除（schema v2）：failover 的唯一开关是 provider 上的
-// fallback_providers。这条用例走完整链路（TOML → cfg → getOrCreateEngine），钉住
-// 「配了非空 fallback_providers → 真起 FallbackEngine；没配 → 不起」——
-// 中间断在任何一环，表现都是 fallback_providers 白配且没有任何报错。
 func TestFallbackEngineWiredFromProviderFallbackList(t *testing.T) {
 	fixture := func(mainExtra string) string {
 		return `[llm]
@@ -54,7 +50,6 @@ api_key = "k"
 			if err != nil {
 				t.Fatalf("GetProvider(main): %v", err)
 			}
-			// 直接构造 Client：NewClient 会初始化日志文件（碰磁盘），与这条判定无关。
 			c := &Client{Config: cfg, engines: make(map[string]Engine)}
 			eng := c.getOrCreateEngine(provider, "main")
 			t.Cleanup(eng.CloseIdleConnections)

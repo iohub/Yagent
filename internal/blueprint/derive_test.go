@@ -11,12 +11,6 @@ import (
 	"time"
 )
 
-// 本文件钉 §5.1 的成本自适应与 §14/I15 的并发纪律：
-// 派生是**唯一写者**、指针一次替换、请求方永不阻塞、扫描失败不许把旧快照清空。
-
-// cheapBudget/cachedBudget 是给 deriveBudget 这个 seam 用的两个极端值：
-// 一次空扫描的真实耗时不可能等于 1 小时，也不可能小于 1 纳秒，
-// 所以两条分支都是**确定性的**，不靠 sleep 等出来。
 var cheapBudget = time.Hour
 
 var cachedBudget = time.Nanosecond
@@ -25,7 +19,6 @@ func TestDeriveNonGitRepoStillDerives(t *testing.T) {
 	defer setBudget(t, cheapBudget)()
 
 	root := t.TempDir()
-	// CheckProjectRoot（I16）要求 git 或 manifest：给一份 go.mod，非 git 也照样该能用。
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/x\n\ngo 1.25\n"), 0o600); err != nil {
 		t.Fatalf("夹具写入失败: %v", err)
 	}
@@ -38,8 +31,9 @@ func TestDeriveNonGitRepoStillDerives(t *testing.T) {
 
 	d := NewDeriver(DeriveSpec{
 		ProjectPath: root,
-		RepoToken:   func() string { return "" }, // 非 git：调用方的退化读数（mtime）
-		ScanFn:      Scan,
+		RepoToken:   func() string { return "" },
+
+		ScanFn: Scan,
 	})
 	if err := d.DeriveOnce(context.Background()); err != nil {
 		t.Fatalf("非 git 仓库派生失败: %v", err)
@@ -60,8 +54,6 @@ func TestDeriveNonGitRepoStillDerives(t *testing.T) {
 	}
 }
 
-// I15：注入侧"只读快照、不等派生"。这里钉两件事 ——
-// Request 永不阻塞（哪怕扫描正卡在 IO 上），以及没就绪时快照就是 nil。
 func TestDeriveRequestNeverBlocks(t *testing.T) {
 	defer setBudget(t, cheapBudget)()
 
@@ -80,7 +72,8 @@ func TestDeriveRequestNeverBlocks(t *testing.T) {
 	done := make(chan struct{})
 	go func() { d.Run(context.Background()); close(done) }()
 
-	<-entered // 第一次扫描已经在跑，此刻 wake 通道是空的
+	<-entered
+
 	if st := d.CurrentStatus(); st.Ready || !st.Scanning {
 		t.Errorf("扫描进行中却报就绪: %+v", st)
 	}
@@ -88,7 +81,6 @@ func TestDeriveRequestNeverBlocks(t *testing.T) {
 		t.Errorf("扫描还没完成就有快照了")
 	}
 
-	// 三次请求：第一次进通道，后两次必须走 default 分支立即返回。
 	blocked := make(chan struct{})
 	go func() {
 		for i := 0; i < 3; i++ {
@@ -103,7 +95,6 @@ func TestDeriveRequestNeverBlocks(t *testing.T) {
 	}
 
 	close(release)
-	// 合并语义：扫描期间到达的多次请求合并成一次后续扫描 —— 等它完成再断言。
 	deadline := time.After(2 * time.Second)
 	for {
 		if d.Snapshot() != nil && !d.CurrentStatus().Scanning {
@@ -124,7 +115,6 @@ func TestDeriveRequestNeverBlocks(t *testing.T) {
 	}
 }
 
-// 成本自适应的两条分支都要有能响的夹具（§5.1 的到期条件写在注释里，判据在这里）。
 func TestDeriveModeFollowsCost(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -151,8 +141,6 @@ func TestDeriveModeFollowsCost(t *testing.T) {
 	}
 }
 
-// 缓存模式：读数没变就不重扫；变了才重扫。
-// 这条是"没有缓存就少一整类 bug"的另一半 —— 一旦真的缓存了，失效判据就是唯一防线。
 func TestCachedModeInvalidatesOnRepoToken(t *testing.T) {
 	defer setBudget(t, cachedBudget)()
 
@@ -174,9 +162,6 @@ func TestCachedModeInvalidatesOnRepoToken(t *testing.T) {
 		t.Fatalf("夹具: 初始应扫一次, got %d", scans.Load())
 	}
 
-	// 同一个 head：请求被处理了，但因为"仓库没动"跳过扫描。
-	// 断言走 Requests/Skips 两个计数器而不是 sleep 之后数扫描次数 ——
-	// 跳过的那条路径什么都不会发生，只有账目能证明它真的跑过。
 	done := make(chan struct{})
 	go func() { d.Run(context.Background()); close(done) }()
 	d.Request()
@@ -188,7 +173,6 @@ func TestCachedModeInvalidatesOnRepoToken(t *testing.T) {
 		t.Errorf("仓库读数没变却重扫了: scans=%d", got)
 	}
 
-	// 换 head：必须重扫。
 	head.Store("sha-2")
 	d.Request()
 	waitFor(t, func() bool { return scans.Load() == 2 }, "换了 HEAD 却没重扫")
@@ -200,7 +184,6 @@ func TestCachedModeInvalidatesOnRepoToken(t *testing.T) {
 	<-done
 }
 
-// 每轮重派生模式（默认形态）：每次请求都真的重扫一次。
 func TestCheapModeRescansOnEveryRequest(t *testing.T) {
 	defer setBudget(t, cheapBudget)()
 
@@ -224,8 +207,6 @@ func TestCheapModeRescansOnEveryRequest(t *testing.T) {
 	d.Close()
 	<-done
 
-	// 直接的失败断言（自定义等待辅助不算断言，check_test_hygiene.sh 守这条）：
-	// 三次请求 = 初始一次 + 两次重扫，多一次就是"请求没被合并"，少一次就是"cheap 模式退成了缓存"。
 	if got := scans.Load(); got != 3 {
 		t.Errorf("扫描次数 = %d, 要 3（初始 1 次 + 2 次请求）", got)
 	}
@@ -234,8 +215,6 @@ func TestCheapModeRescansOnEveryRequest(t *testing.T) {
 	}
 }
 
-// 扫描失败**不清空旧快照**：一次 git 读数失败或临时 IO 错误不该让整个索引消失
-// （与 §5.2"指纹不符不删除"是同一条理由）。
 func TestDeriveFailureKeepsLastSnapshot(t *testing.T) {
 	defer setBudget(t, cheapBudget)()
 
@@ -266,7 +245,6 @@ func TestDeriveFailureKeepsLastSnapshot(t *testing.T) {
 	}
 }
 
-// Close 之后不再接受新请求（否则 Run 会被一个迟到的 wake 叫醒）。
 func TestDeriveCloseStopsAcceptingRequests(t *testing.T) {
 	defer setBudget(t, cheapBudget)()
 
@@ -297,7 +275,6 @@ func setBudget(t *testing.T, d time.Duration) func() {
 	return func() { deriveBudget = old }
 }
 
-// waitFor 等一个确定性条件；超时是**失败**而不是重试的借口。
 func waitFor(t *testing.T, ok func() bool, why string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)

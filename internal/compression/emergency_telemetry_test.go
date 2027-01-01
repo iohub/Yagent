@@ -1,13 +1,7 @@
 package compression
 
-// emergency_telemetry_test.go — yagent.context.compaction.count 的 hermetic 闸门（设计文档 §8）。
 //
-// 这条 counter 的回答是"这次任务被极致压缩了几次"：两档常规压缩（工具结果截断）之后仍超限才
-// 会走到 EmergencyCompressMessages，而它每次调用都会把历史重建成单条 user 消息（LLM 总结成功
-// 或降级截断两条路径都算一次压缩）。用例钉住：一次紧急压缩 = counter 恰好 +1，且不带标签。
 //
-// 遥测是进程级单例：本包没有 TestMain 把默认模式关掉，所以用例自己 Init（显式字段优先于
-// env）、用完 Shutdown，再读本地 jsonl 里的 metric 行。
 
 import (
 	"context"
@@ -25,8 +19,6 @@ func TestEmergencyCompressRecordsCompactionMetric(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = telemetry.Shutdown(context.Background()) })
 
-	// 只有 1 个过程块 ≤ keepLastN(3)，所以走"全部保留、不调 LLM"的分支 —— engine 传 nil 安全，
-	// 用例不依赖任何 LLM 假件。maxTokens 给足，避免跑进"压缩后仍超限"的强制截断分支。
 	msgs := []llm.Message{
 		{Role: llm.RoleSystem, Content: "sys"},
 		{Role: llm.RoleUser, Content: "原始任务"},
@@ -49,7 +41,6 @@ func TestEmergencyCompressRecordsCompactionMetric(t *testing.T) {
 	}
 }
 
-// readCompressionTelemetryLines 逐行解析 dir 下全部 *.jsonl（读之前必须先 Shutdown flush）。
 func readCompressionTelemetryLines(t *testing.T, dir string) []map[string]any {
 	t.Helper()
 	lines, err := telemetry.ReadTraceLines(dir)
@@ -62,7 +53,6 @@ func readCompressionTelemetryLines(t *testing.T, dir string) []map[string]any {
 	return lines
 }
 
-// compressionMetricValues 按落盘顺序取出某个指标的全部取值。
 func compressionMetricValues(t *testing.T, lines []map[string]any, name string) []float64 {
 	t.Helper()
 	var out []float64

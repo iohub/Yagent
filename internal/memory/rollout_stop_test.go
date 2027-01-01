@@ -1,9 +1,6 @@
 package memory
 
-// rollout_stop_test.go — 尾读终止事实 + 续跑资格分类。
 //
-// 夹具全部写入 t.TempDir()：internal/memory 的测试**不像 internal/agents 那样**
-// 隔离 $HOME，往 ~/.yagent 写夹具再扫目录的用例在并发下会把候选累加（AGENTS §11 坑 23）。
 
 import (
 	"fmt"
@@ -78,7 +75,6 @@ func TestReadRolloutStopFacts_TerminalEventAndCheckpoint(t *testing.T) {
 }
 
 func TestReadRolloutStopFacts_LastCheckpointWins(t *testing.T) {
-	// 一次会话可以暂停-继续多轮，每轮各写一条；重放只关心最后一个停点。
 	path := writeRollout(t, "b.jsonl", append(rrBaseLines(),
 		rrCheckpoint(StopKindPaused, "repo", 5, 50),
 		rrAbort("again", StopKindPaused, 9, 100),
@@ -110,8 +106,6 @@ func TestReadRolloutStopFacts_TaskComplete(t *testing.T) {
 }
 
 func TestReadRolloutStopFacts_NoTerminalRecordIsNotFoundNotError(t *testing.T) {
-	// 崩溃/被硬杀/本次改动之前的存量文件：没有终止记录也不能报错，
-	// 否则调用方会把这条会话从清单里滤掉（静默滤掉是禁令）。
 	path := writeRollout(t, "d.jsonl", rrBaseLines()...)
 
 	facts, err := ReadRolloutStopFacts(path)
@@ -131,8 +125,6 @@ func TestReadRolloutStopFacts_NoTerminalRecordIsNotFoundNotError(t *testing.T) {
 }
 
 func TestReadRolloutStopFacts_WindowsGrowPastOneHugeRecord(t *testing.T) {
-	// 末尾是一条巨大的 response_item 时，32 KB 窗口整窗落在它内部 ——
-	// 必须放大窗口，而不是判成"没有终止记录"。
 	huge := strings.Repeat("x", int(stopTailSmall)+4096)
 	lines := append(rrBaseLines(),
 		rrLine(rrTs4, "response_item",
@@ -158,11 +150,7 @@ func TestReadRolloutStopFacts_MissingFileErrors(t *testing.T) {
 	}
 }
 
-// ── 分类表 ──
-
 func TestStopFactsState_LegacyAbortedWithoutReasonIsReplayable(t *testing.T) {
-	// 存量 turn_aborted 没有 stop_reason：按最保守的"取消"归类，
-	// 让用户至少能试着继续，而不是把存量会话一律判成不可恢复。
 	f := StopFacts{Found: true, Aborted: true, AbortReason: "context canceled"}
 	state, why := f.State()
 	if state != ResumeReplayable {
@@ -205,9 +193,6 @@ func TestStopFactsState_EveryKindIsClaimed(t *testing.T) {
 	}
 }
 
-// TestStopFactsState_NoDeclaredKindFallsThrough 是漂移闸门：
-// 新增一个 StopKind* 常量而没给分类表加判据时，它必须立刻红。
-// （AGENTS §11 坑 15/18：只测"当前表全对"等于没测，漂走的那一边不会报错。）
 func TestStopFactsState_NoDeclaredKindFallsThrough(t *testing.T) {
 	src, err := os.ReadFile("rollout_types.go")
 	if err != nil {
@@ -228,7 +213,6 @@ func TestStopFactsState_NoDeclaredKindFallsThrough(t *testing.T) {
 }
 
 func TestStopFactsState_UnknownKindDoesNotBecomeReplayable(t *testing.T) {
-	// default 分支的存在意义：将来任何新增原因都不能自动获得重放资格。
 	f := StopFacts{Found: true, Aborted: true, StopReason: "made_up_by_a_future_commit"}
 	state, why := f.State()
 	if state == ResumeReplayable {
@@ -251,8 +235,6 @@ func TestResumeStateString(t *testing.T) {
 }
 
 func TestScanStopFactsLaterEmptyFieldsDoNotOverwrite(t *testing.T) {
-	// applyRunState 的语义是 StepNumber>0 才覆盖、StopReason 非空才覆盖。
-	// 尾读走的是同一个 handleLine，所以必须遵守同样的"后者不冲掉前者"规则。
 	lines := append(rrBaseLines(),
 		rrAbort("first", StopKindCancelled, 3, 50),
 		rrLine(rrTs7, "event_msg", `{"type":"turn_aborted"}`))
@@ -265,9 +247,6 @@ func TestScanStopFactsLaterEmptyFieldsDoNotOverwrite(t *testing.T) {
 	}
 }
 
-// TestStopFactsMatchFullRead 钉住"终止字段的回填规则只有一份"：
-// 同一份夹具，尾读与整读必须给出逐字相同的判据。
-// 漂移的表现不是报错，而是列表显示"可原样重放"、Enter 之后弹框说不能。
 func TestStopFactsMatchFullRead(t *testing.T) {
 	fixtures := map[string][]string{
 		"paused":          append(rrBaseLines(), rrAbort("user paused", StopKindPaused, 12, 100), rrCheckpoint(StopKindPaused, "coding", 37, 150)),
@@ -285,7 +264,6 @@ func TestStopFactsMatchFullRead(t *testing.T) {
 		}
 		_, info, err := ReadRolloutMemory(path, DefaultRolloutReadOptions())
 		if err != nil && !tail.Aborted {
-			// 无消息的夹具会报错，但终止事件是独立通道（AGENTS §11 坑 19 同源）
 			t.Logf("%s: full read errored (%v) — 仍按 info 比对", name, err)
 		}
 
@@ -302,7 +280,6 @@ func TestStopFactsMatchFullRead(t *testing.T) {
 		if tail.AbortReason != info.AbortReason {
 			t.Errorf("%s: AbortReason 尾读 %q 与整读 %q 不一致", name, tail.AbortReason, info.AbortReason)
 		}
-		// 状态判据必须两边同一个答案（整读侧用 StopFactsOf 汇合，不是第二份表）
 		ts, tw := tail.State()
 		fs, fw := StopFactsOf(&info).State()
 		if ts != fs || tw != fw {

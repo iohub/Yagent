@@ -6,10 +6,6 @@ import (
 	"testing/fstest"
 )
 
-// scoreFixture 构造带基准成绩的候选：
-//   - strong / mid / weak 共享基准集 {A, DeepSWE}，可打分；
-//   - nobench 无基准数据（应被剔除）；
-//   - disjoint 只报告 B，导致若纳入则交集为空。
 const scoreFixture = `{
   "acme/strong": {"limit":{"context":1000},"benchmarks":[{"name":"A","score":80},{"name":"DeepSWE","score":60}]},
   "acme/mid":    {"limit":{"context":1000},"benchmarks":[{"name":"A","score":50},{"name":"DeepSWE","score":40}]},
@@ -26,8 +22,6 @@ func loadScoreFixture(t *testing.T) {
 func TestClassifyTiers_HappyPath(t *testing.T) {
 	loadScoreFixture(t)
 
-	// 交集 = {A, DeepSWE}；DeepSWE 权重 1.5，A 权重 1.0。
-	// strong = 80*1 + 60*1.5 = 170；mid = 50 + 40*1.5 = 110；weak = 20 + 10*1.5 = 35。
 	picks, ok := ClassifyTiers([]string{"acme/strong", "acme/mid", "acme/weak", "acme/nobench"})
 	if !ok {
 		t.Fatalf("ClassifyTiers() ok=false, reason=%q", picks.Reason)
@@ -52,7 +46,6 @@ func TestClassifyTiers_HappyPath(t *testing.T) {
 func TestClassifyTiers_InsufficientCandidates(t *testing.T) {
 	loadScoreFixture(t)
 
-	// 只有 2 个可打分候选 → 不足三档。
 	picks, ok := ClassifyTiers([]string{"acme/strong", "acme/mid"})
 	if ok {
 		t.Fatalf("ClassifyTiers() ok=true with only 2 scorable candidates")
@@ -65,7 +58,6 @@ func TestClassifyTiers_InsufficientCandidates(t *testing.T) {
 func TestClassifyTiers_EmptyIntersection(t *testing.T) {
 	loadScoreFixture(t)
 
-	// disjoint 只报告 B，与其余的 {A,DeepSWE} 无交集 → 禁用。
 	picks, ok := ClassifyTiers([]string{"acme/strong", "acme/mid", "acme/disjoint"})
 	if ok {
 		t.Fatalf("ClassifyTiers() ok=true despite empty intersection")

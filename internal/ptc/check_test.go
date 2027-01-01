@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// validScript 是一份能过 L0–L5 的最小脚本：入口 main() -> None 且调用了 emit。
 const validScript = "def main() -> None:\n    emit({\"ok\": True})\n"
 
 func TestDefaultLimitsMatchDesign(t *testing.T) {
@@ -30,7 +29,6 @@ func TestDefaultLimitsMatchDesign(t *testing.T) {
 	}
 }
 
-// TestCheckSourceValidScript 是真实 runner 的冒烟：合法脚本 check_ok（无诊断、无 error）。
 func TestCheckSourceValidScript(t *testing.T) {
 	requireRunner(t)
 	diag, err := CheckSource(context.Background(), testProject, "inventory", validScript, testManifest(), DefaultLimits())
@@ -42,8 +40,6 @@ func TestCheckSourceValidScript(t *testing.T) {
 	}
 }
 
-// TestCheckSourceForbiddenImport 是真实 runner 的冒烟：import os → ForbiddenImport 诊断
-// （诊断是正常结果，走 Diagnostics 而不是 error）。
 func TestCheckSourceForbiddenImport(t *testing.T) {
 	requireRunner(t)
 	src := "import os\n\n\ndef main() -> None:\n    emit({\"ok\": True})\n"
@@ -68,8 +64,6 @@ func TestCheckSourceForbiddenImport(t *testing.T) {
 	}
 }
 
-// TestCheckSourceUnknownToolIsDiagnostic 校验 manifest 准入在静态这一层也生效：
-// 调一个不在 manifest 里的工具 → UnknownTool 诊断。
 func TestCheckSourceUnknownToolIsDiagnostic(t *testing.T) {
 	requireRunner(t)
 	src := "def main() -> None:\n    run_bash(command=\"ls\")\n    emit({\"ok\": True})\n"
@@ -88,7 +82,6 @@ func TestCheckSourceUnknownToolIsDiagnostic(t *testing.T) {
 	}
 }
 
-// TestCheckSourceRunnerMissing 缺 runner 文件时是宿主级错误 RunnerMissing，不是诊断。
 func TestCheckSourceRunnerMissing(t *testing.T) {
 	requirePython(t)
 	old := runnerPathOverride
@@ -101,8 +94,6 @@ func TestCheckSourceRunnerMissing(t *testing.T) {
 	}
 }
 
-// TestCheckSourceTimeout 用一个「假 python」（只睡不读帧）触发超时：
-// 期望 LimitExceeded，且进程组被 SIGKILL（不等它自己睡完）。
 func TestCheckSourceTimeout(t *testing.T) {
 	dir := t.TempDir()
 	runner := filepath.Join(dir, "fake_runner.py")
@@ -143,7 +134,6 @@ func TestTailBufferKeepsTail(t *testing.T) {
 	if got := b.String(); got != "defgh" {
 		t.Errorf("tail 应为最后 5 字节 defgh，得到 %q", got)
 	}
-	// 单次写入就超过上限：只留尾巴，且 Write 仍报「全部消费」。
 	b2 := newTailBuffer(3)
 	if n, err := b2.Write([]byte("0123456789")); n != 10 || err != nil {
 		t.Fatalf("Write 应报全部消费：%d %v", n, err)
@@ -151,7 +141,6 @@ func TestTailBufferKeepsTail(t *testing.T) {
 	if got := b2.String(); got != "789" {
 		t.Errorf("tail 应为 789，得到 %q", got)
 	}
-	// 上限 0 表示丢弃一切，但不报错。
 	b3 := newTailBuffer(0)
 	if n, err := b3.Write([]byte("xyz")); n != 3 || err != nil {
 		t.Fatalf("max=0 时 Write 应静默消费：%d %v", n, err)

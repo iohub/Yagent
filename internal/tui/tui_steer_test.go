@@ -9,13 +9,8 @@ import (
 	"yagent/internal/steering"
 )
 
-// 运行中提交不再静默丢弃：文本必须真的进到任务 ctx 上那个 steering 邮箱里
-// （执行侧在下一个 step 边界读它），而空闲态的提交路径一个字都不变。
 //
-// 断言落在邮箱内容 + 输入框 + 正文三处：只断"没报错"会让"什么都没发生"也算通过 ——
-// 这正是这条路径改造前的表现。
 
-// runningSteerModel 造一个"任务正在跑、ctx 上挂着真实邮箱"的现场。
 func runningSteerModel(t *testing.T) (*model, *steering.Mailbox) {
 	t.Helper()
 	m := submitTestModel(t)
@@ -65,9 +60,6 @@ func TestSubmitWhileRunningPostsSteering(t *testing.T) {
 	}
 }
 
-// TestSubmitWhileRunningWithoutMailboxReportsError 钉住"不许假装投递成功"：
-// 绕过 http.NewTaskContext 建出来的任务没有邮箱，必须报错并保住输入框里的文本
-// （用户还要拿它改一改再发）。
 func TestSubmitWhileRunningWithoutMailboxReportsError(t *testing.T) {
 	m := submitTestModel(t)
 	m.taskRunning = true
@@ -91,7 +83,6 @@ func TestSubmitWhileRunningWithoutMailboxReportsError(t *testing.T) {
 	}
 }
 
-// TestSubmitWhileRunningEmptyInputIsNoop 空输入仍然是空操作（与改造前一致）。
 func TestSubmitWhileRunningEmptyInputIsNoop(t *testing.T) {
 	m, mb := runningSteerModel(t)
 	m.input.SetValue("   ")
@@ -107,9 +98,6 @@ func TestSubmitWhileRunningEmptyInputIsNoop(t *testing.T) {
 	}
 }
 
-// TestSteerInjectedEventDoesNotAppendTranscriptRow 钉住 steer_injected 的 TUI 处理：
-// 指令原文在提交那一刻就写过一次（postSteer），执行侧回送的注入事件不得再落一行日志；
-// 也不许掉进 formatEventAsEntry 的 default 分支，把 map 打成 "● steer_injected map[...]"。
 func TestSteerInjectedEventDoesNotAppendTranscriptRow(t *testing.T) {
 	m := chromeTestModel(t, 100, 30)
 	before := len(m.logEntries)
@@ -131,7 +119,6 @@ func TestSteerInjectedEventDoesNotAppendTranscriptRow(t *testing.T) {
 	}
 }
 
-// statusBarHas 检查状态栏右段里有没有含 want 的一段（右段才是运行期能挂徽章的地方）。
 func statusBarHas(m *model, want string) bool {
 	for _, seg := range m.airlineRightSegments() {
 		if strings.Contains(seg.text, want) {
@@ -141,9 +128,6 @@ func statusBarHas(m *model, want string) bool {
 	return false
 }
 
-// TestPendingSteeringShowsInStatusBar 钉住待生效计数：投递后状态栏右段出现它，
-// 收到注入回执后消失，且重复回执不会把计数压成负数（一条指令可能被 Director 与
-// 子 Agent 各回执一次）。
 func TestPendingSteeringShowsInStatusBar(t *testing.T) {
 	m, _ := runningSteerModel(t)
 	m.input.SetValue("改成只读分析")
@@ -169,7 +153,6 @@ func TestPendingSteeringShowsInStatusBar(t *testing.T) {
 		t.Error("回执到了，状态栏仍挂着待生效的 steering 段")
 	}
 
-	// 第二条回执（同一条指令被子 Agent 也注入了一次）不许把计数压成负数。
 	feedEvent(m, buildEvent("steer_injected", "coding", map[string]interface{}{
 		"agent": "coding",
 		"text":  "改成只读分析",

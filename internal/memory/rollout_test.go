@@ -504,7 +504,6 @@ func TestChatMessageToResponseItems(t *testing.T) {
 	}
 }
 
-// isolateRolloutHome 把 rollout 根目录隔离到 t.TempDir() —— 输出路径由 $HOME 派生（RolloutRootDir → homeDirOrFallback），不隔离就会把测试残留写进 ~/.yagent/data/rollout，而 TUI /resume 只按 mtime 倒序取前 200 条，测试垃圾会把真实会话挤出列表。
 func isolateRolloutHome(t *testing.T) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
@@ -601,8 +600,6 @@ func TestRolloutWriter(t *testing.T) {
 		t.Fatalf("WriteCompacted error: %v", err)
 	}
 
-	// world_state / inter_agent_communication_metadata 的写入侧已于 2026-10-14 删除（无生产调用方）；读侧对这两类记录及任何未知类型的容忍仍由 rollout_reader_test.go 钉住——/resume 会读到老二进制留下的文件。
-
 	if err := writer.Close(); err != nil {
 		t.Fatalf("Close error: %v", err)
 	}
@@ -623,7 +620,6 @@ func TestRolloutWriter(t *testing.T) {
 		t.Fatal("expected non-empty file")
 	}
 
-	// 信封格式（timestamp 形态、type 白名单、恰好三个顶层字段、首条是 session_meta）由 TestRolloutEnvelopeFormat 统一钉住，这里只保证每行都是可解析的回执信封。
 	for i, line := range lines {
 		var envelope RolloutEnvelope
 		if err := json.Unmarshal([]byte(line), &envelope); err != nil {
@@ -1028,7 +1024,6 @@ func TestRolloutWriterTokenCount_NilUsage(t *testing.T) {
 	}
 	defer writer.Close()
 
-	// 写入零 token（应被静默忽略）
 	if err := writer.WriteTokenCount(0, 0, 0, 0, 0); err != nil {
 		t.Fatalf("WriteTokenCount(0,0,0,0,0) error: %v", err)
 	}
@@ -1052,7 +1047,6 @@ func TestRolloutWriterTokenCount_NilUsage(t *testing.T) {
 	t.Log("Nil usage test passed: no records written for zero token usage")
 }
 
-// B1 的写读契约：task_id 兜底填充、终止事件携带 steps/max_steps/stop_reason/has_delegated，且恢复侧能原样读回并据此判定结束状态。
 func TestRolloutRunStateRoundTrip(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -1085,7 +1079,6 @@ func TestRolloutRunStateRoundTrip(t *testing.T) {
 		},
 		{
 			name: "complete_without_run_state",
-			// sub-agent 侧只带步数、不标注 stop_reason（见 executor.go 的说明）
 			write: func(w *RolloutWriter) error {
 				return w.WriteRunComplete(RunState{Steps: 12, MaxSteps: 50})
 			},
@@ -1104,11 +1097,9 @@ func TestRolloutRunStateRoundTrip(t *testing.T) {
 			}
 			path := w.FilePath()
 
-			// session_meta 不显式传 task_id → writer 用构造时持有的 taskID 兜底填充
 			if err := w.WriteSessionMeta(SessionMeta{SessionID: w.SessionID(), Cwd: "/repo"}); err != nil {
 				t.Fatalf("WriteSessionMeta: %v", err)
 			}
-			// 至少要有一条消息，否则 ReadRolloutMemory 走零消息错误路径
 			if err := w.WriteResponseItem(ResponseItem{
 				Type: "message", Role: "user", ID: "u1",
 				Content: []MessageContentItem{{Type: "input_text", Text: "do it"}},
@@ -1145,7 +1136,6 @@ func TestRolloutRunStateRoundTrip(t *testing.T) {
 				t.Errorf("BestStep = %d, want %d（显式步数应优先于回合数近似）", got, tc.wantSteps)
 			}
 
-			// 清单侧也要能拿到 task_id（B5 按 taskID 归并依赖它）
 			sessions, err := ListRolloutSessions(RolloutRootDir(), 0)
 			if err != nil {
 				t.Fatalf("ListRolloutSessions: %v", err)
@@ -1190,7 +1180,6 @@ func TestRolloutSessionMetaKeepsExplicitTaskID(t *testing.T) {
 	}
 }
 
-// BestStep 的回退顺序：显式步数 → sub_agent_activity 观测值 → assistant 回合数近似。
 func TestRolloutInfoBestStepFallback(t *testing.T) {
 	cases := []struct {
 		name string
@@ -1211,7 +1200,6 @@ func TestRolloutInfoBestStepFallback(t *testing.T) {
 	}
 }
 
-// B4 往返：thinklink_entry 与 compacted 落盘后可被读侧恢复——journal 条目进 RolloutInfo.ThinklinkEntries（不进消息），compacted 在 SummaryTail 模式下注入锚点 System 消息。
 func TestRolloutThinklinkAndCompactedRestore(t *testing.T) {
 	isolateRolloutHome(t)
 	w, err := NewRolloutWriter("director", "task-thinklink", "thinklink-test")
@@ -1222,7 +1210,6 @@ func TestRolloutThinklinkAndCompactedRestore(t *testing.T) {
 	if err := w.WriteSessionMeta(SessionMeta{SessionID: w.SessionID(), Cwd: "/repo"}); err != nil {
 		t.Fatalf("WriteSessionMeta: %v", err)
 	}
-	// 至少一条消息，避免零消息错误路径
 	if err := w.WriteResponseItem(ResponseItem{
 		Type: "message", Role: "user",
 		Content: []MessageContentItem{{Type: "input_text", Text: "do the thing"}},
@@ -1262,13 +1249,11 @@ func TestRolloutThinklinkAndCompactedRestore(t *testing.T) {
 			!strings.Contains(info.ThinklinkEntries[1].Content, "## Thought & Plan") {
 			t.Errorf("entry[1] = %+v", info.ThinklinkEntries[1])
 		}
-		// journal 条目不产生消息：消息数不因事件变化
 		if info.Messages < 1 {
 			t.Errorf("Messages = %d, want >= 1 (user message)", info.Messages)
 		}
 	})
 
-	// tail 模式的条数/顺序/"compacted 后无消息"边界由 TestReadRolloutMemory_CompactedModes 钉住，统计字段往返由 TestRolloutWriter_CompactedRoundTrip 钉住；这里只留这一件：真实写入路径产出的 Summary 原文必须在锚定 System 消息里原样出现。
 	t.Run("summary_tail_round_trips_written_summary", func(t *testing.T) {
 		mem, info, err := ReadRolloutMemory(path, RolloutReadOptions{Compaction: CompactionSummaryTail})
 		if err != nil {
@@ -1294,7 +1279,6 @@ func firstOr(msgs []ChatMessage) ChatMessage {
 	return ChatMessage{}
 }
 
-// B5：清单按 task_id 归并的前置数据、空文件过滤与超长 preview 注入块的跳过。
 func TestListRolloutSessionsGroupsAndFiltering(t *testing.T) {
 	isolateRolloutHome(t)
 
@@ -1320,7 +1304,6 @@ func TestListRolloutSessionsGroupsAndFiltering(t *testing.T) {
 	if err := wSub.WriteSessionMeta(SessionMeta{SessionID: wSub.SessionID(), Cwd: "/repo"}); err != nil {
 		t.Fatal(err)
 	}
-	// 首条 user 消息是超长注入块（>2000 rune），随后才是真实任务描述
 	blob := strings.Repeat("ctx ", 600) + "\nactual task: fix bug"
 	if err := wSub.WriteResponseItem(ResponseItem{
 		Type: "message", Role: "user",
@@ -1336,7 +1319,6 @@ func TestListRolloutSessionsGroupsAndFiltering(t *testing.T) {
 	}
 	wSub.Close()
 
-	// 独立会话（无 task_id）：各自成组
 	wSolo, err := NewRolloutWriter("director", "", "grp-test")
 	if err != nil {
 		t.Fatalf("writer: %v", err)
@@ -1352,7 +1334,6 @@ func TestListRolloutSessionsGroupsAndFiltering(t *testing.T) {
 	}
 	wSolo.Close()
 
-	// 空文件：只有 session_meta + 终止事件，无任何 message → 清单过滤
 	wEmpty, err := NewRolloutWriter("director", "task-empty", "grp-test")
 	if err != nil {
 		t.Fatalf("writer: %v", err)

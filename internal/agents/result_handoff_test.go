@@ -13,7 +13,6 @@ func assistantMsg(content string) llm.Message {
 	return llm.Message{Role: llm.RoleAssistant, Content: content}
 }
 
-// R1：以 agent_exit 收尾的 Agent，Text 只是退出 JSON，交付物在最后一条 assistant 消息里。
 func TestDeliverableTextRecoversAssistantContent(t *testing.T) {
 	analysis := "调查结论：config 包没有写回 API，需要新增 persist 层。\n证据见 internal/config/config.go:120"
 	exec := ExecutorResult{
@@ -49,7 +48,6 @@ func TestDeliverableTextPassthrough(t *testing.T) {
 	}
 }
 
-// 采集点只看退出 JSON：三档回落在 agents 侧的体现。
 func TestCollectHandoffTiers(t *testing.T) {
 	full := strings.Repeat("交付正文", 200)
 
@@ -94,7 +92,6 @@ func TestCollectHandoffTiers(t *testing.T) {
 	})
 }
 
-// 超预算 + 合规 handoff：artifact 存交付全文，Director 摘要来自 handoff 而不是前缀。
 func TestFinalizeResultOverBudgetWithHandoff(t *testing.T) {
 	root := setArtifactRoot(t)
 
@@ -115,7 +112,6 @@ func TestFinalizeResultOverBudgetWithHandoff(t *testing.T) {
 	if strings.Contains(got.Summary, "最终结论：走") {
 		t.Errorf("Summary should not be the Reduce prefix:\n%s", got.Summary)
 	}
-	// R1 的核心修复：artifact 里必须是交付全文，而不是那一小段退出 JSON。
 	stored, err := artifact.NewStore(root).Load("default", got.ArtifactRef.ID)
 	if err != nil {
 		t.Fatalf("load artifact: %v", err)
@@ -126,7 +122,6 @@ func TestFinalizeResultOverBudgetWithHandoff(t *testing.T) {
 	if stored.Summary != got.Summary {
 		t.Error("artifact summary should match what the Director saw")
 	}
-	// Text 的既有语义不动（Full 变体才覆盖成 exec.Text）。
 	if got.Text != got.Summary {
 		t.Errorf("FinalizeResult Text should stay the summary, got %d vs %d runes", len([]rune(got.Text)), len([]rune(got.Summary)))
 	}
@@ -138,7 +133,6 @@ func TestFinalizeResultOverBudgetWithHandoff(t *testing.T) {
 	}
 }
 
-// 超预算但 handoff 降级：摘要逐字回落到 Reduce 前缀（最坏情况等于重构前）。
 func TestFinalizeResultOverBudgetDegradedHandoffFallsBackToReduce(t *testing.T) {
 	setArtifactRoot(t)
 
@@ -159,13 +153,11 @@ func TestFinalizeResultOverBudgetDegradedHandoffFallsBackToReduce(t *testing.T) 
 	if got.Handoff == nil || got.Handoff.Degraded != blackboard.DegradedAbsent {
 		t.Errorf("Handoff = %+v, want the absent-degraded parse for the Director's fallback", got.Handoff)
 	}
-	// 但 artifact 里已经是全文：Director 用 read_artifact 能翻到结尾那句结论。
 	if got.Deliverable != analysis {
 		t.Error("Deliverable must still be the full analysis")
 	}
 }
 
-// 预算内：不落盘，摘要即全文（与重构前一致）。
 func TestFinalizeResultWithinBudgetUnchanged(t *testing.T) {
 	setArtifactRoot(t)
 
@@ -182,7 +174,6 @@ func TestFinalizeResultWithinBudgetUnchanged(t *testing.T) {
 	}
 }
 
-// FinalizeResultFull 的 Text 语义不动（程序化消费链路依赖它）。
 func TestFinalizeResultFullKeepsRawText(t *testing.T) {
 	setArtifactRoot(t)
 

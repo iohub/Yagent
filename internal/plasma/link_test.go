@@ -28,7 +28,6 @@ func TestLink_BuildsPlan(t *testing.T) {
 	if plan.Profile.Agent != "security_auditor" || !plan.Profile.RequiresExit {
 		t.Errorf("Profile 漂移: %+v", plan.Profile)
 	}
-	// 工具面必须含 agent_exit（MatchNames 自动追加）且只含声明 + 收尾。
 	hasExit := false
 	for _, n := range plan.Agent.Tools {
 		if n == "agent_exit" {
@@ -40,10 +39,10 @@ func TestLink_BuildsPlan(t *testing.T) {
 	}
 }
 
-// 加载期必须对活注册表复核：bundle 落盘后注册表变了，Link 要拒。
 func TestLink_RejectsBundleInvalidAgainstLiveRegistry(t *testing.T) {
 	b := cleanBundle()
-	b.Tools = []string{"read_filez"} // 幻觉工具
+	b.Tools = []string{"read_filez"}
+
 	c := &plasma.Compiler{Palette: testPalette}
 	if _, err := c.Link(b, "h"); err == nil {
 		t.Fatal("含幻觉工具的 bundle 不该 link 成功")
@@ -52,7 +51,6 @@ func TestLink_RejectsBundleInvalidAgainstLiveRegistry(t *testing.T) {
 	}
 }
 
-// 用到了升级就必须把 grade 钉在 provisional，哪怕报告声称更高。
 func TestLink_EscalationCapsGrade(t *testing.T) {
 	b := cleanBundle()
 	b.Tools = append(b.Tools, "create_file")
@@ -69,7 +67,6 @@ func TestLink_EscalationCapsGrade(t *testing.T) {
 
 func TestLoadAll_SortedBudgetAndSkipped(t *testing.T) {
 	s, root := newStore(t)
-	// 三个 agent：alpha / mike / zebra
 	for _, n := range []string{"zebra_agent", "alpha_agent", "mike_agent"} {
 		b := cleanBundle()
 		b.Name = n
@@ -78,11 +75,11 @@ func TestLoadAll_SortedBudgetAndSkipped(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// 把 zebra 改坏，制造一条 skipped
 	zHash, _ := s.Current("zebra_agent")
 	zp := filepath.Join(root, "zebra_agent", zHash, "bundle.json")
 	raw, _ := os.ReadFile(zp)
-	raw[0] = ' ' // 破坏 JSON 首字符（空白仍合法？用删掉一个字符更稳）
+	raw[0] = ' '
+
 	_ = os.WriteFile(zp, raw[1:], 0o600)
 
 	c := &plasma.Compiler{Palette: plasma.PlasmaPalette}
@@ -96,12 +93,10 @@ func TestLoadAll_SortedBudgetAndSkipped(t *testing.T) {
 	if len(loaded) != 2 {
 		t.Fatalf("loaded = %d, want 2", len(loaded))
 	}
-	// 呈现顺序必须字典序
 	if loaded[0].Plan.Agent.Name != "alpha_agent" || loaded[1].Plan.Agent.Name != "mike_agent" {
 		t.Errorf("加载顺序不是字典序: %s, %s", loaded[0].Plan.Agent.Name, loaded[1].Plan.Agent.Name)
 	}
 
-	// 预算 1：必须截断并报到 omitted，且保留的是排序靠前的（这里 grade 相同按 name）
 	loaded2, _, omitted2 := plasma.LoadAll(s, c, 1)
 	if omitted2 == 0 {
 		t.Error("预算 1 时应有 omitted")

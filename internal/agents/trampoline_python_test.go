@@ -15,16 +15,8 @@ import (
 	"yagent/internal/plasma"
 )
 
-// 本文件是 P10 的**真实跨语言冒烟**：真的 python3、真的 dist/bin/plasma.pyz、
-// 真的 ExecSpawner。它证明的不是"策略写得好"，而是**两侧契约真的对得上** ——
-// exit 4 的序号、llm_req/llm_resp 的 JSON 形状、bundle.json 的位置与形态。
-// 这条测试的价值高于任何单侧单元测试：两侧各自的测试都能全绿而接口是错的。
 //
-// PATH 上没有 python3（或产物缺失）时用 helper 跳过并说明原因 —— 这是 ADR-15
-// 定义的正常降级，不是验证通过。skip 必须在 helper 里（scripts/check_test_hygiene.sh
-// 禁止函数体第一层裸 t.Skip*）。
 
-// pythonRuntime 解析解释器与 zipapp 路径；缺任何一个就跳过并说明怎么装。
 func pythonRuntime(t *testing.T) (python, pyz string) {
 	t.Helper()
 	python, err := exec.LookPath("python3")
@@ -41,8 +33,6 @@ func pythonRuntime(t *testing.T) (python, pyz string) {
 	return python, pyz
 }
 
-// TestPythonZipappTrampolineRoundTrip 是 P10 的核心验收：exit 4 → Go 写响应 →
-// respawn --resume → bundle.json 可被 Elaborate 解析。
 func TestPythonZipappTrampolineRoundTrip(t *testing.T) {
 	python, pyz := pythonRuntime(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -71,7 +61,6 @@ func TestPythonZipappTrampolineRoundTrip(t *testing.T) {
 		t.Fatalf("首次 spawn exit=%d，期望 %d（需要 LLM 采样）", code, plasma.ExitSampling)
 	}
 
-	// ---- 间隔 1：请求必须能解进**生产结构体** llmRequestFile ----
 	rawReq, err := os.ReadFile(w.LLMReq(0))
 	if err != nil {
 		t.Fatalf("Python 没有写 llm_req_000.json：%v", err)
@@ -87,7 +76,6 @@ func TestPythonZipappTrampolineRoundTrip(t *testing.T) {
 		t.Error("system 提示里没有工具池表格（{{TOOL_POOL_TABLE}} 没被替换）")
 	}
 
-	// ---- 由测试扮演 LLM：写一份能产出合法 bundle 的响应 ----
 	toolName := firstUsableTool(t, manifest)
 	spec := map[string]interface{}{
 		"thinking":       "真实跨语言冒烟：只读分析任务，分配只读工具与收尾工具。",
@@ -105,7 +93,6 @@ func TestPythonZipappTrampolineRoundTrip(t *testing.T) {
 		t.Fatalf("写 llm_resp_000.json：%v", err)
 	}
 
-	// ---- 反复 respawn 直到 exit 0（多轮策略每轮再要一次采样时喂同一份合法响应）----
 	const maxRounds = 4
 	for round := 0; round < maxRounds; round++ {
 		code, err = spawner.Spawn(ctx, w.Path(), []string{"generate", "--resume"})
@@ -131,7 +118,6 @@ func TestPythonZipappTrampolineRoundTrip(t *testing.T) {
 		t.Fatalf("%d 轮后仍未 exit 0（最后一次 exit=%d）", maxRounds, code)
 	}
 
-	// ---- 产物必须能被 Go 的 Elaborate 解析（这才是"可装配"的最低门槛）----
 	rawBundle, err := w.ReadBundleRaw()
 	if err != nil {
 		t.Fatalf("exit 0 但没有 bundle.json：%v", err)
@@ -151,8 +137,6 @@ func TestPythonZipappTrampolineRoundTrip(t *testing.T) {
 	}
 }
 
-// TestPythonZipappOfflineCommands 覆盖离线单向：--help 与 explain --out 都必须 exit 0，
-// 且 explain 的 stdout 只有一份 JSON（§7.3）。
 func TestPythonZipappOfflineCommands(t *testing.T) {
 	python, pyz := pythonRuntime(t)
 	dir := t.TempDir()
@@ -199,9 +183,6 @@ func TestPythonZipappOfflineCommands(t *testing.T) {
 	}
 }
 
-// firstUsableTool 从真实 manifest 里挑一个非 agent_exit 的工具。
-// 用 manifest 而不是写死 "read_file"：写死会让这条测试在 palette 收窄后
-// 报一个与契约无关的错（"工具不在工具池里"）。
 func firstUsableTool(t *testing.T, m *plasma.Manifest) string {
 	t.Helper()
 	hasExit := false

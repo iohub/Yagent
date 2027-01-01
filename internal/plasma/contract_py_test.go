@@ -13,23 +13,12 @@ import (
 	"yagent/internal/plasma"
 )
 
-// 本文件是**跨语言契约的反漂移闸门**（P10）。
 //
-// 两侧各写一份常量是不可避免的（Python 在 zipapp 里，Go 在编译产物里），但
-// "两份同形实现各自漂走"是本仓最贵的一类缺陷（坑 33）：这里漂的表现不是崩溃，
-// 而是**子进程 exit 0 但 Go 找不到产物**，或者更糟——Python 读了一个 Go 不写的
-// 文件名。所以闸门做两件事：
 //
-//  1. 读 `plasma/contract.py` 的**源码文本**，用正则提取字面量与 Go 常量逐条对账；
-//  2. 用两侧共用的样例（`plasma/testdata/contract/*.json`）反序列化进**真实 Go
-//     结构体**，断言关键字段非零 —— 样例只有一份，形状不可能分叉。
 //
-// 第 1 条刻意只认 `NAME = <literal>` 一行一条：Python 侧若改成计算式/多行拼接，
-// 这里会**提取不到**并直接报红（而不是安静地跳过一条断言）。
 
 var pyLiteral = regexp.MustCompile(`(?m)^([A-Z][A-Z0-9_]*)[ \t]*=[ \t]*(?:"([^"]*)"|([0-9]+))[ \t]*$`)
 
-// contractPyPath 是契约镜像的位置（测试 cwd = internal/plasma）。
 const contractPyPath = "../../plasma/contract.py"
 
 func pyLiterals(t *testing.T) map[string]string {
@@ -52,8 +41,6 @@ func pyLiterals(t *testing.T) map[string]string {
 	return out
 }
 
-// TestPythonContractConstantsMatchGo 是闸门主体：文件名 / 退出码 / schema_version
-// 逐条与 Go 常量相等。少一条常量 = 红（防止有人把常量删掉却不改另一侧）。
 func TestPythonContractConstantsMatchGo(t *testing.T) {
 	got := pyLiterals(t)
 
@@ -64,8 +51,6 @@ func TestPythonContractConstantsMatchGo(t *testing.T) {
 		"FILE_DIAG":     plasma.FileDiag,
 		"FILE_BUNDLE":   plasma.FileBundle,
 		"WORKDIR_PREFIX": func() string {
-			// workdirPrefix 未导出：用 NewWorkdir 的实际命名反推前缀，
-			// 而不是在 Go 里再加一个只为测试存在的导出常量。
 			w, err := plasma.NewWorkdir(t.TempDir())
 			if err != nil {
 				t.Fatalf("NewWorkdir: %v", err)
@@ -92,13 +77,11 @@ func TestPythonContractConstantsMatchGo(t *testing.T) {
 	}
 
 	intWant := map[string]int{
-		"EXIT_OK":       plasma.ExitOK,
-		"EXIT_FAILED":   plasma.ExitFailed,
-		"EXIT_USAGE":    plasma.ExitUsage,
-		"EXIT_TIMEOUT":  plasma.ExitTimeout,
-		"EXIT_SAMPLING": plasma.ExitSampling,
-		// manifest 的 schema_version 是 Python 只读契约的一部分：漂了会让
-		// 生成器按旧能力清单选工具。
+		"EXIT_OK":                 plasma.ExitOK,
+		"EXIT_FAILED":             plasma.ExitFailed,
+		"EXIT_USAGE":              plasma.ExitUsage,
+		"EXIT_TIMEOUT":            plasma.ExitTimeout,
+		"EXIT_SAMPLING":           plasma.ExitSampling,
 		"MANIFEST_SCHEMA_VERSION": plasma.ManifestSchemaVersion,
 	}
 	for key, want := range intWant {
@@ -117,7 +100,6 @@ func TestPythonContractConstantsMatchGo(t *testing.T) {
 		}
 	}
 
-	// 序号命名必须与 Go 的 Workdir.LLMReq/LLMResp 渲染结果逐字一致（%03d，从 000 起）。
 	reqPattern, ok := got["LLM_REQ_PATTERN"]
 	if !ok {
 		t.Fatalf("plasma/contract.py 缺 LLM_REQ_PATTERN")
@@ -141,22 +123,15 @@ func TestPythonContractConstantsMatchGo(t *testing.T) {
 	}
 }
 
-// TestPythonContractPythonIsStdlibOnly 钉住 ADR-8：zipapp 里不许出现第三方 import。
-// 判据是**白名单**而不是黑名单：黑名单只能挡住已知的库。
 func TestPythonContractPythonIsStdlibOnly(t *testing.T) {
 	stdlib := map[string]bool{
 		"argparse": true, "os": true, "sys": true, "json": true, "zipfile": true,
 		"difflib": true, "tempfile": true, "unittest": true, "io": true,
 		"contextlib": true, "hashlib": true, "typing": true, "re": true,
-		// P12：propose 的 created_at（提案时间戳）用 datetime；它仍是标准库，
-		// 白名单要逐个开一次口 —— 这正是"不许悄悄引入第三方"的落点。
 		"datetime": true,
 		"contract": true, "manifest": true, "sampling": true, "state": true,
 		"generate": true, "explain": true, "author_fixtures": true, "cli": true,
-		// P11：离线评分与进化。白名单是**逐个模块**列的，所以新增一个本地模块
-		// 必须在这里显式开一次口 —— 这正是"不许引入第三方依赖"的落点。
 		"judge": true, "evolve": true,
-		// P12：内建 Agent 的提案生成（离线、确定性启发式）。
 		"propose": true,
 	}
 	importLine := regexp.MustCompile(`(?m)^[ \t]*(?:import|from)[ \t]+([A-Za-z_][A-Za-z0-9_]*)`)
@@ -181,8 +156,6 @@ func TestPythonContractPythonIsStdlibOnly(t *testing.T) {
 	}
 }
 
-// TestPythonContractSharedSamples 用**两侧共用的样例**证明形状一致：
-// 这里的 Go 结构体是生产用的 llm.Response，不是测试自造的影子类型。
 func TestPythonContractSharedSamples(t *testing.T) {
 	reqRaw, err := os.ReadFile("../../plasma/testdata/contract/llm_req_000.json")
 	if err != nil {
@@ -192,7 +165,6 @@ func TestPythonContractSharedSamples(t *testing.T) {
 	if err := json.Unmarshal(reqRaw, &reqShape); err != nil {
 		t.Fatalf("请求样例不是合法 JSON：%v", err)
 	}
-	// llmRequestFile 的字段集（trampoline.go）：messages 必填，其余 omitempty。
 	allowed := map[string]bool{"messages": true, "tools": true, "max_tokens": true, "temperature": true, "reasoning_effort": true}
 	for key := range reqShape {
 		if !allowed[key] {

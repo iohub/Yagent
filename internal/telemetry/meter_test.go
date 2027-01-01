@@ -10,15 +10,17 @@ func TestMeterDropsHighCardinalityLabels(t *testing.T) {
 
 	before := DroppedLabels()
 	AddCounter("test.events", 2, map[string]string{
-		"task_id":       "task-1", // 非法：span 维度，落进指标就是无界基数
+		"task_id": "task-1",
+
 		"trace_id":      "trace-1",
 		"span_id":       "span-1",
 		"delegation_id": "del-1",
-		"error.type":    "timeout", // 合法：白名单
+		"error.type":    "timeout",
 	})
 	RecordHistogram("test.duration", 0.25, map[string]string{
-		"yagent.tier": "fast", // 合法
-		"session_id":  "s-1",  // 非法
+		"yagent.tier": "fast",
+
+		"session_id": "s-1",
 	})
 	SetGauge("test.depth", 5, map[string]string{"task_id": "task-1"})
 	if got := DroppedLabels(); got <= before {

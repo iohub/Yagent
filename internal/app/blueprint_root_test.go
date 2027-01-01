@@ -1,10 +1,6 @@
 package app
 
-// blueprint_root_test.go — [blueprint] enable 的唯一读取点（resolveBlueprintRoot）。
 //
-// 这条接缝在 R1 只报一条启动日志，但它决定 R2–R8 有没有地方落盘，
-// 而且三种结果（关掉 / 被护栏拒绝 / 就绪）必须能被调用方区分：
-// 把"这个目录不该建蓝图"压成"关掉"，用户就永远不知道为什么没有蓝图。
 
 import (
 	"os"
@@ -16,7 +12,6 @@ import (
 	"yagent/internal/projectid"
 )
 
-// withBlueprintConfig 显式设定全局配置并在用例结束后恢复默认。
 func withBlueprintConfig(t *testing.T, c config.BlueprintConfig, p config.BlueprintPresence) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -44,7 +39,6 @@ func TestResolveBlueprintRootDisabled(t *testing.T) {
 	}
 }
 
-// 环境变量压过配置里的 true —— 五处共用同一个判据（I8）才不会出现"关了一半"。
 func TestResolveBlueprintRootKillSwitch(t *testing.T) {
 	project := projectDir(t)
 	t.Setenv(configKillSwitchEnv, "0")
@@ -84,7 +78,6 @@ func TestResolveBlueprintRootIsPerProject(t *testing.T) {
 	}
 }
 
-// 开着但目录不可信：必须返回 error，而不是"空串 + nil"（那与"关掉"长得一样）。
 func TestResolveBlueprintRootRefusesNonProject(t *testing.T) {
 	t.Setenv(configKillSwitchEnv, "")
 	t.Setenv("HOME", t.TempDir())
@@ -102,7 +95,6 @@ func TestResolveBlueprintRootRefusesNonProject(t *testing.T) {
 
 const configKillSwitchEnv = "YAGENT_BLUEPRINT"
 
-// projectDir 造一个带 go.mod 的临时项目根。
 func projectDir(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "proj")

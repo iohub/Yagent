@@ -1,16 +1,7 @@
 package telemetry
 
-// session_test.go — trace 文件按 session_id 命名（<session_id>.jsonl）的 hermetic 测试。
 //
-// 契约（设计文档 §9）：
-//   - ctx 上带 telemetry.WithSessionID → span 落 <session_id>.jsonl（净化后作文件名）；
-//   - 没有 session 的路径（如 HTTP）→ 回退 <date>.jsonl（改造前的行为）；
-//   - 指标始终 <date>.metrics.jsonl（按日期，不变）；
-//   - 同一 session 重启后合并既有文件；同进程多个 session 各落各的文件；
-//   - 非法字符的 session_id 净化成安全文件名（不路径穿越）；
-//   - ReadTraceLines 按 mtime 升序读文件（文件名不再有日期语义）。
 //
-// 遥测是进程级单例：本文件所有用例串行执行（不写 t.Parallel）。
 
 import (
 	"context"
@@ -40,7 +31,6 @@ func TestSessionContextRoundTrip(t *testing.T) {
 	if got := SessionIDFrom(base); got != "" {
 		t.Errorf("未注入 session 的 ctx: SessionIDFrom = %q, want 空", got)
 	}
-	// 派生 ctx（WithCancel/WithValue）必须继续带着 session。
 	derived, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if got := SessionIDFrom(derived); got != "s1" {
@@ -92,9 +82,6 @@ func TestSanitizeTraceKeyLengthCap(t *testing.T) {
 	}
 }
 
-// TestStoreWritesTraceFilePerSession：带 session 的 span 落 <session_id>.jsonl（内容仍是
-// 单个 OTLP 信封），无 session 的落 <date>.jsonl，指标仍落 <date>.metrics.jsonl；
-// 同进程两个 session 各落各的文件、互不干扰，子 span 从父 ctx 派生也继承 session。
 func TestStoreWritesTraceFilePerSession(t *testing.T) {
 	dir := initTestLocal(t)
 
@@ -103,7 +90,6 @@ func TestStoreWritesTraceFilePerSession(t *testing.T) {
 	if parent == nil {
 		t.Fatal("span 为 nil")
 	}
-	// 子 span 从父 ctx 派生：不重新注入 session 也应落进同一个 session 文件。
 	_, child := Start(ctxA, "span_a_child", SpanKindClient)
 	if child == nil {
 		t.Fatal("child span 为 nil")
@@ -118,7 +104,6 @@ func TestStoreWritesTraceFilePerSession(t *testing.T) {
 	}
 	spB.End()
 
-	// 无 session 的路径（如 HTTP）：回退 <date>.jsonl。
 	_, spNo := Start(context.Background(), "span_nosession", SpanKindInternal)
 	if spNo == nil {
 		t.Fatal("span 为 nil")
@@ -146,7 +131,6 @@ func TestStoreWritesTraceFilePerSession(t *testing.T) {
 		if err != nil {
 			t.Fatalf("读 %s: %v", tc.file, err)
 		}
-		// 仍是单个 OTLP JSON 信封（agx 逐行 NDJSON 一定解析失败）。
 		if trimmed := strings.TrimSpace(string(raw)); strings.Count(trimmed, "\n") != 0 {
 			t.Errorf("%s 必须是单个 JSON 信封，实际有多行:\n%s", tc.file, trimmed)
 		}
@@ -175,7 +159,6 @@ func TestStoreWritesTraceFilePerSession(t *testing.T) {
 		}
 	}
 
-	// 指标文件保持日期命名（<date>.metrics.jsonl），且行形状没被 session 字段污染。
 	metricsRaw, err := os.ReadFile(todayMetricsPath(dir))
 	if err != nil {
 		t.Fatalf("指标文件应仍按日期命名: %v", err)
@@ -193,9 +176,6 @@ func TestStoreWritesTraceFilePerSession(t *testing.T) {
 	}
 }
 
-// TestStoreSessionEnvelopeMergesAcrossRestart：同一个 session 跨进程重启（重新 Init 同一个
-// dir）时，首次 flush 必须把磁盘上已有的 <session_id>.jsonl 读回来合并 —— 否则新进程会把
-// 上一个进程落的 span 覆盖掉。
 func TestStoreSessionEnvelopeMergesAcrossRestart(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("YAGENT_TELEMETRY", "local")
@@ -235,14 +215,11 @@ func TestStoreSessionEnvelopeMergesAcrossRestart(t *testing.T) {
 			t.Errorf("session 信封里缺 span %q（已落: %v）", want, names)
 		}
 	}
-	// 带 session 的 span 不该再落进 <date>.jsonl。
 	if _, err := os.Stat(todayTracePath(dir)); !os.IsNotExist(err) {
 		t.Errorf("带 session 的 span 不该落进 <date>.jsonl（stat err = %v）", err)
 	}
 }
 
-// TestStoreSanitizesSessionIDForFileName：session_id 里的路径分隔符 / 空白等非法字符必须被
-// 净化（不能产生子目录或路径穿越），文件仍落在 dir 下一层。
 func TestStoreSanitizesSessionIDForFileName(t *testing.T) {
 	dir := initTestLocal(t)
 
@@ -266,14 +243,11 @@ func TestStoreSanitizesSessionIDForFileName(t *testing.T) {
 	if len(spans) != 1 || spans[0]["name"] != "evil_span" {
 		t.Errorf("净化后文件内容不对: %v", spans)
 	}
-	// 没有路径穿越：dir 的父目录里不该出现 evil 目录/文件。
 	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "evil")); !os.IsNotExist(err) {
 		t.Errorf("session_id 的路径分隔符不该产生目录穿越（stat err = %v）", err)
 	}
 }
 
-// TestReadTraceLinesOrdersFilesByModTime：trace 文件按 session_id 命名后文件名字典序不再
-// 等于写入顺序，ReadTraceLines 必须按 mtime 升序（同刻按文件名）读取。
 func TestReadTraceLinesOrdersFilesByModTime(t *testing.T) {
 	dir := initTestLocal(t)
 
@@ -290,8 +264,6 @@ func TestReadTraceLinesOrdersFilesByModTime(t *testing.T) {
 		t.Fatalf("Shutdown: %v", err)
 	}
 
-	// session-bbb 的文件名字典序在后（aaa < bbb），但把它改成更早的 mtime：
-	// 按 mtime 升序读的话它必须先出现。
 	older := time.Now().Add(-2 * time.Hour)
 	if err := os.Chtimes(filepath.Join(dir, "session-bbb.jsonl"), older, older); err != nil {
 		t.Fatalf("Chtimes: %v", err)

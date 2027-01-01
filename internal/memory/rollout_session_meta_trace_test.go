@@ -1,12 +1,6 @@
 package memory
 
-// rollout_session_meta_trace_test.go — 设计文档 §7 #9 的闸门：SessionMeta 多了一个 trace_id。
 //
-// 它必须是"加了但绝不伤到存量"的那一种，所以四条各自钉一件事：
-//   ① 有值 → JSON 里出现 trace_id（rollout 与 traces 两份流才能靠它对上号）；
-//   ② 空值 → 整个 key 不出现在 JSON 里（遥测 off 时与改动前逐字节一致，存量断言不会红）；
-//   ③ 旧文件没有这个字段 → 反序列化不报错、字段为零值（§11 风险表的"回放/恢复兼容性"）；
-//   ④ 兜底路径：writer 上绑一次，两个 SessionMeta 写入点都不必各自记得传。
 
 import (
 	"encoding/json"
@@ -39,7 +33,6 @@ func TestSessionMeta_EmptyTraceIDIsOmitted(t *testing.T) {
 	}
 }
 
-// 旧 rollout 文件（写于本字段之前）必须照旧解析成零值 —— 回放/恢复读的就地是这种文件。
 func TestSessionMeta_LegacyJSONWithoutTraceIDUnmarshals(t *testing.T) {
 	legacy := `{"id":"sess-1","session_id":"sess-1","task_id":"task-1","cwd":"/repo","delegation_id":"d1"}`
 	var meta SessionMeta
@@ -54,8 +47,6 @@ func TestSessionMeta_LegacyJSONWithoutTraceIDUnmarshals(t *testing.T) {
 	}
 }
 
-// 兜底：writer 上绑一次 trace，WriteSessionMeta 就把它填进 SessionMeta；
-// 不绑（遥测 off / 没有 span）时文件里不出现 trace_id。
 func TestWriteSessionMeta_BackfillsTraceID(t *testing.T) {
 	isolateHome(t)
 	w, err := NewRolloutWriter("director", "task-trace", "proj-trace")
@@ -84,7 +75,6 @@ func TestWriteSessionMeta_NoTraceIDWhenUnbound(t *testing.T) {
 	if err != nil || !w.Enabled() {
 		t.Skipf("rollout writer unavailable: %v", err)
 	}
-	// 空值不能让 writer 记下任何东西（遥测 off 时 createRolloutWriter 传的就是空串）。
 	w.SetTraceID("")
 	if err := w.WriteSessionMeta(SessionMeta{ID: w.SessionID(), SessionID: w.SessionID()}); err != nil {
 		t.Fatalf("WriteSessionMeta: %v", err)

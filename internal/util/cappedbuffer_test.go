@@ -9,7 +9,6 @@ import (
 func TestCappedBufferStopsAccumulatingAtMax(t *testing.T) {
 	var b CappedBuffer
 	b.Max = 10
-	// io.Copy 的写入块大小不由调用方决定，所以跨块的写入也要恰好停在 Max。
 	for i := 0; i < 3; i++ {
 		if _, err := b.Write([]byte("abcdefghij")); err != nil {
 			t.Fatalf("Write %d: %v", i, err)
@@ -23,7 +22,6 @@ func TestCappedBufferStopsAccumulatingAtMax(t *testing.T) {
 	}
 }
 
-// 到顶之后 Write 必须继续成功返回：这是"排空管道"的保证，报错会让孩子收 SIGPIPE。
 func TestCappedBufferKeepsAcceptingWritesAfterCap(t *testing.T) {
 	var b CappedBuffer
 	b.Max = 4

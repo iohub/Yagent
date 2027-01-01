@@ -55,8 +55,6 @@ func newBrowserAgentWith(ctrl BrowserControl, env Env) *BrowserAgent {
 	})
 }
 
-// TestBrowserAgent_AdaptersCoverDeclarations：工具表与 tools.json 声明必须一一对应，
-// 且流程控制工具（agent_exit / ask_user_for_help）必须一并注册，否则 Agent 无法正常收尾。
 func TestBrowserAgent_AdaptersCoverDeclarations(t *testing.T) {
 	agent := newBrowserAgentWith(&stubController{ok: true}, stubEnv{})
 
@@ -77,12 +75,12 @@ func TestBrowserAgent_AdaptersCoverDeclarations(t *testing.T) {
 	if !registered["ask_user_for_help"] {
 		t.Error("ask_user_for_help must be registered for login/CAPTCHA handoff")
 	}
-	// 反向也要成立：浏览器 Agent 拿不到写文件/Shell/委派类工具。
 	for _, a := range adapters {
 		n := a.Name()
 		if strings.HasPrefix(n, "browser_") || n == "agent_exit" || n == "ask_user_for_help" ||
 			n == "read_note" || n == "read_artifact" || n == "search_artifact" || n == "load_tool" ||
-			n == "read_blueprint" { // 只读上下文类：与 read_note 同族，无副作用
+			n == "read_blueprint" {
+
 			continue
 		}
 		t.Errorf("浏览器工具面混入了不该有的工具：%s", n)
@@ -99,11 +97,8 @@ func TestBrowserAgent_FullYoloDropsAskUserForHelp(t *testing.T) {
 	}
 }
 
-// TestBrowserAgent_NoAdaptersWithoutExecutionLayer：未装配执行层时不应注册任何浏览器工具，
-// 避免把必然失败的入口交给 LLM。
 func TestBrowserAgent_NoAdaptersWithoutExecutionLayer(t *testing.T) {
 	agent := newBrowserAgentWith(nil, stubEnv{})
-	// 没有执行层时整族 browser_* 不注册，但收尾工具必须在，否则该 Agent 无法结束。
 	var browserTools int
 	for _, a := range agent.surfaceFor(context.Background()).Adapters() {
 		if strings.HasPrefix(a.Name(), "browser_") {
@@ -119,8 +114,6 @@ func TestBrowserAgent_NoAdaptersWithoutExecutionLayer(t *testing.T) {
 	}
 }
 
-// TestBrowserAgent_UnavailableFailsFastWithFix：能力缺失时要给出可行动的修复指引，
-// 这段文本会进 Director 上下文，必须能指导用户装上依赖。
 func TestBrowserAgent_UnavailableFailsFastWithFix(t *testing.T) {
 	agent := newBrowserAgentWith(&stubController{ok: false, reason: "未找到 browser-control"}, stubEnv{})
 
@@ -153,9 +146,6 @@ func TestBrowserDelegateDescription_DegradesWhenUnavailable(t *testing.T) {
 	}
 }
 
-// TestBrowserMutatingToolsStaySerial：会改动共享当前标签页/ref 状态的工具必须串行，
-// 且任何 browser 工具都不能被登记为只读（否则 toolbatch 会并发观察，读到错页）。
-// 判据已从 nonParallelToolNames 那张名字表迁到注册表的 Spec.Serial。
 func TestBrowserMutatingToolsStaySerial(t *testing.T) {
 	for _, name := range tools.BrowserToolNames() {
 		if !toolspec.IsSerial(name) {

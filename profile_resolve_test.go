@@ -12,10 +12,6 @@ import (
 	"yagent/internal/config"
 )
 
-// isolateConfigEnv 接管 $HOME 与两个包级 flag，返回临时 home。
-//
-// 必须显式清空 YAGENT_PROFILE：开发机上很可能正导着它，而它会穿过 t.Setenv 的隔离
-// 把每条用例带到别的档上去 —— 那种失败看起来像逻辑错，实际是环境污染。
 func isolateConfigEnv(t *testing.T, configPath, profile string) (home string) {
 	t.Helper()
 	home = t.TempDir()
@@ -29,8 +25,6 @@ func isolateConfigEnv(t *testing.T, configPath, profile string) (home string) {
 	return home
 }
 
-// captureStderr 把一次调用的 stderr 抓回来：告警文案是行为的一部分（用户必须看到），
-// 所以要有断言钉住它。
 func captureStderr(t *testing.T, fn func()) string {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -69,7 +63,6 @@ func TestResolveProfileName(t *testing.T) {
 		{name: "traversal rejected", flag: "..", wantErr: true},
 		{name: "hidden rejected", flag: ".hidden", wantErr: true},
 		{name: "invalid env rejected", env: "a b", wantErr: true},
-		// 文法通过、由 ProfileConfigPath 拒绝（会撞上 default 的 config.toml）。
 		{name: "reserved name passes grammar", flag: "config", want: "config"},
 	}
 
@@ -99,11 +92,6 @@ func TestResolveProfileName(t *testing.T) {
 	}
 }
 
-// TestResolveConfigPathPrecedence 钉住四级优先级与"要不要创建"的边界。
-//
-// 最要紧的两条：
-//   - 不带参数时路径与旧实现逐字节相同（$HOME/.yagent/config/config.toml）；
-//   - --config 永不创建文件（加 profile 之前就是这样，写错的显式路径必须失败）。
 func TestResolveConfigPathPrecedence(t *testing.T) {
 	t.Run("default profile is the historical path", func(t *testing.T) {
 		home := isolateConfigEnv(t, "", "")
@@ -253,8 +241,6 @@ func TestResolveConfigPathPrecedence(t *testing.T) {
 	})
 }
 
-// TestGetConfigPathMatchesResolve 确认 getConfigPath 就是"要创建"的那一档 ——
-// 两处一旦分叉，plasma 与主启动会读不同的文件。
 func TestGetConfigPathMatchesResolve(t *testing.T) {
 	home := isolateConfigEnv(t, "", "work")
 
@@ -270,7 +256,6 @@ func TestGetConfigPathMatchesResolve(t *testing.T) {
 	if !gotCreated {
 		t.Error("getConfigPath() created = false, want true for a missing profile")
 	}
-	// 再问一次：文件已存在，created 必须变 false（首启判据不能被同一次运行里问两遍就翻转成 true）。
 	if _, createdAgain, err := resolveConfigPath(true); err != nil || createdAgain {
 		t.Errorf("second resolveConfigPath(true) = (created %v, err %v), want (false, nil)", createdAgain, err)
 	}
@@ -279,11 +264,6 @@ func TestGetConfigPathMatchesResolve(t *testing.T) {
 	}
 }
 
-// writeActivePreferenceRaw 把**原样字节**写进 ~/.yagent/active_profile。
-//
-// 不走 config.WriteActiveProfile：那个会在写盘前过文法校验，而这条文件专门要造
-// "用户手改坏了的"偏好（正常路径写不进去）。这也正是 profile_resolve.go 必须
-// 降级而不是报错的场景。
 func writeActivePreferenceRaw(t *testing.T, home, content string) string {
 	t.Helper()
 	dir := filepath.Join(home, ".yagent")
@@ -297,11 +277,6 @@ func writeActivePreferenceRaw(t *testing.T, home, content string) string {
 	return path
 }
 
-// TestResolveProfileFallsBackToActiveProfile 钉住第 4 级（~/.yagent/active_profile）
-// 以及它与前三级的关系。
-//
-// 概览里的优先级是 `--config > --profile > $YAGENT_PROFILE > active_profile > default`，
-// 而前三级由 flag/env 决定、只有根包看得见 —— 所以这一级只能在这里验证。
 func TestResolveProfileFallsBackToActiveProfile(t *testing.T) {
 	t.Run("preference is used when flag and env are empty", func(t *testing.T) {
 		home := isolateConfigEnv(t, "", "")
@@ -380,9 +355,6 @@ func TestResolveProfileFallsBackToActiveProfile(t *testing.T) {
 
 		var path string
 		var err error
-		// 偏好文件存在也不该被读：--config 命中时连文件都不碰，
-		// 所以一份写坏的偏好不可能让 --config 起不来。这里的 stderr 只有 --profile 警告，
-		// 没有警告时为空 —— 不因此断言 stderr。
 		stderr := captureStderr(t, func() {
 			path, _, err = resolveConfigPath(true)
 		})
@@ -397,8 +369,6 @@ func TestResolveProfileFallsBackToActiveProfile(t *testing.T) {
 		}
 	})
 
-	// 用户没在命令行写错任何东西：一份手改坏的偏好不该把启动卡住，
-	// 也不该让退出码变成 2（那是"命令行写错了"的语义）。
 	t.Run("unusable preference degrades to default without error", func(t *testing.T) {
 		home := isolateConfigEnv(t, "", "")
 		writeActivePreferenceRaw(t, home, "garbage/../x\n")
@@ -434,7 +404,6 @@ func TestResolveProfileFallsBackToActiveProfile(t *testing.T) {
 		}
 	})
 
-	// 向前兼容基线：老用户升级后根本没有这份文件。
 	t.Run("missing preference is the default baseline", func(t *testing.T) {
 		home := isolateConfigEnv(t, "", "")
 
@@ -445,7 +414,6 @@ func TestResolveProfileFallsBackToActiveProfile(t *testing.T) {
 		if got != config.DefaultProfileName {
 			t.Errorf("resolveProfileName() = %q, want %q", got, config.DefaultProfileName)
 		}
-		// 缺失不算"读写失败"：连 ~/.yagent 都不该被创建出来。
 		if _, statErr := os.Stat(filepath.Join(home, ".yagent")); !os.IsNotExist(statErr) {
 			t.Errorf("%s was created by a read-only resolve (stat err = %v)",
 				filepath.Join(home, ".yagent"), statErr)

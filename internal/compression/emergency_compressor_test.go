@@ -112,9 +112,6 @@ Final plan here.`,
 			wantSubs: []string{"## Thought＆Plan"},
 		},
 		{
-			// 曾被叫作 "html entity amp"，但内容和普通 `&` 写法完全一样：
-			// 抽取器的分隔符Alternation是 `&|&|＆|and`，压根没有 &amp; 分支，
-			// 所以这一行只钉住"整段只有一行块"这种最短形状。
 			name:     "plain amp, single-line block",
 			content:  "## Thought & Plan\nStep E",
 			wantLen:  1,
@@ -167,7 +164,6 @@ Step 3`,
 // ─── TestEmergencyCompressMessages_KeepLastN ─────────────────────────────────
 
 func TestEmergencyCompressMessages_KeepLastN(t *testing.T) {
-	// 构造 5 个 assistant 块
 	blocks := []string{
 		"## Thought & Plan\nBlock 1: first iteration",
 		"## Thought & Plan\nBlock 2: second iteration",
@@ -194,10 +190,10 @@ func TestEmergencyCompressMessages_KeepLastN(t *testing.T) {
 		},
 	}
 
-	threshold := 10000 // 合理阈值，避免压缩后强制截断
+	threshold := 10000
+
 	newMessages, stats := EmergencyCompressMessages(context.Background(), messages, "Implement a sorting algorithm.", threshold, mock, "mock-agent", 3)
 
-	// 验证返回消息结构
 	if len(newMessages) != 2 {
 		t.Fatalf("expected 2 messages [system, user], got %d", len(newMessages))
 	}
@@ -208,7 +204,6 @@ func TestEmergencyCompressMessages_KeepLastN(t *testing.T) {
 		t.Errorf("expected second message role=user, got %s", newMessages[1].Role)
 	}
 
-	// 验证 stats
 	if stats.OriginalTokens <= stats.CompressedTokens {
 		t.Errorf("expected OriginalTokens (%d) > CompressedTokens (%d)", stats.OriginalTokens, stats.CompressedTokens)
 	}
@@ -225,7 +220,6 @@ func TestEmergencyCompressMessages_KeepLastN(t *testing.T) {
 		t.Error("expected SummarizedByLLM=true")
 	}
 
-	// 验证 user 内容包含必要部分
 	userContent := newMessages[1].Content
 	if !strings.Contains(userContent, "Implement a sorting algorithm.") {
 		t.Error("user content should contain original task")
@@ -233,7 +227,6 @@ func TestEmergencyCompressMessages_KeepLastN(t *testing.T) {
 	if !strings.Contains(userContent, "执行了文件读取和代码编写，完成了排序算法实现。") {
 		t.Error("user content should contain LLM summary")
 	}
-	// 最后 3 个块应保留
 	if !strings.Contains(userContent, "Block 3: third iteration") {
 		t.Error("user content should contain kept block 3")
 	}
@@ -243,7 +236,6 @@ func TestEmergencyCompressMessages_KeepLastN(t *testing.T) {
 	if !strings.Contains(userContent, "Block 5: fifth iteration") {
 		t.Error("user content should contain kept block 5")
 	}
-	// 被总结的块不应出现原始内容
 	if strings.Contains(userContent, "Block 1: first iteration") || strings.Contains(userContent, "Block 2: second iteration") {
 		t.Error("user content should NOT contain summarized blocks raw content")
 	}
@@ -251,9 +243,6 @@ func TestEmergencyCompressMessages_KeepLastN(t *testing.T) {
 
 // ─── TestEmergencyCompressMessages_FewBlocks ────────────────────────────────
 
-// keepLastN 未被超过时的两种形态：没有任何 T&P 块（整段 assistant 内容保底成块）、
-// 以及块数刚好小于 keepLastN。两者钉的都是同一条分支——"全部保留、一次 LLM 都不调"，
-// 所以合成一张表（原先是两个独立用例，断言互为子集）。
 func TestEmergencyCompressMessages_FewBlocks(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -273,9 +262,7 @@ func TestEmergencyCompressMessages_FewBlocks(t *testing.T) {
 				{Role: llm.RoleAssistant, Content: "I will do it."},
 				{Role: llm.RoleTool, ToolName: "run_bash", Content: strings.Repeat("z", 5000)},
 			},
-			originalInput: "do something",
-			// 阈值给足：低于重建文本自身体积会触发第 7 步强制截断，
-			// 把保底块从尾部切掉，这一行想钉的是"块被提取并保留"（强制截断由 OverBudget 用例负责）。
+			originalInput:    "do something",
 			threshold:        10000,
 			wantExtracted:    1,
 			wantKept:         1,
@@ -307,7 +294,6 @@ func TestEmergencyCompressMessages_FewBlocks(t *testing.T) {
 				},
 			}
 
-			// keepLastN=3：块数 <= 3，不应产生任何 LLM 调用
 			newMessages, stats := EmergencyCompressMessages(context.Background(), tt.messages, tt.originalInput, tt.threshold, mock, "mock-agent", 3)
 
 			if len(newMessages) != 2 {
@@ -370,7 +356,6 @@ func TestEmergencyCompressMessages_LLMFailure(t *testing.T) {
 	if stats.SummarizedByLLM {
 		t.Error("expected SummarizedByLLM=false after LLM failure")
 	}
-	// 降级应使用截断拼接
 	userContent := newMessages[1].Content
 	if !strings.Contains(userContent, "Block 4") && !strings.Contains(userContent, "Block 5") {
 		t.Error("user content should still contain kept blocks after LLM failure fallback")
@@ -399,11 +384,9 @@ func TestEmergencyCompressMessages_OverBudget(t *testing.T) {
 		},
 	}
 
-	// maxTokens 设得很小，强制触发二次截断
 	threshold := 20
 	newMessages, stats := EmergencyCompressMessages(context.Background(), messages, "task", threshold, mock, "mock-agent", 3)
 
-	// 压缩后 token 应 <= threshold
 	compressedTokens := EstimateMessagesTokens(newMessages)
 	if compressedTokens > threshold {
 		t.Errorf("expected compressedTokens (%d) <= threshold (%d), got %d", compressedTokens, threshold, compressedTokens)
@@ -424,7 +407,6 @@ func TestEmergencyCompressMessages_OriginalInputFromMessages(t *testing.T) {
 
 	mock := &mockEmergencyLLM{}
 
-	// originalInput 为空，应从 messages 中提取
 	newMessages, stats := EmergencyCompressMessages(context.Background(), messages, "", 100, mock, "mock-agent", 3)
 
 	if len(newMessages) != 2 {

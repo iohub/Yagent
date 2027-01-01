@@ -1,12 +1,6 @@
 package messaging
 
-// publisher_trace_test.go — 设计文档 §7 #8 的闸门：Event.TraceID 不再是一个死字段。
 //
-// 坐标统一在 publish 这一个落点盖章（与 delegation_id 同处），所以这里钉三件事：
-//   ① SetTraceID 之后，任何 Publish 口发出去的事件都带同一个 trace_id；
-//   ② ForDelegation 出来的视图（子 Agent 循环用的那份）继承同一个 core 的 trace
-//      —— trace 是 task 级、不是委派级；
-//   ③ 没绑过（遥测 off）时 TraceID 保持零值，事件与改动前逐字节一致。
 
 import (
 	"context"
@@ -14,7 +8,6 @@ import (
 	"testing"
 )
 
-// traceCaptureConsumer 记下收到的每一条事件（Types 为 nil 时订阅全部）。
 type traceCaptureConsumer struct {
 	mu  sync.Mutex
 	got []*Event
@@ -46,7 +39,6 @@ func TestPublisher_SetTraceIDStampsEveryEvent(t *testing.T) {
 	if err := p.Publish("info", "hi", "director"); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
-	// 两个发布口必须一致（PublishWithMetadata 也是同一个落点）。
 	if err := p.PublishWithMetadata("tool_call_result", "ok", "director", map[string]interface{}{"step": 1}); err != nil {
 		t.Fatalf("PublishWithMetadata: %v", err)
 	}
@@ -59,7 +51,6 @@ func TestPublisher_SetTraceIDStampsEveryEvent(t *testing.T) {
 	}
 }
 
-// trace 是 task 级的：ForDelegation 视图共享同一个 core，所以绑定要"穿透"到所有视图。
 func TestPublisher_DelegationViewInheritsTraceID(t *testing.T) {
 	d := NewMessageDispatcher(64)
 	defer d.Shutdown()
@@ -83,7 +74,6 @@ func TestPublisher_DelegationViewInheritsTraceID(t *testing.T) {
 	}
 }
 
-// 遥测 off（TraceID 返回空串）时一切照旧：不盖章、不擦掉已绑的值。
 func TestPublisher_UnboundTraceIDStaysEmpty(t *testing.T) {
 	d := NewMessageDispatcher(64)
 	defer d.Shutdown()
@@ -99,7 +89,6 @@ func TestPublisher_UnboundTraceIDStaysEmpty(t *testing.T) {
 		t.Errorf("未绑定时 TraceID = %q, want 空串", got)
 	}
 
-	// 空值不覆盖已有值：先绑一次，再传空串，事件仍带着原 trace。
 	p.SetTraceID("trace-keep")
 	p.SetTraceID("")
 	if err := p.Publish("info", "still traced", "director"); err != nil {

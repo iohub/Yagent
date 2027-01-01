@@ -1,9 +1,6 @@
 package http
 
-// task_steer_test.go — /api/steer_task 的对外契约。
 //
-// 与 task_pause_test.go 同一个判据：每个拒绝都必须是真的拒绝。把"任务不存在"
-// "ctx 上没有邮箱"回成 200，客户端就会以为转向已经排上队，而实际上那句话没人读。
 
 import (
 	"bytes"
@@ -19,8 +16,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// steerTestRouter 只挂这一条路由：整套 setupRoutes 会连带 /ws（要 melody 实例），
-// 而这条用例要钉的只是 handler 自己的分支。
 func steerTestRouter(tm *TaskManager) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	s := &Server{taskManager: tm}
@@ -42,13 +37,11 @@ func postSteerBody(t *testing.T, r *gin.Engine, body map[string]interface{}) *ht
 	return w
 }
 
-// steerTestTask 造一条走 NewTaskContext 的运行中任务（ctx 上有闸门与邮箱）。
 func steerTestTask(t *testing.T, tm *TaskManager, id string, withMailbox bool) *Task {
 	t.Helper()
 	ctx, cancel := NewTaskContext(0)
 	t.Cleanup(cancel)
 	if !withMailbox {
-		// 绕过 NewTaskContext 的旧路径：ctx 上什么都没挂。
 		ctx = t.Context()
 	}
 	task := &Task{
@@ -126,7 +119,6 @@ func TestSteerTaskRejectsWhatItCannotDo(t *testing.T) {
 		})
 	}
 
-	// 被拒绝的那些请求一条都不许进邮箱。
 	task, ok := tm.GetTask("with-mailbox")
 	if !ok {
 		t.Fatal("夹具里的任务不见了")

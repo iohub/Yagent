@@ -10,10 +10,6 @@ import (
 	"yagent/internal/plasma"
 )
 
-// report.json 是**可变快照**（grade 会升降）：它的形态由 store.go 落盘、由
-// `Store.ReadReport` 读回，两侧必须同一个 struct。本文件钉住读回侧的三条：
-// 读得出来 / 缺失是哨兵而非"空报告" / 坏 JSON 不 panic。
-
 const reportHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 func seedReport(t *testing.T, dir, body string) {
@@ -58,7 +54,6 @@ func TestReadReportRoundTrip(t *testing.T) {
 	if fails := rec.Outcomes.Failed(); len(fails) != 1 || fails[0].FixtureID != "f1" {
 		t.Errorf("Failed() = %+v, want 只有 f1", fails)
 	}
-	// 诊断文本只走 Report.Text 一份实现：面板与 CLI 说同一句话。
 	text := rec.Text()
 	for _, want := range []string{"PLS-501", "结构夹具失败", "交付为空"} {
 		if !strings.Contains(text, want) {
@@ -67,8 +62,6 @@ func TestReadReportRoundTrip(t *testing.T) {
 	}
 }
 
-// 缺文件必须是 ErrNoReport 哨兵：调用方据此说"没有快照"，
-// 而不是把一次读失败说成"编译没发射诊断"（两种情况的修法完全不同）。
 func TestReadReportMissingIsSentinel(t *testing.T) {
 	_, err := plasma.NewStore(t.TempDir()).ReadReport("coding", reportHash)
 	if !errors.Is(err, plasma.ErrNoReport) {
@@ -76,8 +69,6 @@ func TestReadReportMissingIsSentinel(t *testing.T) {
 	}
 }
 
-// 坏 JSON 要报错而不是返回空报告：空报告会被渲染成"没有诊断"，把磁盘被改过
-// 这件事整段藏起来。
 func TestReadReportMalformed(t *testing.T) {
 	dir := t.TempDir()
 	seedReport(t, dir, `{"grade": `)

@@ -12,8 +12,6 @@ import (
 	"yagent/internal/skills"
 )
 
-// assistantWithSkills 造一个只装了技能注册表的 Yagent（零值足够：
-// TUI 的技能路径只问 Skills()/MCPServers()）。
 func assistantWithSkills(t *testing.T, dirs ...string) *app.Yagent {
 	t.Helper()
 	registry, _ := skills.Load(dirs)
@@ -42,8 +40,6 @@ func skillDirWith(t *testing.T, name, body string) string {
 	return dir
 }
 
-// 手打 `/name args` + Enter 直接执行技能：今天的实现要求先让补全弹出来再按 Tab。
-// 断言落在提交的任务正文上（eventType=user_message），而不是"没报错"。
 func TestTUI_SlashSkillRunsFromTypedText(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "demo"), 0o755); err != nil {
@@ -56,7 +52,6 @@ func TestTUI_SlashSkillRunsFromTypedText(t *testing.T) {
 	m := chromeTestModel(t, 100, 30)
 	m.projectDir = t.TempDir()
 	m.assistant = assistantWithSkills(t, dir)
-	// submitTaskWithContent 会 AddTask；零值 model 的 taskManager 是 nil（测试不走真实任务）。
 	m.taskManager = http.NewTaskManager(nil, time.Minute)
 
 	m.processCommand("/demo 看看这个 diff")
@@ -81,7 +76,6 @@ func TestTUI_SlashSkillRunsFromTypedText(t *testing.T) {
 	}
 }
 
-// 首 token 不是已加载技能时照旧搜索（回归保护：别把 / 前缀的搜索语义吃掉）。
 func TestTUI_SlashUnknownFallsBackToSearch(t *testing.T) {
 	dir := skillDirWith(t, "demo", "# Demo\nbody")
 	m := chromeTestModel(t, 100, 30)
@@ -98,7 +92,6 @@ func TestTUI_SlashUnknownFallsBackToSearch(t *testing.T) {
 	}
 }
 
-// 内置命令与技能撞名时内置命令胜，且只 warn 一次（补全每敲一个字都会重建）。
 func TestCompletionItemsAreKinded(t *testing.T) {
 	dir := skillDirWith(t, "history", "# History\n用户自写的同名技能")
 	writeSkillFile(t, dir, "demo", "# Demo\nbody")
@@ -125,7 +118,6 @@ func TestCompletionItemsAreKinded(t *testing.T) {
 		t.Error("撞名没有 warn")
 	}
 
-	// 技能行必须带 kind 与描述：界面靠它们分栏。
 	items = skillCompletionItems(m.assistant.Skills(), "", warned)
 	seenSkill := false
 	for _, item := range items {
@@ -144,7 +136,6 @@ func TestCompletionItemsAreKinded(t *testing.T) {
 	}
 }
 
-// 拆分规则：只有首个 token 精确命中才算技能，参数是其余文本。
 func TestSplitSlashSkill(t *testing.T) {
 	cases := []struct {
 		in, name, args string
@@ -163,8 +154,6 @@ func TestSplitSlashSkill(t *testing.T) {
 	}
 }
 
-// /skills 与 /mcp 必须显式列进斜杠分支：不列的话它们是"搜字符串 skills"，
-// 界面上什么都不会发生（根 AGENTS.md §11 坑 17 的同族）。
 func TestSlashSkillsAndMCPOpenDialogs(t *testing.T) {
 	m := chromeTestModel(t, 100, 30)
 	m.assistant = &app.Yagent{}
@@ -181,10 +170,6 @@ func TestSlashSkillsAndMCPOpenDialogs(t *testing.T) {
 	}
 }
 
-// 信息面板必须退得出去。model 的按键分发只认类型 switch 里逐个列出的对话框，
-// /skills 与 /mcp 曾经不在其中 —— 症状是"进了面板就出不来"：Esc 漏给编辑模式
-// （顺手把输入框切到 NORMAL），覆盖层却还压在屏幕上。现在按 components.InfoPanel
-// 认领，所以每一把键都归面板自己。
 func TestInfoDialogsCloseOnEsc(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -201,7 +186,6 @@ func TestInfoDialogsCloseOnEsc(t *testing.T) {
 			t.Fatalf("%s: 面板没打开（%d 层）", tc.name, m.dialogStack.Len())
 		}
 
-		// 无关按键既不该关掉面板，也不该漏给编辑模式。
 		updated, _ := m.Update(keyMsgFor("x"))
 		got := updated.(*model)
 		if got.dialogStack.Len() != 1 {
@@ -216,15 +200,12 @@ func TestInfoDialogsCloseOnEsc(t *testing.T) {
 		if got.dialogStack.Len() != 0 {
 			t.Errorf("%s: Esc 没能关掉面板，还剩 %d 层", tc.name, got.dialogStack.Len())
 		}
-		// 一把键只做一件事：关掉面板，不顺手切换编辑模式。
 		if got.commandMode {
 			t.Errorf("%s: 关面板的 Esc 同时把编辑模式切走了", tc.name)
 		}
 	}
 }
 
-// 信息面板打开时 taskCompleteMsg 必须照常透传（TUI 硬约束 2）：
-// 被吞掉的表现是界面永久"运行中"且最终答案不落地。
 func TestTaskCompletePassesThroughInfoDialogs(t *testing.T) {
 	for _, open := range []func(*model){
 		func(m *model) { m.processCommand("/skills") },

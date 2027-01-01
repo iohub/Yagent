@@ -16,7 +16,6 @@ func TestEngine_DispatchesByIdentityNotCallOrder(t *testing.T) {
 		"repo":     {Fixed(TextResponse("from-repo"))},
 	})
 	ctx := context.Background()
-	// 先 repo 后 director：全局序号会错位，按身份不会。
 	got1, _ := e.GenerateContent(ctx, sysMsg("You are the Repo-Agent. x"), nil, nil)
 	got2, _ := e.GenerateContent(ctx, sysMsg("You are the **Director**. x"), nil, nil)
 	if got1.Choices[0].Content != "from-repo" || got2.Choices[0].Content != "from-director" {
@@ -33,12 +32,10 @@ func TestEngine_HonoursContext(t *testing.T) {
 	}
 }
 
-// 脚本必须能在锁外回看引擎记录，否则 sync.Mutex 不可重入会自锁死。
 func TestEngine_StepRunsOutsideLock(t *testing.T) {
 	var e *Engine
 	e = NewWithResolver(func([]llm.Message) string { return "a" }, map[string][]Step{
 		"a": {func(msgs []llm.Message, _ []llm.ToolDef) *llm.Response {
-			// 在步骤里回看记录：锁内执行会在这里死锁。
 			_ = e.CallsFor("a")
 			return TextResponse("ok")
 		}},
@@ -51,7 +48,6 @@ func TestEngine_StepRunsOutsideLock(t *testing.T) {
 	}
 }
 
-// 固定身份：生成式 Agent 的 prompt 首行不可预测，嗅探必然落 unknown。
 func TestEngine_FixedIdentity(t *testing.T) {
 	e := NewForIdentity("auditor", []Step{Fixed(TextResponse("fixed"))})
 	got, _ := e.GenerateContent(context.Background(), sysMsg("完全认不出的 prompt"), nil, nil)
@@ -60,18 +56,15 @@ func TestEngine_FixedIdentity(t *testing.T) {
 	}
 }
 
-// AgentName 归一化后命中脚本时优先于嗅探（CallOptions.AgentName 的用途）。
 func TestEngine_AgentNameBeatsSniffing(t *testing.T) {
 	e := New(map[string][]Step{
 		"repo": {Fixed(TextResponse("by-name"))},
 	})
-	// prompt 会嗅探成 director，但 AgentName 是 Repo-Agent → 归一化命中 "repo"
 	got, _ := e.GenerateContent(context.Background(),
 		sysMsg("You are the **Director**. x"), nil, &llm.CallOptions{AgentName: "Repo-Agent"})
 	if got.Choices[0].Content != "by-name" {
 		t.Errorf("AgentName 没压过嗅探: %q", got.Choices[0].Content)
 	}
-	// 没有对应脚本时回到嗅探，不该把调用扔进空脚本。
 	e2 := New(map[string][]Step{"director": {Fixed(TextResponse("by-sniff"))}})
 	got2, _ := e2.GenerateContent(context.Background(),
 		sysMsg("You are the **Director**. x"), nil, &llm.CallOptions{AgentName: "DevOps-Agent"})

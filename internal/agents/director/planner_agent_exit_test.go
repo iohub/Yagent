@@ -1,13 +1,6 @@
 package director
 
-// planner_agent_exit_test.go — Director 的终止判据必须看**执行成败**，不看工具名。
 //
-// 与子 Agent 那一侧同一个缺陷：commitPlannerToolCall 只读 `tc.Function.Name == "agent_exit"`
-// 就 writeComplete(StopKindAgentExit) 并返回 "agent_exit"，于是 p.cfg.Tools.Call 的 err
-// （明明已经在手）被丢掉，一次参数校验失败的收尾变成
-// PlanResult{Text: "Task completed successfully", StopReason: "agent_exit"} —— 账本上
-// 任务成功了，实际那条 Error 只是被当成结果交回了模型。
-// 修复后：err != nil 走该文件既有的普通工具错误路径（回执交模型、继续下一轮）。
 
 import (
 	"context"
@@ -21,15 +14,11 @@ import (
 	"yagent/internal/thinklink"
 )
 
-// flakyAgentExitTools 是让 agent_exit **第一次**报错的 ToolRunner。
-// 不复用 planner_test.go 里的 fakePlannerTools.err：那份 err 对所有工具一律生效，
-// 于是"失败后仍能正常收尾"这一半永远测不出来。
-// state 非 nil 时模拟门面 Tools 包装闭包的委派检测语义（Run 开头会把 HasDelegated 归零，
-// 所以想让散文收尾走 plain_text 出口，必须在本次 Run 里真的委派过一次）。
 type flakyAgentExitTools struct {
 	state   *RunState
 	calls   []fakeToolCall
-	failFor int // 前 N 次 agent_exit 报错，之后成功
+	failFor int
+
 	results map[string]string
 }
 
@@ -52,10 +41,6 @@ func (t *flakyAgentExitTools) Call(_ context.Context, name, argsJSON, callID str
 	return t.results[name], nil
 }
 
-// newJournalPlanner 与 newTestPlanner 同形，但多挂一份真实 rollout writer：
-// writeComplete 只在 writer 可用时才落账（planner_rollout.go 的 j.enabled()），
-// 而"有没有写 complete"正是本组用例要直接观察的东西。
-// writer 由 Planner.Run 的 defer 关闭，测试里不许再关一次。
 func newJournalPlanner(maxSteps int, state *RunState, eng *fakePlannerLLM, tools ToolRunner, w *memory.RolloutWriter) *Planner {
 	return NewPlanner(PlannerConfig{
 		LLM:        eng,
@@ -86,9 +71,6 @@ func readDirectorStopReason(t *testing.T, path string) memory.RolloutInfo {
 	return info
 }
 
-// TestPlanner_AgentExitError_DoesNotWriteComplete 失败的 agent_exit 不许 writeComplete
-// (StopKindAgentExit)、不许返回 "agent_exit"、不许交回 "Task completed successfully"。
-// 模型第二次拿到的是那条 Error 回执，于是能改成散文收尾 —— 收尾原因必须是 plain_text。
 func TestPlanner_AgentExitError_DoesNotWriteComplete(t *testing.T) {
 	w, path := newExitTestWriter(t, "task-exit-err")
 
@@ -97,7 +79,8 @@ func TestPlanner_AgentExitError_DoesNotWriteComplete(t *testing.T) {
 		{resp: toolCallResp("call-2", "delegate_coding", `{"task":"keep going"}`)},
 		{resp: textResp("FINAL_ANSWER")},
 	}}
-	state := newState(false) // Run 开头会归零，这里必须是"本轮还没委派"
+	state := newState(false)
+
 	tools := &flakyAgentExitTools{
 		state:   state,
 		failFor: 1,
@@ -112,7 +95,6 @@ func TestPlanner_AgentExitError_DoesNotWriteComplete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run() error = %v, want nil（失败的收尾只是普通工具错误）", err)
 	}
-	// 失败的那一次不许终止：模型还得再问两次（一次真委派、一次散文收尾）。
 	if len(eng.requests) != 3 {
 		t.Fatalf("LLM calls = %d, want 3: 失败的 agent_exit 被当成收尾（或被提醒拖满），循环没按预期继续", len(eng.requests))
 	}
@@ -129,7 +111,6 @@ func TestPlanner_AgentExitError_DoesNotWriteComplete(t *testing.T) {
 		t.Errorf("tool calls = %+v, want agent_exit 之后继续干活", tools.calls)
 	}
 
-	// 失败事实必须回到模型手里：第二轮请求里的 tool 回执就是那条 Error。
 	var toolMsg string
 	for _, m := range eng.requests[1] {
 		if m.Role == llm.RoleTool {
@@ -140,7 +121,6 @@ func TestPlanner_AgentExitError_DoesNotWriteComplete(t *testing.T) {
 		t.Errorf("第二轮的 tool 回执 = %q, want 带上 agent_exit 的错误", toolMsg)
 	}
 
-	// rollout 侧：complete 记的是 plain_text，不是 agent_exit。
 	info := readDirectorStopReason(t, path)
 	if info.StopReason == "agent_exit" {
 		t.Errorf("rollout StopReason = %q, want plain_text（writeComplete 被失败的收尾冒领了）", info.StopReason)
@@ -150,8 +130,6 @@ func TestPlanner_AgentExitError_DoesNotWriteComplete(t *testing.T) {
 	}
 }
 
-// TestPlanner_AgentExitSuccess_WritesCompleteAndStops 反向夹具：合法 agent_exit 必须
-// **照旧**当步收尾。没有这条，"agent_exit 永不收尾"也能让上一条用例变绿。
 func TestPlanner_AgentExitSuccess_WritesCompleteAndStops(t *testing.T) {
 	w, path := newExitTestWriter(t, "task-exit-ok")
 

@@ -8,10 +8,6 @@ import (
 	"testing"
 )
 
-// search_replace_in_file 的行尾契约。read_file 现在把 CRLF 文件的 \r 原样交回，
-// 模型照抄是正确行为，所以编辑侧必须兜住"抄的时候丢了 \r"这一种情况，
-// 同时**不许**把混合行尾的文件整体重写成另一种行尾。
-
 func editResult(t *testing.T, tool *ReplaceBlockTool, params map[string]interface{}) map[string]interface{} {
 	t.Helper()
 	res, err := tool.ExecuteReplaceBlock(context.Background(), params)
@@ -40,7 +36,6 @@ func editError(t *testing.T, m map[string]interface{}) string {
 	return s
 }
 
-// prepare 写一个文件并返回工具与相对路径。
 func prepare(t *testing.T, name string, data []byte) (*ReplaceBlockTool, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -59,7 +54,6 @@ func readBack(t *testing.T, dir, name string) string {
 	return string(b)
 }
 
-// 一致 CRLF 的文件 + 丢了 \r 的多行 old_string：回退必须命中，并把行尾原样还回去。
 func TestApplyReplace_CRLFFallbackMatchesAndRestoresEndings(t *testing.T) {
 	tool, rel := prepare(t, "crlf.txt", []byte("one\r\ntwo\r\nthree\r\n"))
 	dir := tool.workingDir
@@ -81,8 +75,6 @@ func TestApplyReplace_CRLFFallbackMatchesAndRestoresEndings(t *testing.T) {
 	}
 }
 
-// 精确命中不等于行尾安全：单行 old_string 一定命中，而多行 LF 的 new_string
-// 直接插进 CRLF 文件就造出混合行尾。这条钉的是 crlf-applied 那一支。
 func TestApplyReplace_ExactMatchStillKeepsFileUniformCRLF(t *testing.T) {
 	tool, rel := prepare(t, "crlf.txt", []byte("one\r\ntwo\r\nthree\r\n"))
 
@@ -106,8 +98,6 @@ func TestApplyReplace_ExactMatchStillKeepsFileUniformCRLF(t *testing.T) {
 	}
 }
 
-// 模型照抄 read_file 输出时 old_string 会带 \r —— 那走的是精确匹配，
-// 不该出现 line_endings 字段（回执形状变了会让上游困惑）。
 func TestApplyReplace_CRLFWithVerbatimOldStringUsesExactPath(t *testing.T) {
 	tool, rel := prepare(t, "crlf.txt", []byte("one\r\ntwo\r\n"))
 
@@ -127,8 +117,6 @@ func TestApplyReplace_CRLFWithVerbatimOldStringUsesExactPath(t *testing.T) {
 	}
 }
 
-// 混合行尾：宁可失败，也不许静默把整个文件的行尾改成一种。
-// 夹具用 "two\r\nthree" —— 模型以为全篇 CRLF 时就会这么抄，而文件里那一处是 LF。
 func TestApplyReplace_MixedEndingsRefuseWithoutRewriting(t *testing.T) {
 	original := "one\r\ntwo\nthree\r\n"
 	tool, rel := prepare(t, "mixed.txt", []byte(original))
@@ -147,8 +135,6 @@ func TestApplyReplace_MixedEndingsRefuseWithoutRewriting(t *testing.T) {
 	}
 }
 
-// LF 文件必须完全走原来的路径：回退一旦无条件生效，
-// 它会把整个 LF 文件重写成 CRLF —— 那是一条会静默炸掉全仓 diff 的改动。
 func TestApplyReplace_LFFilesUnaffectedByFallback(t *testing.T) {
 	tool, rel := prepare(t, "lf.txt", []byte("one\ntwo\nthree\n"))
 
@@ -172,9 +158,6 @@ func TestApplyReplace_LFFilesUnaffectedByFallback(t *testing.T) {
 	}
 }
 
-// 回退不放宽唯一性：归一化之后出现两次照样要报。
-// 夹具用 "x\ny" —— 它在 CRLF 文件里精确匹配不上（所以一定走回退），
-// 归一化后却出现两次（所以必须被唯一性拦下）。
 func TestApplyReplace_CRLFFallbackStillRequiresUniqueMatch(t *testing.T) {
 	original := "x\r\ny\r\nx\r\ny\r\n"
 	tool, rel := prepare(t, "crlf.txt", []byte(original))
@@ -196,7 +179,6 @@ func TestApplyReplace_CRLFFallbackStillRequiresUniqueMatch(t *testing.T) {
 	}
 }
 
-// 单元级：纯 LF 文件、没命中 → 只报"没找到"，不许扯上行尾。
 func TestApplyReplace_ExactMissOnPlainFileDoesNotMentionEndings(t *testing.T) {
 	got, endings, msg := applyReplace("a\nb\n", "zzz", "y")
 	if got != "" || endings != "" {

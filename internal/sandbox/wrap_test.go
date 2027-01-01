@@ -9,13 +9,10 @@ import (
 	"yagent/internal/config"
 )
 
-// defaultSandboxCfg 拿到包外 config 的缺省值，方便用例只改自己关心的那个键。
 func defaultSandboxCfg() config.SandboxConfig {
 	return config.DefaultSandboxConfig()
 }
 
-// setSandboxConfigForTest 写全局 [tools.sandbox] 并在用例结束时还原缺省。
-// 配置与探针缓存都是进程级状态，所以本包测试一律不 t.Parallel。
 func setSandboxConfigForTest(t *testing.T, c config.SandboxConfig) {
 	t.Helper()
 	config.SetGlobalSandbox(c, config.SandboxPresence{Enabled: true})
@@ -24,8 +21,6 @@ func setSandboxConfigForTest(t *testing.T, c config.SandboxConfig) {
 	})
 }
 
-// 探针报 TierNone 且 min_tier 缺省（os）时必须 fail-closed：返回带探针原因与
-// [tools.sandbox] min_tier 逃生门提示的 error，且不去动 cmd.Path/Args。
 func TestWrapFailsClosedWhenProbeFails(t *testing.T) {
 	setSandboxConfigForTest(t, defaultSandboxCfg())
 	restore := setProbeForTest(func() ProbeResult {
@@ -55,7 +50,6 @@ func TestWrapFailsClosedWhenProbeFails(t *testing.T) {
 	}
 }
 
-// min_tier = "none" 是唯一的显式降级闸门：不包进程（Path/Args 原样），但 env 仍要清洗。
 func TestWrapMinTierNoneSkipsSandbox(t *testing.T) {
 	cfg := defaultSandboxCfg()
 	cfg.MinTier = config.SandboxMinTierNone
@@ -76,7 +70,6 @@ func TestWrapMinTierNoneSkipsSandbox(t *testing.T) {
 	}
 }
 
-// enabled = false 时只做 env 清洗：进程不包，但 API key 照样不能泄给 bash -c。
 func TestWrapDisabledOnlyScrubsEnv(t *testing.T) {
 	cfg := defaultSandboxCfg()
 	cfg.Enabled = false
@@ -102,8 +95,6 @@ func TestWrapDisabledOnlyScrubsEnv(t *testing.T) {
 	}
 }
 
-// env_passthrough 里的名字从 os.Environ() 抄回；白名单外的秘密一个都不留；
-// 基集顺序不变（同一份 env 每次清洗结果一致）。
 func TestScrubEnvKeepsWhitelistAndPassthrough(t *testing.T) {
 	t.Setenv("YAGENT_TEST_PASS", "from-os")
 
@@ -139,8 +130,6 @@ func TestScrubEnvKeepsWhitelistAndPassthrough(t *testing.T) {
 	}
 }
 
-// 策略本身不合法（这里故意给空 Workspace）也要以 error 的形式回到调用方，
-// 不能带着一份"不知道放行哪儿"的策略去起进程。
 func TestWrapRejectsInvalidPolicy(t *testing.T) {
 	setSandboxConfigForTest(t, defaultSandboxCfg())
 	restore := setProbeForTest(func() ProbeResult { return ProbeResult{Tier: TierOS} })
@@ -156,8 +145,6 @@ func TestWrapRejectsInvalidPolicy(t *testing.T) {
 	}
 }
 
-// 探针结果进程内只算一次（sync.Once + atomic.Value 缓存）：每条 run_bash 都 fork
-// 一次 sandbox-exec 是浪费。
 func TestProbeCachesResult(t *testing.T) {
 	calls := 0
 	restore := setProbeForTest(func() ProbeResult {
@@ -177,7 +164,6 @@ func TestProbeCachesResult(t *testing.T) {
 	}
 }
 
-// 空 Reason 也要能拼出可读的 error（否则用户只看到 "sandbox unavailable: "）。
 func TestProbeReasonFallsBack(t *testing.T) {
 	if got := probeReason(ProbeResult{Tier: TierNone}); !strings.Contains(got, "none") {
 		t.Errorf("空 Reason 时应回落到带 tier 的说明，got %q", got)
