@@ -12,10 +12,19 @@ import (
 // 分组版斜杠补全面板的闸门。核心是**行数契约**：renderSkillSuggestions 画出来的行数
 // 必须等于 editorBlockHeight 算出来的行数，差一行 viewport 就抖（AGENTS.md 硬约束 3）。
 
+// panelGroupCmd / panelGroupSkill / panelHintBar 是组头与提示条在**英文**下的文案。
+// 组标题和底部提示现在走 i18n 目录（tui_completion.go 里的 trText），所以这里的断言
+// 必须跟 testLang 钉住的语言对齐；本包的宽度类断言一向以英文文案为基准，这里继续钉英文。
+const (
+	panelGroupCmd   = "◆ Commands"
+	panelGroupSkill = "◇ Skills"
+	panelHintBarEN  = "Esc close   ⏎ select   Tab switch"
+)
+
 var (
 	panelCmdFixtures = []completionItem{
-		{name: "resume", kind: completionCmd, desc: "恢复会话"},
-		{name: "history", kind: completionCmd, desc: "浏览历史任务"},
+		{name: "resume", kind: completionCmd, desc: "Resume a session"},
+		{name: "history", kind: completionCmd, desc: "Browse task history"},
 		{name: "rs", kind: completionCmd}, // 空 desc：不许留尾随空格
 	}
 	panelSkillFixtures = []completionItem{
@@ -54,7 +63,8 @@ func countRenderedGroupHeaders(panel string) int {
 }
 
 // panelGroupLines 把面板拆成"组头 + 该组条目行"，用于按组断言列对齐。
-// 返回的键是组名（"◆ 命令" / "◇ 技能"），值是去掉组头的条目行。
+// 返回的键是组名（panelGroupCmd / panelGroupSkill，英文文案见上面的常量），
+// 值是去掉组头的条目行。
 func panelGroupLines(t *testing.T, panel string) map[string][]string {
 	t.Helper()
 	rows := map[string][]string{}
@@ -64,10 +74,10 @@ func panelGroupLines(t *testing.T, panel string) map[string][]string {
 		text := strings.TrimLeft(line, " ")
 		switch {
 		case strings.HasPrefix(text, "◆"):
-			current = "◆ 命令"
+			current = panelGroupCmd
 			rows[current] = nil
 		case strings.HasPrefix(text, "◇"):
-			current = "◇ 技能"
+			current = panelGroupSkill
 			rows[current] = nil
 		case i == len(lines)-1:
 			current = "" // 末行是操作提示，不属于任何组
@@ -83,21 +93,22 @@ func panelGroupLines(t *testing.T, panel string) map[string][]string {
 // TestCompletionPanel_ExactLayout 钉住目标外观本身：缩进 4、组头补满分隔线、
 // 名字补齐到组内最长、说明前恰好一个间隔、选中行光标 ▶、末行键帽提示。
 func TestCompletionPanel_ExactLayout(t *testing.T) {
+	testLang(t) // 组标题与提示条走 i18n 目录，断言的是英文那一档
 	const width = 40
 	m := panelTestModel(t, width, append(append([]completionItem{}, panelCmdFixtures...), panelSkillFixtures...)...)
 
 	panel := m.renderSkillSuggestions()
 	lines := completionPanelLines(panel)
-	dashes := strings.Repeat("─", width-completionIndent-lipgloss.Width("◆ 命令")-1)
+	dashes := strings.Repeat("─", width-completionIndent-lipgloss.Width(panelGroupCmd)-1)
 
 	want := []string{
-		"    ◆ 命令 " + dashes,
-		"    ▶ resume  恢复会话",
-		"      history 浏览历史任务",
+		"    " + panelGroupCmd + " " + dashes,
+		"    ▶ resume  Resume a session",
+		"      history Browse task history",
 		"      rs",
-		"    ◇ 技能 " + strings.Repeat("─", width-completionIndent-lipgloss.Width("◇ 技能")-1),
+		"    " + panelGroupSkill + " " + strings.Repeat("─", width-completionIndent-lipgloss.Width(panelGroupSkill)-1),
 		"      pdf-split 按页拆分 PDF",
-		"Esc 关闭   ⏎ 选择   Tab 切换",
+		panelHintBarEN,
 	}
 	if dashes == "" {
 		t.Fatal("夹具宽度 40 下组头必须补满分隔线，算出的线数是空的")
@@ -126,6 +137,7 @@ func TestCompletionPanel_ExactLayout(t *testing.T) {
 // editorBlockHeight 为面板加的那些行，必须与 renderSkillSuggestions 真正输出的行数一致。
 // 覆盖只有命令、只有技能、两者都有、交错、两者都为空五种组合 × 从窄到宽的终端。
 func TestSkillSuggestionHeightMatchesRenderedLines(t *testing.T) {
+	testLang(t)
 	vars := []struct {
 		name        string
 		items       []completionItem
@@ -137,9 +149,9 @@ func TestSkillSuggestionHeightMatchesRenderedLines(t *testing.T) {
 		{"cmd+skill", append(append([]completionItem{}, panelCmdFixtures...), panelSkillFixtures...), 2},
 		// 交错：数据层顺序不是"命令在前"时也要分成两组、组头各一行。
 		{"interleaved", []completionItem{
-			{name: "resume", kind: completionCmd, desc: "恢复会话"},
+			{name: "resume", kind: completionCmd, desc: "Resume a session"},
 			{name: "pdf-split", kind: completionSkill, desc: "按页拆分 PDF"},
-			{name: "history", kind: completionCmd, desc: "浏览历史任务"},
+			{name: "history", kind: completionCmd, desc: "Browse task history"},
 		}, 2},
 	}
 
@@ -186,8 +198,9 @@ func TestSkillSuggestionHeightMatchesRenderedLines(t *testing.T) {
 }
 
 // TestCompletionPanel_GroupHeadersAppearByKind 空组不渲染组头：
-// 输入 `/h` 只剩命令时不该冒出一个空的"◇ 技能"，反之同理。
+// 输入 `/h` 只剩命令时不该冒出一个空的"◇ 技能"组头，反之同理。
 func TestCompletionPanel_GroupHeadersAppearByKind(t *testing.T) {
+	testLang(t)
 	tests := []struct {
 		name    string
 		items   []completionItem
@@ -203,10 +216,10 @@ func TestCompletionPanel_GroupHeadersAppearByKind(t *testing.T) {
 		m := panelTestModel(t, 60, tc.items...)
 		panel := stripANSI(m.renderSkillSuggestions())
 
-		if got := strings.Contains(panel, "◆ 命令"); got != tc.hasCmd {
+		if got := strings.Contains(panel, panelGroupCmd); got != tc.hasCmd {
 			t.Errorf("%s: 出现命令组头 = %v, want %v\n%s", tc.name, got, tc.hasCmd, panel)
 		}
-		if got := strings.Contains(panel, "◇ 技能"); got != tc.hasDash {
+		if got := strings.Contains(panel, panelGroupSkill); got != tc.hasDash {
 			t.Errorf("%s: 出现技能组头 = %v, want %v\n%s", tc.name, got, tc.hasDash, panel)
 		}
 	}
@@ -224,6 +237,7 @@ func TestCompletionPanel_GroupHeadersAppearByKind(t *testing.T) {
 // TestCompletionPanel_DescColumnAligned 同组内说明列必须从同一列起：
 // 名字补齐到组内最长名，再加一个间隔 —— 这是"分组版"取代角标后唯一的对齐来源。
 func TestCompletionPanel_DescColumnAligned(t *testing.T) {
+	testLang(t)
 	m := panelTestModel(t, 80, append(append([]completionItem{}, panelCmdFixtures...), panelSkillFixtures...)...)
 	groups := panelGroupLines(t, m.renderSkillSuggestions())
 
@@ -233,8 +247,8 @@ func TestCompletionPanel_DescColumnAligned(t *testing.T) {
 		group string
 		items []completionItem
 	}{
-		{"◆ 命令", panelCmdFixtures},
-		{"◇ 技能", panelSkillFixtures},
+		{panelGroupCmd, panelCmdFixtures},
+		{panelGroupSkill, panelSkillFixtures},
 	} {
 		longest := 0
 		for _, item := range tc.items {
@@ -247,7 +261,7 @@ func TestCompletionPanel_DescColumnAligned(t *testing.T) {
 
 	for group, rows := range groups {
 		for _, item := range func() []completionItem {
-			if group == "◇ 技能" {
+			if group == panelGroupSkill {
 				return panelSkillFixtures
 			}
 			return panelCmdFixtures
@@ -287,6 +301,7 @@ func TestCompletionPanel_DescColumnAligned(t *testing.T) {
 // 缩进、光标与名字之间的裸空格、行尾补白都得涂上 236（与侧栏横带同一套判据）。
 // 组头则必须完全没有底色 —— 带子铺到标题上是另一种噪声。
 func TestCompletionPanel_SelectedRowBandIsContinuous(t *testing.T) {
+	testLang(t)
 	seq := sgrParams(t, lipgloss.NewStyle().Background(completionTokens.Surface), "48;")
 	m := panelTestModel(t, 60, append(append([]completionItem{}, panelCmdFixtures...), panelSkillFixtures...)...)
 	m.skillSuggestionIdx = 1 // history：光标列之外的片段最多，最容易露出没涂色的缝
@@ -328,6 +343,7 @@ func TestCompletionPanel_SelectedRowBandIsContinuous(t *testing.T) {
 // TestCompletionPanel_SelectionUsesGlobalIndex m.skillSuggestionIdx 是
 // m.skillSuggestions 的全局下标（Tab 按它取模循环）；分组只改呈现，不能改选中的含义。
 func TestCompletionPanel_SelectionUsesGlobalIndex(t *testing.T) {
+	testLang(t)
 	items := append(append([]completionItem{}, panelCmdFixtures...), panelSkillFixtures...)
 	m := panelTestModel(t, 60, items...)
 
@@ -361,6 +377,7 @@ func TestCompletionPanel_SelectionUsesGlobalIndex(t *testing.T) {
 // TestCompletionPanel_NarrowTerminalTruncatesDesc 窄终端下说明按显示宽度截断加 …，
 // 不许把 CJK 双宽字符切一半（半截 rune 会污染下一列）、更不许折行改行数。
 func TestCompletionPanel_NarrowTerminalTruncatesDesc(t *testing.T) {
+	testLang(t)
 	items := []completionItem{
 		{name: "resume", kind: completionCmd, desc: "恢复会话，接着上一次的任务继续跑"},
 		{name: "pdf-split", kind: completionSkill, desc: "按页拆分 PDF，并把每一页回传给调用方"},
@@ -387,7 +404,7 @@ func TestCompletionPanel_NarrowTerminalTruncatesDesc(t *testing.T) {
 	// w=20：技能组名字列宽 9，说明只剩 4 列预算 —— 必须截断并留省略号。
 	m := panelTestModel(t, 20, items...)
 	rows := panelGroupLines(t, m.renderSkillSuggestions())
-	skillRow := rows["◇ 技能"][0]
+	skillRow := rows[panelGroupSkill][0]
 	if strings.Contains(skillRow, "按页拆分 PDF") {
 		t.Errorf("w=20 不该塞得下整条说明：%q", skillRow)
 	}
@@ -401,7 +418,7 @@ func TestCompletionPanel_NarrowTerminalTruncatesDesc(t *testing.T) {
 	m = panelTestModel(t, 12, items...)
 	m.skillSuggestionIdx = 1
 	rows = panelGroupLines(t, m.renderSkillSuggestions())
-	cmdRow := rows["◆ 命令"][0]
+	cmdRow := rows[panelGroupCmd][0]
 	if strings.Contains(cmdRow, "恢复") || strings.Contains(cmdRow, "…") {
 		t.Errorf("w=12 放不下说明，就该整段不写：%q", cmdRow)
 	}
@@ -446,6 +463,7 @@ func TestCompletionPanel_SelectedRowTextIsReadable(t *testing.T) {
 // TestCompletionPanel_ZeroTermWidthDoesNotPanic termWidth 未就绪（0/负数）时
 // 面板仍要产出与高度公式一致的行数，且不算出负宽度。
 func TestCompletionPanel_ZeroTermWidthDoesNotPanic(t *testing.T) {
+	testLang(t)
 	for _, w := range []int{0, -40, 1, 5} {
 		m := chromeTestModel(t, 80, 40)
 		m.termWidth = w

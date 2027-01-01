@@ -97,6 +97,22 @@ type translations struct {
 	AskCustomOption     string
 	AskFallbackQuestion string
 	AskEmptyAnswer      string
+	// 斜杠补全面板（tui_completion.go）：内置命令描述、两组组标题、底部操作提示
+	SlashCmdDescHistory       string
+	SlashCmdDescResume        string
+	SlashCmdDescRs            string
+	SlashCmdDescPause         string
+	SlashCmdDescContinue      string
+	SlashCmdDescSkills        string
+	SlashCmdDescMcp           string
+	SlashCmdDescPlasma        string
+	SlashCmdDescProposals     string
+	SlashCmdDescProfile       string
+	CompletionGroupCmdLabel   string
+	CompletionGroupSkillLabel string
+	CompletionHintClose       string
+	CompletionHintSelect      string
+	CompletionHintSwitch      string
 }
 
 var langMap = map[Language]translations{
@@ -190,6 +206,22 @@ var langMap = map[Language]translations{
 		AskCustomOption:       "自由输入…",
 		AskFallbackQuestion:   "需要你做一个决定",
 		AskEmptyAnswer:        "答案不能为空：写点什么，或按 esc 取消",
+		// 斜杠补全面板：中文字面量必须与改动前逐字节一致（老的硬编码文案就是这些）
+		SlashCmdDescHistory:       "浏览历史任务",
+		SlashCmdDescResume:        "恢复会话",
+		SlashCmdDescRs:            "恢复会话（简写）",
+		SlashCmdDescPause:         "暂停当前任务",
+		SlashCmdDescContinue:      "继续当前任务",
+		SlashCmdDescSkills:        "列出已加载的技能",
+		SlashCmdDescMcp:           "查看 MCP server 状态",
+		SlashCmdDescPlasma:        "plasma agent 账目（list/explain/promote）",
+		SlashCmdDescProposals:     "内建 Agent prompt 提案（show/approve/reject）",
+		SlashCmdDescProfile:       "切换 config 档（重启生效）",
+		CompletionGroupCmdLabel:   "◆ 命令",
+		CompletionGroupSkillLabel: "◇ 技能",
+		CompletionHintClose:       "Esc 关闭",
+		CompletionHintSelect:      "⏎ 选择",
+		CompletionHintSwitch:      "Tab 切换",
 	},
 	LangEnglish: {
 		Title:                            "Yagent AI Assistant",
@@ -281,6 +313,22 @@ var langMap = map[Language]translations{
 		AskCustomOption:       "Custom input…",
 		AskFallbackQuestion:   "A decision is needed",
 		AskEmptyAnswer:        "Answer cannot be empty: type something, or press esc to cancel",
+		// 斜杠补全面板
+		SlashCmdDescHistory:       "Browse task history",
+		SlashCmdDescResume:        "Resume a session",
+		SlashCmdDescRs:            "Resume a session (alias)",
+		SlashCmdDescPause:         "Pause the current task",
+		SlashCmdDescContinue:      "Continue the current task",
+		SlashCmdDescSkills:        "List loaded skills",
+		SlashCmdDescMcp:           "Show MCP server status",
+		SlashCmdDescPlasma:        "plasma agent ledger (list/explain/promote)",
+		SlashCmdDescProposals:     "Built-in agent prompt proposals (show/approve/reject)",
+		SlashCmdDescProfile:       "Switch config profile (takes effect after restart)",
+		CompletionGroupCmdLabel:   "◆ Commands",
+		CompletionGroupSkillLabel: "◇ Skills",
+		CompletionHintClose:       "Esc close",
+		CompletionHintSelect:      "⏎ select",
+		CompletionHintSwitch:      "Tab switch",
 	},
 }
 
@@ -299,6 +347,22 @@ func InitLangManager() {
 	if langManager == nil {
 		langManager = NewLanguageManager()
 	}
+}
+
+// trText 是 langManager 的 nil 安全外壳，给包级渲染路径用。
+//
+// langManager.GetText 是值接收者方法：langManager 为 nil 时解引用 currentLang 直接 panic。
+// 补全列表组装（skillCompletionItems）与组头渲染（completionGroupHeader）都是包级函数，
+// 单测可以根本不走 InitLangManager 就调到它们（见 slash_skill_test.go），所以调用点
+// 一律走这里，别直接调 langManager.GetText。
+//
+// 没初始化时退回默认语言（英文，与 NewLanguageManager 同一取向），并且仍然走 GetText ——
+// 缺键的 [Missing translation: key] 语义保持一致，不会静默变成空串。
+func trText(key string) string {
+	if langManager != nil {
+		return langManager.GetText(key)
+	}
+	return NewLanguageManager().GetText(key)
 }
 
 func (lm *LanguageManager) SetLanguage(lang Language) {
@@ -454,6 +518,36 @@ func (lm *LanguageManager) GetText(key string) string {
 		return translations.AskFallbackQuestion
 	case "AskEmptyAnswer":
 		return translations.AskEmptyAnswer
+	case "SlashCmdDescHistory":
+		return translations.SlashCmdDescHistory
+	case "SlashCmdDescResume":
+		return translations.SlashCmdDescResume
+	case "SlashCmdDescRs":
+		return translations.SlashCmdDescRs
+	case "SlashCmdDescPause":
+		return translations.SlashCmdDescPause
+	case "SlashCmdDescContinue":
+		return translations.SlashCmdDescContinue
+	case "SlashCmdDescSkills":
+		return translations.SlashCmdDescSkills
+	case "SlashCmdDescMcp":
+		return translations.SlashCmdDescMcp
+	case "SlashCmdDescPlasma":
+		return translations.SlashCmdDescPlasma
+	case "SlashCmdDescProposals":
+		return translations.SlashCmdDescProposals
+	case "SlashCmdDescProfile":
+		return translations.SlashCmdDescProfile
+	case "CompletionGroupCmdLabel":
+		return translations.CompletionGroupCmdLabel
+	case "CompletionGroupSkillLabel":
+		return translations.CompletionGroupSkillLabel
+	case "CompletionHintClose":
+		return translations.CompletionHintClose
+	case "CompletionHintSelect":
+		return translations.CompletionHintSelect
+	case "CompletionHintSwitch":
+		return translations.CompletionHintSwitch
 	default:
 		return fmt.Sprintf("[Missing translation: %s]", key)
 	}

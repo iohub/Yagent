@@ -640,8 +640,8 @@ func TestView_ExactHeightWithPanels(t *testing.T) {
 		{"slash-completion", func(m *model) {
 			m.skillAutoComplete = true
 			m.skillSuggestions = []completionItem{
-				{name: "resume", kind: completionCmd, desc: "恢复会话"},
-				{name: "history", kind: completionCmd, desc: "浏览历史任务"},
+				{name: "resume", kind: completionCmd, desc: "Resume a session"},
+				{name: "history", kind: completionCmd, desc: "Browse task history"},
 				{name: "pdf-split", kind: completionSkill, desc: "按页拆分 PDF"},
 			}
 		}},

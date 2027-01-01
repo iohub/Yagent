@@ -28,20 +28,24 @@ type completionItem struct {
 
 // slashBuiltins 是 `/` 前缀认的内置命令（显示顺序即此序）。
 // 必须与应用命令逐条对上：斜杠前缀默认是搜索，不在这里列出来的命令会变成搜字符串。
+//
+// 第二列是 i18n 键而不是字面文案：补全面板要跟着 TUI 当前语言走（英文是默认语言，
+// 老版本这里写死中文，英文界面下整个面板都是中文）。键在 skillCompletionItems 里
+// 用 trText 解析，目录里缺一条就会渲染出 [Missing translation: …]。
 var slashBuiltins = []struct {
-	name string
-	desc string
+	name    string
+	descKey string
 }{
-	{"history", "浏览历史任务"},
-	{"resume", "恢复会话"},
-	{"rs", "恢复会话（简写）"},
-	{"pause", "暂停当前任务"},
-	{"continue", "继续当前任务"},
-	{"skills", "列出已加载的技能"},
-	{"mcp", "查看 MCP server 状态"},
-	{"plasma", "plasma agent 账目（list/explain/promote）"},
-	{"proposals", "内建 Agent prompt 提案（show/approve/reject）"},
-	{"profile", "切换 config 档（重启生效）"},
+	{"history", "SlashCmdDescHistory"},
+	{"resume", "SlashCmdDescResume"},
+	{"rs", "SlashCmdDescRs"},
+	{"pause", "SlashCmdDescPause"},
+	{"continue", "SlashCmdDescContinue"},
+	{"skills", "SlashCmdDescSkills"},
+	{"mcp", "SlashCmdDescMcp"},
+	{"plasma", "SlashCmdDescPlasma"},
+	{"proposals", "SlashCmdDescProposals"},
+	{"profile", "SlashCmdDescProfile"},
 }
 
 // skillCompletionItems 组装斜杠补全列表：内置命令在前，技能在后。
@@ -53,7 +57,7 @@ func skillCompletionItems(registry *skills.Registry, query string, warned map[st
 	for _, b := range slashBuiltins {
 		builtins[b.name] = true
 		if hasPrefixIgnoreCase(b.name, query) {
-			items = append(items, completionItem{name: b.name, kind: completionCmd, desc: b.desc})
+			items = append(items, completionItem{name: b.name, kind: completionCmd, desc: trText(b.descKey)})
 		}
 	}
 	if registry == nil {
@@ -167,7 +171,8 @@ type completionGroup struct {
 }
 
 // skillCompletionGroups 把补全列表按 kind 分成两组，命令在前、技能在后；**空组不出现**
-// —— 输入 `/h` 只剩 history 时不该冒出一个空的"◇ 技能"标题。
+// —— 输入 `/h` 只剩 history 时不该冒出一个空的技能组标题（`CompletionGroupSkillLabel`，
+// 英文界面下是 "◇ Skills"）。
 // 组内保持 m.skillSuggestions 的原始顺序（数据层已经是命令在前、技能在后）。
 func skillCompletionGroups(items []completionItem) []completionGroup {
 	var cmdRows, skillRows []completionRow
@@ -216,14 +221,17 @@ func (m *model) completionBandWidth() int {
 // completionGroupHeader 渲染组头 `◆ 命令 ─────…`。分隔线吃掉剩下的宽度；
 // 窄屏放不下线时只留标题（宁可不补线，也不能让 strings.Repeat 收到负宽度），
 // 连标题都放不下时按显示宽度截断 —— 组头折成两行就等于 footer 少算一行，整屏抖。
+//
+// 组标题走 i18n 目录（英文是 "◆ Commands"/"◇ Skills"），所以分隔线宽度必须
+// 按**当前语言**渲染出的标题重新算 —— 这里写死中文宽度会在英文界面下差几格。
 func completionGroupHeader(kind completionKind, band int) string {
 	var style lipgloss.Style
 	var label string
 	switch kind {
 	case completionSkill:
-		style, label = completionGroupSkillStyle, "◇ 技能"
+		style, label = completionGroupSkillStyle, trText("CompletionGroupSkillLabel")
 	default:
-		style, label = completionGroupCmdStyle, "◆ 命令"
+		style, label = completionGroupCmdStyle, trText("CompletionGroupCmdLabel")
 	}
 
 	head := style.Render(truncateCells(label, band))
@@ -313,13 +321,22 @@ func completionItemRow(row completionRow, nameCol, band int, selected bool) stri
 	return strings.Join(pieces, "")
 }
 
-// completionHintItems 是面板底部的操作提示。**顺序就是优先级**：提示条放不进时
+// completionHintItemsLocalized 是面板底部的操作提示。**顺序就是优先级**：提示条放不进时
 // 从尾部整段丢弃，所以"怎么关掉这一屏"必须写在第一段（旧顺序把它放最后，
 // 窄终端上恰好把最丢不起的一条丢掉）。
-var completionHintItems = []string{"Esc 关闭", "⏎ 选择", "Tab 切换"}
+//
+// 文案跟当前语言走，所以每次渲染现取而不是包级变量缓存 —— 缓存在切语言后会留在旧语言上。
+// 三个元素恒为三条：少一条就是面板少一段提示，行数契约本身不受影响。
+func completionHintItemsLocalized() []string {
+	return []string{
+		trText("CompletionHintClose"),
+		trText("CompletionHintSelect"),
+		trText("CompletionHintSwitch"),
+	}
+}
 
 // completionHintBar 渲染提示行。宽度不够时从尾部整段丢弃（与 renderHintBar 同一取向）：
 // 少一个提示只是信息少了，折成两行则是 footer 行数与 computeFooterHeight 对不上。
 func completionHintBar(band int) string {
-	return common.HintBarItems(completionHintItems, "   ", band)
+	return common.HintBarItems(completionHintItemsLocalized(), "   ", band)
 }
