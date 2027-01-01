@@ -15,14 +15,14 @@ import (
 	"yagent/internal/toolspec"
 )
 
-// Surface 是一个 Agent 在一次运行中的工具面：
-//   - 按画像解析出该当有的工具并构造适配器（取代 5 个 lookupToolFunc switch）；
-//   - 承载 deferred schema 状态：Cold 工具只在目录里出现 name+Brief，
-//     模型调 load_tool（或被我们兜底 teach 一次）后才带完整参数声明；
-//   - materialize 是 append-only 的，绝不回收，避免工具列表来回抖动。
+// Surface is an Agent's tool surface for one run:
+//   - resolves the tools the profile should have and builds their adapters (replacing 5 lookupToolFunc switches);
+//   - holds deferred schema state: a Cold tool appears in the catalog as name+Brief only,
+//     and gets its full parameter declaration after the model calls load_tool (or we teach it once as a fallback);
+//   - materialize is append-only and never revokes, so the tool list does not flicker.
 //
-// 每步都要重新取 Defs()：这是 deferred 生效的前提，也顺带修掉了
-// "本回合注册的 Custom Agent 要到下一回合才可见"的老限制。
+// Defs() must be re-read on every step: that is what makes deferred work, and it also removes
+// the old limitation that "a Custom Agent registered in this turn only becomes visible next turn".
 type Surface struct {
 	mu sync.Mutex
 
@@ -31,26 +31,26 @@ type Surface struct {
 	opts     SurfaceOptions
 	adapters map[string]*Adapter
 	tiers    map[string]toolspec.Frequency
-	// advertised 是缓存的完整声明列表；materialize/Add 之后失效。
+	// advertised is the cached full declaration list; invalidated after materialize/Add.
 	advertised []llm.ToolDef
 	catalog    string
-	// materialized 记录已取回完整 schema 的 Cold 工具。
+	// materialized records the Cold tools whose full schema has been fetched.
 	materialized map[string]bool
 	skipped      []toolspec.SkippedTool
-	// ptcCatalog 是"允许被 PTC 脚本回调"的规格目录（Callers 含 CallerProgrammatic），
-	// manifest 的唯一来源。只登记资格，可见性（冷工具是否已取回）在 PTCManifest 里判。
+	// ptcCatalog is the spec catalog "allowed to be called back from PTC scripts" (Callers contains CallerProgrammatic),
+	// the single source of the manifest. It only records eligibility; visibility (whether a cold tool was fetched) is decided in PTCManifest.
 	ptcCatalog map[string]toolspec.PTCatalogEntry
 }
 
-// SurfaceOptions 控制 deferred 行为。Deferred=false 时所有工具一律带完整声明，
-// 相当于把本次重构的行为退回历史，是留給排障的开关。
+// SurfaceOptions controls deferred behaviour. With Deferred=false every tool carries its full declaration,
+// which reverts this refactor to the historic behaviour and is the switch left for troubleshooting.
 type SurfaceOptions struct {
 	Deferred     bool
 	BudgetTokens int
 }
 
-// NewSurface 按画像与依赖构造工具面。deps 里的能力缺失不会报错：
-// 对应工具会被跳过并记进 Skipped()，由装配自检汇总打印。
+// NewSurface builds the tool surface from the profile and dependencies. Missing deps capabilities do not error:
+// the affected tools are skipped and recorded in Skipped(), which the assembly self-check prints.
 func NewSurface(profile toolspec.Profile, deps *toolspec.Deps, opts SurfaceOptions) *Surface {
 	if deps == nil {
 		deps = &toolspec.Deps{AgentName: profile.Agent}
@@ -64,41 +64,41 @@ func NewSurface(profile toolspec.Profile, deps *toolspec.Deps, opts SurfaceOptio
 		materialized: make(map[string]bool),
 		ptcCatalog:   make(map[string]toolspec.PTCatalogEntry),
 	}
-	// deferred 的开关归 Surface 所有：调用方（或测试探针）预填的这两个字段不能被
-	// 当成"已开启"，否则 opts.Deferred=false 也关不干净。
+	// The deferred switch belongs to Surface: the two fields a caller (or a test probe) pre-fills must not
+	// be treated as "already on", otherwise opts.Deferred=false would not turn it off cleanly.
 	if opts.Deferred {
-		// load_tool 的执行器就是 Surface 自己；必须在 Match 之前挂上，
-		// 否则它的 Available 判定会把自己排除掉。
+		// The executor of load_tool is Surface itself; it must be attached before Match,
+		// otherwise its Available check excludes itself.
 		deps.LoadTool = s.executeLoadTool
 		deps.DeferSchemas = true
 	} else {
 		deps.LoadTool = nil
 		deps.DeferSchemas = false
 	}
-	// PTC 端口也是 Surface 自己（与 deps.LoadTool 同形）：必须在 rebuild() 之前挂上，
-	// 否则六个 ptc_* 工具的 Available（ptcAvailable 先看 d.PTC 是否 nil）会把它们全判否。
-	// [tools.ptc] 没开时明确置 nil —— 调用方预填的端口不能越权打开 PTC。
+	// The PTC port is Surface itself too (same shape as deps.LoadTool): it must be attached before rebuild(),
+	// otherwise the Available checks of the six ptc_* tools (ptcAvailable looks at whether d.PTC is nil) all say no.
+	// With [tools.ptc] off it is explicitly set to nil — a pre-filled port must not enable PTC by itself.
 	if config.GlobalPTC().Enabled {
 		deps.PTC = s
 	} else {
 		deps.PTC = nil
 	}
 	s.rebuild()
-	// 漏斗第一档（只加埋点，不改装配）：装配完才判得出这次 PTC 落在 disabled / unavailable /
-	// exposed 哪一档 —— 没开、开了但前置条件不满足、还是模型真的看得到 ptc_run，三种情况
-	// 对"采纳率低"的解释完全不同，指标不拆开就没法区分。
+	// Funnel stage one (metrics only, no assembly change): only after assembly can we tell whether PTC was disabled / unavailable /
+	// exposed — off, on but preconditions unmet, or the model really sees ptc_run: the three cases explain "low adoption"
+	// completely differently, and the metric cannot distinguish them unless split.
 	telemetry.RecordPTCSurface(s.ptcStage(), profile.Agent)
 	return s
 }
 
-// ptcStage 把这次装配在 PTC 漏斗上的位置归一成三档之一：
-//   - disabled：   [tools.ptc].enabled = false（上一段已把 deps.PTC 置 nil，六个工具全被判否）；
-//   - unavailable：enabled 但前置条件不满足（python3 不在 PATH / 脚本根不可用），六个工具
-//     一起进了 Skipped()；
-//   - exposed：    enabled 且 ptc_run 真的在工具面上。
+// ptcStage normalizes where this assembly sits in the PTC funnel into one of three stages:
+//   - disabled:    [tools.ptc].enabled = false (the previous step set deps.PTC to nil, so all six tools are rejected);
+//   - unavailable: enabled but a precondition is unmet (python3 not on PATH / script root unusable), so all six tools
+//     went to Skipped() together;
+//   - exposed:     enabled and ptc_run really is on the tool surface.
 //
-// 只读 s.adapters：本方法只由 NewSurface 在构造收尾调用，此刻没有并发读者，不为一次
-// 计数去拷一份 Names()（那要分配 + 排序）。
+// Reads only s.adapters: NewSurface calls it at construction time, so there are no concurrent readers; no need
+// to copy Names() (allocating + sorting) just for one count.
 func (s *Surface) ptcStage() string {
 	if !config.GlobalPTC().Enabled {
 		return telemetry.PTCStageDisabled
@@ -109,13 +109,13 @@ func (s *Surface) ptcStage() string {
 	return telemetry.PTCStageUnavailable
 }
 
-// NewSurfaceFromAdapters 组装一个只装给定适配器的工具面：不查注册表、不分 deferred
-// （opts 零值 ⇒ hidden() 恒 false ⇒ Lookup 一律 StateReady）。
+// NewSurfaceFromAdapters builds a tool surface holding only the given adapters: no registry lookup, no deferred
+// handling (zero opts => hidden() is always false => Lookup is always StateReady).
 //
-// 它存在的理由不是省事，而是**不让测试自带第二个载体**：执行循环问"这个工具有没有、
-// 只读吗、声明是什么"只能经 Surface 回答之后，测试也必须用 Surface 表达"这个 Agent
-// 有哪些工具"。C3 之前测试往 ExecutorConfig.Adapters 里塞、生产只填 Surface，于是
-// 并行谓词扫着一条生产永远为空的列表 —— 测试全绿而并行一次都没发生（设计稿 R1）。
+// It exists not for convenience but to **keep tests from carrying a second carrier**: once the execution loop
+// asks Surface "does this tool exist, is it read-only, what is its declaration", tests must express "which tools
+// this Agent has" through Surface too. Before C3 tests stuffed ExecutorConfig.Adapters while production only
+// filled Surface, so the parallel predicate scanned a list that was always empty in production — tests green, parallelism never happened (design R1).
 func NewSurfaceFromAdapters(agentDisplay string, adapters ...*Adapter) *Surface {
 	s := &Surface{
 		profile:      toolspec.Profile{Agent: agentDisplay},
@@ -135,8 +135,8 @@ func NewSurfaceFromAdapters(agentDisplay string, adapters ...*Adapter) *Surface 
 	return s
 }
 
-// rebuild 解析画像 → 评估可用性 → 构造适配器 → 计算档位与目录。
-// 落选的工具一律带原因记进 Skipped()，不做静默丢弃。
+// rebuild resolves the profile → evaluates availability → builds adapters → computes tiers and the catalog.
+// Every rejected tool is recorded in Skipped() with a reason; nothing is dropped silently.
 func (s *Surface) rebuild() {
 	specs := toolspec.MatchAll(s.profile, s.deps)
 	ordered := make([]string, 0, len(specs))
@@ -160,9 +160,9 @@ func (s *Surface) rebuild() {
 		ordered = append(ordered, spec.Name)
 	}
 
-	// 外部工具（MCP）走第二条通道：不进全局注册表，按画像矩阵过滤后追加。
-	// 画像是"谁能拿到外部能力"的唯一表达 —— 少了这道过滤，chat / browser 也会看到
-	// 第三方工具，而 §4.5 的矩阵正是那次评审物。
+	// External tools (MCP) go through a second channel: not in the global registry, filtered by the profile matrix and appended.
+	// The profile is the only expression of "who gets external capabilities" — without this filter, chat / browser would also see
+	// third-party tools, and the matrix in §4.5 is exactly what that review produced.
 	for _, spec := range s.deps.ExternalSpecs {
 		if spec == nil {
 			continue
@@ -192,15 +192,15 @@ func (s *Surface) rebuild() {
 		s.recordPTC(spec)
 		ordered = append(ordered, spec.Name)
 	}
-	// 统一挂 guard：历史上三处 appender 各自记得再调一次，漏一处就是一个不受
-	// 工作区边界检查的工具。集中构造之后这个坑不存在了。
+	// A guard is attached centrally: three appenders used to each remember to call it, and one miss produced
+	// a tool without the workspace boundary check. After centralizing construction that hole is gone.
 	SetGuardOnAdapters(adaptersFor(s.adapters, ordered), guardOf(s.deps))
 	s.applyBudget(ordered)
 	s.invalidate()
 }
 
-// applyBudget 在超出每步声明预算时，把 Warm 工具按声明体积从大到小降级成 Cold。
-// 只动 Warm：Hot 是显式选择，Cold 已经在目录里，流程控制类由 Validate() 挡住不许降级。
+// applyBudget downgrades Warm tools to Cold, largest declaration first, when the per-step declaration budget is exceeded.
+// Only Warm is touched: Hot is an explicit choice, Cold is already in the catalog, and Validate() blocks control-flow tools from degrading.
 func (s *Surface) applyBudget(ordered []string) {
 	if !s.opts.Deferred || s.opts.BudgetTokens <= 0 {
 		return
@@ -211,13 +211,13 @@ func (s *Surface) applyBudget(ordered []string) {
 		}
 		candidate := s.warmestLargest(ordered)
 		if candidate == "" {
-			return // 预算再紧也不能动 Hot：流程控制与元工具降级会让模型失去收尾能力
+			return // never touch Hot however tight the budget: degrading control flow or meta tools would leave the model unable to finish
 		}
 		s.tiers[candidate] = toolspec.Cold
 	}
 }
 
-// warmestLargest 返回当前仍为 Warm 且声明体积最大的工具名；没有候选时返回空串。
+// warmestLargest returns the name of the Warm tool with the largest declaration; empty string when there is nothing to pick.
 func (s *Surface) warmestLargest(ordered []string) string {
 	best, bestSize := "", -1
 	for _, name := range ordered {
@@ -231,7 +231,7 @@ func (s *Surface) warmestLargest(ordered []string) string {
 	return best
 }
 
-// declarationSize 是该工具完整声明的字节数。
+// declarationSize is the byte size of the tool's full declaration.
 func (s *Surface) declarationSize(name string) int {
 	ad, ok := s.adapters[name]
 	if !ok {
@@ -244,14 +244,14 @@ func (s *Surface) declarationSize(name string) int {
 	return len(data)
 }
 
-// estimatedTokens 估算将要发出的声明总量。
-// 用字节数近似而不是 tiktoken：这个数字只用来决定降级顺序，每步都要算，
-// 不值得为它引入 tokenizer 的 CPU 开销；误差对"谁先降级"的判断无影响。
+// estimatedTokens estimates the total declaration size that will be sent.
+// Byte count is used instead of tiktoken: the number only decides the downgrade order and is computed every step,
+// so the tokenizer CPU cost is not worth it; the error does not change "who degrades first".
 func (s *Surface) estimatedTokens(ordered []string) int {
 	total := 0
 	for _, name := range ordered {
 		if s.tiers[name] == toolspec.Cold && !s.materialized[name] {
-			total += len(name) + len(catalogBrief(s.adapters[name], name)) + 8 // 目录里一行
+			total += len(name) + len(catalogBrief(s.adapters[name], name)) + 8 // one line in the catalog
 			continue
 		}
 		total += s.declarationSize(name) / 4
@@ -264,7 +264,7 @@ func (s *Surface) invalidate() {
 	s.catalog = ""
 }
 
-// Defs 返回本步要发给模型的完整工具声明（按名排序，保持 provider 端前缀稳定）。
+// Defs returns the full tool declarations sent to the model this step (sorted by name, keeping the provider prefix stable).
 func (s *Surface) Defs() []llm.ToolDef {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -279,7 +279,7 @@ func (s *Surface) Defs() []llm.ToolDef {
 		}
 		defs = append(defs, ad.ToToolDef())
 	}
-	// 没有任何待取回的冷工具时，load_tool 只是噪音。
+	// With no cold tool pending, load_tool is just noise.
 	if _, pending := s.pendingCatalog(); !pending {
 		defs = dropToolByName(defs, "load_tool")
 	}
@@ -288,7 +288,7 @@ func (s *Surface) Defs() []llm.ToolDef {
 	return defs
 }
 
-// Catalog 是注入 system prompt 的冷工具目录；无冷工具时返回空串。
+// Catalog is the cold tool directory injected into the system prompt; empty string when there are no cold tools.
 func (s *Surface) Catalog() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -304,7 +304,7 @@ func (s *Surface) Catalog() string {
 	return s.catalog
 }
 
-// catalogLines 生成目录正文。目录只在有冷工具时才存在，此时 load_tool 也必须在场。
+// catalogLines generates the catalog body. The catalog exists only when there are cold tools, and then load_tool must be present.
 func (s *Surface) catalogLines() ([]string, bool) {
 	names, pending := s.pendingCatalog()
 	if !pending {
@@ -320,7 +320,7 @@ func (s *Surface) catalogLines() ([]string, bool) {
 	return lines, true
 }
 
-// pendingCatalog 返回还没取回 schema 的冷工具名（排序后）。
+// pendingCatalog returns the names of cold tools whose schema has not been fetched yet (sorted).
 func (s *Surface) pendingCatalog() ([]string, bool) {
 	if !s.opts.Deferred {
 		return nil, false
@@ -339,8 +339,8 @@ func (s *Surface) pendingCatalog() ([]string, bool) {
 	return names, true
 }
 
-// hidden 报告该工具此刻是否不该出现在完整声明里。
-// deferred 关闭时没有任何东西是隐藏的 —— 这个开关必须能整体退回历史行为。
+// hidden reports whether the tool should currently be absent from the full declarations.
+// With deferred off nothing is hidden — the switch must be able to revert the historic behaviour entirely.
 func (s *Surface) hidden(name string) bool {
 	if !s.opts.Deferred {
 		return false
@@ -352,19 +352,19 @@ func (s *Surface) hidden(name string) bool {
 	return s.tiers[name] == toolspec.Cold && !s.materialized[name]
 }
 
-// ToolState 是 Lookup 的三态结果。
+// ToolState is the three-state result of Lookup.
 type ToolState int
 
 const (
-	// StateReady：已带完整声明，正常执行。
+	// StateReady: full declaration present, executes normally.
 	StateReady ToolState = iota
-	// StateColdKnown：注册表里有、但模型还没取回 schema。
+	// StateColdKnown: in the registry, but the model has not fetched the schema yet.
 	StateColdKnown
-	// StateUnknown：这个 Agent 根本没有这个工具。
+	// StateUnknown: this Agent does not have this tool at all.
 	StateUnknown
 )
 
-// Lookup 按名取适配器与其可见性状态。执行循环据此决定"正常执行 / 先 teach 一次 / 报未找到"。
+// Lookup returns the adapter and visibility state by name. The execution loop decides "run / teach first / not found" from it.
 func (s *Surface) Lookup(name string) (*Adapter, ToolState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -378,8 +378,8 @@ func (s *Surface) Lookup(name string) (*Adapter, ToolState) {
 	return ad, StateReady
 }
 
-// Materialize 取回若干冷工具的完整 schema 并让它们从下一步起进入完整声明。
-// 返回给模型的文本包含每个工具的 name/description/parameters。
+// Materialize fetches the full schema of the given cold tools and makes them part of the full declarations from the next step.
+// The text returned to the model contains each tool's name/description/parameters.
 func (s *Surface) Materialize(names []string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -405,7 +405,7 @@ func (s *Surface) Materialize(names []string) (string, error) {
 			continue
 		}
 		if !s.hidden(name) {
-			// 已经在完整声明里了（非 Cold，或已取回过）：不再重复登记，只回一句提示。
+			// Already in the full declarations (not Cold, or already fetched): do not register again, just answer with a hint.
 			notDeferred = append(notDeferred, name)
 			continue
 		}
@@ -447,8 +447,8 @@ func (s *Surface) executeLoadTool(_ context.Context, params map[string]interface
 	return s.Materialize(names)
 }
 
-// Add 追加运行期注册的规格（Meta 设计的 Custom Agent 的 delegate_<name>）。
-// 追加后立即执行得到支持，且因为 Defs() 每步重算，同一回合的下一步就对模型可见。
+// Add appends a spec registered at runtime (the Meta-designed Custom Agent's delegate_<name>).
+// It is executable immediately after being appended, and because Defs() is recomputed every step, visible to the model on the next step of the same turn.
 func (s *Surface) Add(specs ...*toolspec.Spec) []toolspec.SkippedTool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -460,9 +460,9 @@ func (s *Surface) Add(specs ...*toolspec.Spec) []toolspec.SkippedTool {
 			continue
 		}
 		if s.adapters[spec.Name] != nil {
-			// 重复追加会悄悄换掉执行器（旧适配器仍可能被正在飞行的步骤引用）。
-			// 现在只有 Meta 注册路径可能走到这里，同名 Custom Agent 已被
-			// metaHandler.Register 拒绝，所以这层是防御性的：记录并忽略。
+			// A duplicate append would silently swap the executor (the old adapter may still be referenced by an in-flight step).
+			// Today only the Meta registration path can get here, and a same-name Custom Agent is already
+			// rejected by metaHandler.Register, so this is defensive: record and ignore.
 			skipped = append(skipped, toolspec.SkippedTool{Name: spec.Name, Reason: "同名工具已存在，忽略重复注册"})
 			continue
 		}
@@ -491,7 +491,7 @@ func (s *Surface) Add(specs ...*toolspec.Spec) []toolspec.SkippedTool {
 	return skipped
 }
 
-// Materialized 返回已取回 schema 的工具名（排序后），供 rollout 持久化。
+// Materialized returns the tool names whose schema was fetched (sorted), for rollout persistence.
 func (s *Surface) Materialized() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -505,7 +505,7 @@ func (s *Surface) Materialized() []string {
 	return out
 }
 
-// RestoreMaterialized 在 /resume 时恢复上次的取回记录，避免续跑重新付一遍 load_tool。
+// RestoreMaterialized restores the previous fetch record on /resume so a resumed run does not pay for load_tool again.
 func (s *Surface) RestoreMaterialized(names []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -521,14 +521,14 @@ func (s *Surface) RestoreMaterialized(names []string) {
 	}
 }
 
-// Skipped 返回因依赖缺失而没注册的工具及原因。
+// Skipped returns the tools not registered because a dependency was missing, with the reason.
 func (s *Surface) Skipped() []toolspec.SkippedTool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]toolspec.SkippedTool(nil), s.skipped...)
 }
 
-// Adapters 返回全部已构造的适配器（按名排序），供测试与目录展示对齐。
+// Adapters returns all built adapters (sorted by name), for tests and catalog display alignment.
 func (s *Surface) Adapters() []*Adapter {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -540,7 +540,7 @@ func (s *Surface) Adapters() []*Adapter {
 	return adaptersFor(s.adapters, names)
 }
 
-// Names 返回工具面里的全部工具名（排序后），golden 测试用。
+// Names returns every tool name on the surface (sorted), used by golden tests.
 func (s *Surface) Names() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -552,8 +552,8 @@ func (s *Surface) Names() []string {
 	return out
 }
 
-// Tier 报告某工具在当前档位下的实际频率档。deferred 关闭时一律是 Hot ——
-// 档位是 deferred 的概念，关掉后不存在"冷工具"。
+// Tier reports the actual frequency tier of a tool at the current setting. With deferred off everything is Hot —
+// tiers are a deferred concept, and with it off there is no "cold tool".
 func (s *Surface) Tier(name string) toolspec.Frequency {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -592,7 +592,7 @@ func dropToolByName(defs []llm.ToolDef, name string) []llm.ToolDef {
 	return out
 }
 
-// maxLoadToolNames 与 schemas.json 里 load_tool 的 maxItems 保持一致。
+// maxLoadToolNames matches maxItems for load_tool in schemas.json.
 const maxLoadToolNames = 8
 
 func schemaText(ad *Adapter, name string) string {
@@ -608,12 +608,12 @@ func schemaText(ad *Adapter, name string) string {
 	return string(data)
 }
 
-// catalogBrief 给冷工具目录里的一行简介。取值顺序：
-// 适配器自带的 Brief > 静态注册表 Brief > 描述首句。
+// catalogBrief is the one-line blurb for a cold tool in the catalog. Precedence:
+// the adapter's own Brief > the static registry Brief > the first sentence of the description.
 //
-// 为什么把适配器放最前：toolspec.Brief(name) 查的是静态注册表，
-// 动态工具（外部 MCP）在那里查不到 —— 顺序写反的话 Spec.Brief 对它们形同虚设，
-// 目录里会出现一行截断的英文描述。
+// Why the adapter comes first: toolspec.Brief(name) looks at the static registry, and
+// dynamic tools (external MCP) are not there — if the order were reversed Spec.Brief would be useless for them and
+// the catalog would show a truncated English description.
 func catalogBrief(ad *Adapter, name string) string {
 	if ad != nil {
 		if b := ad.Brief(); b != "" {
@@ -629,22 +629,22 @@ func catalogBrief(ad *Adapter, name string) string {
 	return truncateRunes(toolspec.FirstSentence(ad.Description()), 60)
 }
 
-// ---------- PTC 端口（toolspec.PTCPort） ----------
+// ---------- PTC port (toolspec.PTCPort) ----------
 
-// recordPTC 把"允许被 PTC 脚本回调"的规格登记进 ptcCatalog —— manifest 的唯一来源。
-// 调用方必须已持锁（rebuild 在构造期调用，Add 全程持锁）。
+// recordPTC registers the specs "allowed to be called back from PTC scripts" in ptcCatalog — the single source of the manifest.
+// The caller must already hold the lock (rebuild runs at construction, Add holds the lock throughout).
 //
-// 只收 Programmatic() 为真的：direct-only 的工具连条目都不该存在，否则 PTCCall 就得在
-// 一张更宽的 map 上再判一次资格，而漏判一次就是脚本能调 run_bash。Output 取 Inline.Output
-// 优先（动态规格自带），否则回落 schemas.json 的 output（静态规格）。
+// Only those with Programmatic() true are kept: a direct-only tool should not even have an entry, otherwise PTCCall would
+// have to re-check eligibility on a wider map, and one missed check would let a script call run_bash. Output takes Inline.Output
+// first (dynamic specs carry it), otherwise falls back to output in schemas.json (static specs).
 func (s *Surface) recordPTC(spec *toolspec.Spec) {
 	if !spec.Programmatic() {
 		return
 	}
 	out := ptcOutputSchema(spec)
 	if len(out) == 0 {
-		// Validate 已经保证 programmatic 工具必须有 output；这里再挡一次是为了不把
-		// "没有输出声明"的条目放进 manifest —— 脚本会照着空 schema 猜字段名。
+		// Validate already guarantees a programmatic tool has an output; this is a second check to keep
+		// entries "without an output declaration" out of the manifest — scripts would otherwise guess field names from an empty schema.
 		return
 	}
 	if s.ptcCatalog == nil {
@@ -666,11 +666,11 @@ func ptcOutputSchema(spec *toolspec.Spec) map[string]interface{} {
 	return out
 }
 
-// PTCManifest 返回此刻允许被 PTC 脚本调用的工具声明（按名排序）。
+// PTCManifest returns the tool declarations currently allowed to be called from PTC scripts (sorted by name).
 //
-// 只收 hidden(name)==false（= StateReady）的条目：冷工具还没取回 schema 就进 manifest，
-// 等于让脚本调用一个连参数都不知道的工具；而 PTC 脚本自己无权把冷工具"变热"
-// （那是模型 direct 调 load_tool 的事，PTCCall 里也不做 Materialize）。
+// Only entries with hidden(name)==false (= StateReady) are kept: putting a cold tool in the manifest before its schema
+// is fetched would let scripts call a tool whose arguments they do not know; and a PTC script may not make a cold tool "hot"
+// itself (that is the model's direct load_tool call, and PTCCall does not Materialize either).
 func (s *Surface) PTCManifest() []toolspec.PTCatalogEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -689,17 +689,17 @@ func (s *Surface) PTCManifest() []toolspec.PTCatalogEntry {
 	return out
 }
 
-// PTCCall 按名调用一个允许被脚本回调的工具。
+// PTCCall calls by name a tool that scripts are allowed to call back.
 //
-// 四道关，缺一不可：
-//  1. Lookup → 必须 StateReady：未知工具、以及 deferred 下还没取回 schema 的冷工具都拒；
-//  2. ptcCatalog 里有条目：Programmatic 资格的运行期复核（画像与外部规格都可能变）；
-//  3. 参数二次校验：required 齐全、未知键拒绝、基本类型匹配 schema —— 脚本是生成出来的，
-//     "拼错一个字段名被静默忽略"会得到一个拿着默认值跑出来的错误结论；
-//  4. Adapter.Call：guard.Check / RequestAuth → fn → json.Marshal。
+// Four gates, all required:
+//  1. Lookup → must be StateReady: unknown tools and cold tools whose schema is not fetched are rejected;
+//  2. an entry in ptcCatalog: a runtime re-check of Programmatic eligibility (profiles and external specs can change);
+//  3. a second argument check: required present, unknown keys rejected, basic types matching the schema — scripts are generated, and
+//     "a misspelled field silently ignored" yields a wrong conclusion reached with default values;
+//  4. Adapter.Call: guard.Check / RequestAuth → fn → json.Marshal.
 //
-// 返回的是工具结果本身；纯字符串结果包成 {"text": ...}（toolspec.Schema.Output 的
-// object 约定）—— 所有工具对生成代码都是同一种形状，不用猜"读出来的到底是不是 dict"。
+// The return is the tool result itself; plain string results are wrapped as {"text": ...} (the object
+// convention of toolspec.Schema.Output) — all tools look the same to generated code, with no guessing whether the result is a dict.
 func (s *Surface) PTCCall(ctx context.Context, name, argsJSON string) (interface{}, error) {
 	ad, state := s.Lookup(name)
 	if state != StateReady || ad == nil {
@@ -738,11 +738,11 @@ func (s *Surface) ptcEntry(name string) (toolspec.PTCatalogEntry, bool) {
 	return e, ok
 }
 
-// decodePTCArgs 解析并校验脚本传来的参数对象，返回归一化后的 map。
+// decodePTCArgs decodes and validates the argument object sent by the script, returning a normalized map.
 //
-// 用 json.Decoder + UseNumber：数字保持 json.Number，不经 float64 兜一圈
-// （大整数在 float64 里会失真，而 start_line 这类参数一旦变成 1.0000000000000002
-// 就会被类型校验拒掉）。required 齐全、未知键拒绝、基本类型匹配 schema。
+// json.Decoder + UseNumber keeps numbers as json.Number without a float64 round trip
+// (large integers lose precision in float64, and a parameter like start_line turning into 1.0000000000000002
+// would be rejected by the type check). Required present, unknown keys rejected, basic types matching the schema.
 func decodePTCArgs(argsJSON string, schema map[string]interface{}) (map[string]interface{}, error) {
 	trimmed := strings.TrimSpace(argsJSON)
 	if trimmed == "" {
@@ -780,7 +780,7 @@ func decodePTCArgs(argsJSON string, schema map[string]interface{}) (map[string]i
 	return obj, nil
 }
 
-// schemaRequired 取 parameters.required（缺失时为空）。
+// schemaRequired takes parameters.required (empty when missing).
 func schemaRequired(schema map[string]interface{}) []string {
 	raw, ok := schema["required"].([]interface{})
 	if !ok {
@@ -807,13 +807,13 @@ func ptcArgNames(props map[string]interface{}) string {
 	return strings.Join(names, ", ")
 }
 
-// checkPTCArgType 做"基本类型匹配"这一层：string / integer / number / boolean /
-// array / object。不深挖 items 与嵌套 required —— 那是被调工具自己的事，这里只拦
-// 住"明显传错了类型"（字符串当数字、数组当对象）。
+// "Basic type match": string / integer / number / boolean /
+// array / object. It does not dig into items or nested required — that is the callee's job; here we only catch
+// obviously wrong types (a string where a number is expected, an array where an object is expected).
 func checkPTCArgType(key string, val, prop interface{}) error {
 	spec, ok := prop.(map[string]interface{})
 	if !ok {
-		return nil // schema 没给对象形状：不猜
+		return nil // no object shape in the schema: do not guess
 	}
 	want, _ := spec["type"].(string)
 	if want == "" {
@@ -880,8 +880,8 @@ func stringSliceParam(params map[string]interface{}, key string) []string {
 	return out
 }
 
-// loadToolSpec 声明取回入口本身。它必须 Hot 且不可被降级，
-// 否则模型会连"怎么取回 schema"都得先取回。
+// loadToolSpec declares the fetch entry point itself. It must be Hot and non-degradable,
+// otherwise the model would have to fetch the schema just to learn "how to fetch a schema".
 func init() {
 	toolspec.MustRegister(toolspec.Spec{
 		Name:      "load_tool",

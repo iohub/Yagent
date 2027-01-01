@@ -9,13 +9,13 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// Token 面板的唯一口径与排版层。
+// The single source of truth and layout layer for the token panel.
 //
-// 侧栏 dashboard、底部面板、底部折叠三个表面都经由 buildTokenPanel 产出；
-// 数字只在 tokenSnapshot 里算一次，排版层不碰 model 上的任何计数器 —— 这是
-// 之前三个表面各自取数、同一个 "In" 给出两种口径的根因。
+// Three surfaces — the sidebar dashboard, the footer panel and the collapsed footer — all
+// go through buildTokenPanel; numbers are computed once in tokenSnapshot and the layout
+// layer never touches model counters — the root cause of one "In" meaning two different things.
 
-// 列网格：dot+name+gap+run+arrow+total+gap 固定，余量全部给 ⊕ CACHE 段。
+// Column grid: dot+name+gap+run+arrow+total+gap are fixed; the rest goes to the ⊕ CACHE column.
 const (
 	tokenColDot   = 2
 	tokenColName  = 9
@@ -24,34 +24,34 @@ const (
 	tokenColArrow = 3
 	tokenColTotal = 7
 	tokenColCache = 16
-	// tokenColsLeft = dot+name+gap+run+arrow+total+gap；inner=46 时余量正好是基准的 16 列。
+	// tokenColsLeft = dot+name+gap+run+arrow+total+gap; at inner=46 the remainder is the base 16 columns.
 	tokenColsLeft = tokenColDot + tokenColName + tokenColGap + tokenColRun + tokenColArrow + tokenColTotal + tokenColGap
 )
 
-// 宽度阶梯：低于门槛逐级去细节，高于门槛逐级补细节。inner=46（侧栏恒定）落在中间档。
+// Width steps: below a threshold details are dropped step by step, above it they are added back. inner=46 (the fixed sidebar) lands in the middle tier.
 const (
-	tokenNoBarBelow = 40 // 低于此宽度：计量条不带进度条
-	tokenHeaderFrom = 46 // 从此宽度起：显示列头
-	// tokenFlowFrom：从此宽度起 agent 按 46 列一段横排。
-	// 门槛与列头同值 —— 侧栏（inner 恒 46）就是这段几何的原点，
-	// 再宽也只是多排几段，不会因为把缓存列拉满而在 TOTAL 与 ⊕ 之间掏出几十列空白。
+	tokenNoBarBelow = 40 // below this width the meter carries no progress bar
+	tokenHeaderFrom = 46 // from this width on show the column header
+	// tokenFlowFrom: from this width on agents flow horizontally in 46-wide segments.
+	// Same threshold as the header — the sidebar (inner always 46) is the origin of this geometry,
+	// and going wider only packs more segments instead of leaving a gap between TOTAL and ⊕.
 	tokenFlowFrom       = 46
 	tokenMeterCells     = 10
 	tokenMeterCellsMid  = 16
 	tokenMeterCellsWide = 20
-	// 计量条格数的升档门槛（与上面的横条排布门槛无关，各自独立）
+	// Thresholds for the meter cell count (independent of the flow-layout thresholds above)
 	tokenMeterCellsMidFrom  = 60
 	tokenMeterCellsWideFrom = 90
 )
 
-// 高度阶梯的降级档位（每档只砍固定行里的一项；行数才是预算单位，行内裁剪不省行）。
+// Height degradation tiers (each tier drops one fixed row; row count is the budget unit).
 const (
-	tokenTierFull          = 0 // 完整
-	tokenTierNoHeader      = 1 // 砍列头
-	tokenTierNoSep         = 2 // 砍 agent 段前的分隔线
-	tokenTierCacheInline   = 3 // 砍 ⊕ 计量条，命中率内联进 Σ 行
-	tokenTierAgentsSummary = 4 // 全部 agent 折成一行 "┈ +N agents"
-	tokenTierNoSep1        = 5 // 砍标题后的分隔线：极限 3 行（标题 / Σ / ⛁）
+	tokenTierFull          = 0 // full
+	tokenTierNoHeader      = 1 // no column header
+	tokenTierNoSep         = 2 // no separator before the agent block
+	tokenTierCacheInline   = 3 // no ⊕ meter; hit rate inlined into the Σ row
+	tokenTierAgentsSummary = 4 // all agents folded into one "┈ +N agents" line
+	tokenTierNoSep1        = 5 // no separator after the title: 3 rows minimum (title / Σ / ⛁)
 	tokenTierLast          = tokenTierNoSep1
 )
 
@@ -68,8 +68,8 @@ var (
 	tokenHeaderStyle = lipgloss.NewStyle().Foreground(dashLabelFg).Bold(true)
 )
 
-// formatToken 把 token 数缩写成面板里显示的字符串。
-// m 档用 2 位小数：Σ 与 in 常常只差几个百分点，1 位小数会让两者印成同一个数。
+// formatToken abbreviates a token count into the string shown in the panel.
+// The m tier keeps 2 decimals: Σ and in often differ by a few percent, and 1 decimal would print both the same.
 func formatToken(n int64) string {
 	switch {
 	case n >= 1000000:
@@ -81,7 +81,7 @@ func formatToken(n int64) string {
 	}
 }
 
-// padLeft 在左侧补空格（右对齐用）；入参可以是已上色的字符串。
+// padLeft pads on the left (right alignment); the input may already be styled.
 func padLeft(s string, width int) string {
 	if n := width - lipgloss.Width(s); n > 0 {
 		return strings.Repeat(" ", n) + s
@@ -89,7 +89,7 @@ func padLeft(s string, width int) string {
 	return s
 }
 
-// padRight 在右侧补空格（左对齐到固定列宽）。
+// padRight pads on the right (left alignment to a fixed column width).
 func padRight(s string, width int) string {
 	if n := width - lipgloss.Width(s); n > 0 {
 		return s + strings.Repeat(" ", n)
@@ -106,7 +106,7 @@ func padCenter(s string, width int) string {
 	return strings.Repeat(" ", left) + s + strings.Repeat(" ", n-left)
 }
 
-// truncateCells 按显示宽度截断 —— 按字节或按 rune 都会把中文 agent 名的列宽算错。
+// truncateCells truncates by display width — byte or rune counting would mis-measure CJK agent names.
 func truncateCells(s string, width int) string {
 	if width <= 0 || lipgloss.Width(s) <= width {
 		return s
@@ -124,9 +124,9 @@ func truncateCells(s string, width int) string {
 	return out.String() + "…"
 }
 
-// normalizedInput 取 provider 归一化后的输入总量：OpenAI 的 prompt_tokens 已含 cached，
-// Anthropic 的 input_tokens 不含 cache，只有 TotalInputTokens 在两条路径上含义一致。
-// total 为 0 表示上游没给（估算路径 / 老 rollout），回落到三项相加。
+// normalizedInput returns the provider-normalized total input: OpenAI's prompt_tokens already
+// includes cached tokens while Anthropic's input_tokens does not; only TotalInputTokens agrees on both paths.
+// A zero total means upstream did not report it (estimate path / old rollout); fall back to summing the three.
 func normalizedInput(total, prompt, cacheRead, cacheNew int64) int64 {
 	if total > 0 {
 		return total
@@ -134,7 +134,7 @@ func normalizedInput(total, prompt, cacheRead, cacheNew int64) int64 {
 	return prompt + cacheRead + cacheNew
 }
 
-// cacheHitRatio 返回命中率（0..1）。ok=false 表示没有可展示的缓存活动。
+// cacheHitRatio returns the hit ratio (0..1). ok=false means there is no cache activity to show.
 func cacheHitRatio(cacheRead, cacheNew, totalIn int64) (float64, bool) {
 	if totalIn <= 0 || (cacheRead <= 0 && cacheNew <= 0) {
 		return 0, false
@@ -152,7 +152,7 @@ func ratioPct(ratio float64) string {
 	return fmt.Sprintf("%.0f%%", ratio*100)
 }
 
-// agentTokens 是单个 agent 的两级视角：本轮用量与会话累计。
+// agentTokens is the two-level view of a single agent: current run usage and session totals.
 type agentTokens struct {
 	name      string
 	runIn     int64
@@ -166,7 +166,7 @@ type agentTokens struct {
 func (a agentTokens) run() int64   { return a.runIn + a.runOut }
 func (a agentTokens) total() int64 { return a.totalIn + a.totalOut }
 
-// tokenSnapshot 是渲染器的唯一输入。
+// tokenSnapshot is the renderer's only input.
 type tokenSnapshot struct {
 	totalIn   int64
 	totalOut  int64
@@ -174,14 +174,14 @@ type tokenSnapshot struct {
 	cacheNew  int64
 	ctxTokens int64
 	ctxWindow int
-	agents    []agentTokens // 已按 TOTAL 降序（同值按名字），保证渲染与缓存键稳定
-	active    agentTokens   // 活跃 agent 的那一行；name 为空表示没有活跃 agent
+	agents    []agentTokens // sorted by TOTAL descending (ties by name), keeping render and cache keys stable
+	active    agentTokens   // the active agent's entry; an empty name means there is no active agent
 }
 
 func (s tokenSnapshot) hasUsage() bool { return s.totalIn+s.totalOut > 0 }
 
-// signature 把快照里的全部数字摊平成一行字符串，用作侧栏渲染的缓存键。
-// 依赖 agents 已稳定排序 —— 否则 map 迭代顺序会让键每次都变。
+// signature flattens every number in the snapshot into one string, used as the sidebar render cache key.
+// Relies on agents being stably sorted — map iteration order would otherwise change the key every time.
 func (s tokenSnapshot) signature() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d/%d/%d/%d", s.totalIn, s.totalOut, s.cacheRead, s.cacheNew)
@@ -192,7 +192,7 @@ func (s tokenSnapshot) signature() string {
 	return b.String()
 }
 
-// tokenSnapshot 从 model 的计数器组装渲染输入。
+// tokenSnapshot assembles the render input from the model's counters.
 func (m *model) tokenSnapshot() tokenSnapshot {
 	snap := tokenSnapshot{
 		totalIn:   normalizedInput(m.totalInputTokens, m.inputTokens, m.cacheReadInputTokens, m.cacheCreationInputTokens),
@@ -233,7 +233,7 @@ func (m *model) tokenSnapshot() tokenSnapshot {
 	return snap
 }
 
-// ── 本轮（run）用量存取 ──
+// ── Current run usage accessors ──
 
 func (m *model) runTokens(agent string) *AgentRunTokens {
 	if m.runTokensPerAgent == nil {
@@ -250,10 +250,10 @@ func (m *model) runTokens(agent string) *AgentRunTokens {
 	return rt
 }
 
-// currentRun 是 ⛁ 行的数据源：当前活跃 agent 的本轮用量。
+// currentRun is the ⛁ row's data source: the active agent's current run usage.
 func (m *model) currentRun() *AgentRunTokens { return m.runTokens(m.runAgent) }
 
-// setRun 整体替换某个 agent 的本轮用量并把它设为活跃 run。
+// setRun replaces an agent's current run usage and makes it the active run.
 func (m *model) setRun(rt AgentRunTokens) {
 	if rt.AgentName == "" {
 		rt.AgentName = "Unknown"
@@ -264,19 +264,19 @@ func (m *model) setRun(rt AgentRunTokens) {
 	m.runAgent = rt.AgentName
 }
 
-// resetRunTokens 在每次用户提交时清掉 RUN 列；Σ 与每 agent 的 TOTAL 不受影响。
+// resetRunTokens clears the RUN column on every user submit; Σ and per-agent TOTAL are unaffected.
 func (m *model) resetRunTokens() {
 	m.runTokensPerAgent = make(map[string]*AgentRunTokens)
 	m.runAgent = ""
-	// 新一轮开始：上一轮的待生效 steering 计数作废（那一轮已经结束，它的 steering 不会再有回执）。
+	// A new turn starts: the pending steering count of the previous turn is discarded.
 	m.pendingSteerCount = 0
 	m.invalidateFooterCache()
 }
 
-// setContextTokens 是 ContextTokens 的唯一写入者。
+// setContextTokens is the only writer of ContextTokens.
 //
-// 覆写（不是累加）该 agent 的上下文占用：ContextTokens 的含义是"最近一次调用的输入规模"，
-// 压缩事件之后必须立刻反映压缩结果。顺带采一个趋势点给 ⧉ 段的 sparkline。
+// Overwrites (does not accumulate) the agent's context usage: ContextTokens means "the input size
+// of the most recent call" and must reflect a compaction at once. Also samples a point for the ⧉ sparkline.
 func (m *model) setContextTokens(agentName string, contextTokens int64) {
 	rt := m.runTokens(agentName)
 	m.runAgent = rt.AgentName
@@ -285,21 +285,21 @@ func (m *model) setContextTokens(agentName string, contextTokens int64) {
 	m.invalidateFooterCache()
 }
 
-// ── 排版 ──
+// ── Layout ──
 
 type tokenPanelSpec struct {
 	innerWidth  int
-	maxRows     int    // 0 = 不限高
-	keycapKey   string // 键帽按键（"alt+d"）；两段都空 = 不给键帽
-	keycapLabel string // 键帽说明文案
+	maxRows     int    // 0 = unlimited height
+	keycapKey   string // keycap key ("alt+d"); both fields empty = no keycap
+	keycapLabel string // keycap label text
 	collapsed   bool
-	// banded 只对 collapsed 生效：整行铺 dashSectionBg（dashboard 折叠后的全宽状态横带）。
-	// 零值 false 时输出与历史上的折叠行逐字节等价，键帽也仍走带外的 dashKeycap。
+	// banded only applies to collapsed: the row is filled with dashSectionBg (the collapsed dashboard band).
+	// The zero value false stays byte-identical to the historic collapsed line and uses the outer dashKeycap.
 	banded bool
 }
 
-// keycapText 交出键帽的两段文本渲染出的样子：类别行压在横带上（band=true），
-// 折叠行与普通提示行落在带外。按键与文案只有一份，两处不会漂成两种颜色。
+// keycapText renders the two keycap texts: the section row sits inside the band (band=true),
+// while the collapsed and plain hint rows sit outside. One shared source, so colors cannot drift.
 func (s tokenPanelSpec) keycapText(band bool) string {
 	if s.keycapKey == "" && s.keycapLabel == "" {
 		return ""
@@ -310,8 +310,8 @@ func (s tokenPanelSpec) keycapText(band bool) string {
 	return dashKeycap(s.keycapKey, s.keycapLabel)
 }
 
-// buildTokenPanel 产出 token 段的若干行（不含边框），每行显示宽度 <= spec.innerWidth。
-// 无用量时返回 nil，调用方据此整段跳过。
+// buildTokenPanel returns the token section rows (no border), each at most spec.innerWidth wide.
+// Returns nil when there is no usage, so the caller can skip the section.
 func buildTokenPanel(snap tokenSnapshot, spec tokenPanelSpec) []string {
 	if spec.innerWidth <= 0 || !snap.hasUsage() {
 		return nil
@@ -327,8 +327,8 @@ func buildTokenPanel(snap tokenSnapshot, spec tokenPanelSpec) []string {
 	}
 }
 
-// 计量条格数随面板宽度增长：40–59 → 10 格，60–89 → 16 格，≥90 → 20 格。
-// 侧栏恒为 inner=46，所以批准的 S1 视觉稿落在 10 格档。
+// Meter cell count grows with panel width: 40–59 → 10 cells, 60–89 → 16, ≥90 → 20.
+// The sidebar is always inner=46, so the approved S1 mock lands on the 10-cell tier.
 func tokenMeterCellsFor(inner int) int {
 	switch {
 	case inner < tokenNoBarBelow:
@@ -364,7 +364,7 @@ func fillBar(ratio float64, cells int) string {
 	return strings.Repeat("▰", filled) + strings.Repeat("▱", cells-filled)
 }
 
-// contextBarColor 沿用原 ⛁ 行的用量梯度：<60% 绿、60–85% 黄、>85% 红。
+// contextBarColor keeps the original ⛁ usage gradient: <60% green, 60–85% yellow, >85% red.
 func contextBarColor(pct float64) color.Color {
 	switch {
 	case pct > 85:
@@ -376,10 +376,10 @@ func contextBarColor(pct float64) color.Color {
 	}
 }
 
-// meterLine 组装计量条："<glyph> <bar> <pct> …右对齐明细…"；cells<=0 时不带进度条。
-// 左段对 ⊕ 与 ⛁ 完全同构，两条的 bar 起点与 pct 因此天然对齐。
-// 明细右对齐到 inner，所以返回值恒为 inner 宽 —— 只能整行使用；
-// 要塞进一行摘要里请用 meterInline。
+// meterLine assembles a meter: "<glyph> <bar> <pct> …right-aligned detail…"; cells<=0 drops the bar.
+// The left part is identical for ⊕ and ⛁, so bar start and pct line up naturally.
+// The detail is right-aligned to inner, so the result is always inner wide and must be used whole;
+// use meterInline to fit a one-line summary.
 func meterLine(glyph string, ratio float64, detail string, inner, cells int, meterColor color.Color) string {
 	left := meterInline(glyph, ratio, "", cells, meterColor)
 	if detail == "" {
@@ -391,8 +391,8 @@ func meterLine(glyph string, ratio float64, detail string, inner, cells int, met
 	return padRight(left, inner-lipgloss.Width(detail)) + detail
 }
 
-// meterInline 是不拉伸的计量条片段，供 meterLine 复用（折叠行已改为自己的
-// collapsedCtxCandidates 降级链，不再经这里）。
+// meterInline is the non-stretched meter fragment reused by meterLine (collapsed rows now use
+// their own collapsedCtxCandidates chain instead).
 func meterInline(glyph string, ratio float64, detail string, cells int, meterColor color.Color) string {
 	left := tokenAccentStyle.Render(glyph) + " "
 	if cells > 0 {
@@ -409,7 +409,7 @@ func tokenTitleRow(spec tokenPanelSpec, inner int) string {
 	return dashSectionRow("◆", "Tokens", "", spec.keycapText(true), inner)
 }
 
-// tokenSigmaRow 是英雄行：Σ 总量左置，in/out 明细右对齐；高度不足时明细里换上命中率。
+// tokenSigmaRow is the hero row: Σ total on the left, in/out detail right-aligned; the hit rate takes over when short.
 func tokenSigmaRow(snap tokenSnapshot, inner int, withDetail bool, inlineRate float64, inlineCache bool) string {
 	left := tokenLabelStyle.Render("Σ ") + tokenSigmaStyle.Render(formatToken(snap.totalIn+snap.totalOut))
 	detail := ""
@@ -450,7 +450,7 @@ func tokenCtxMeterRow(snap tokenSnapshot, inner, cells int) string {
 	return meterLine("⛁", ratio, detail, inner, cells, barColor)
 }
 
-// ctxMeterParts 拆出 ⛁ 行的三段，供整行与折叠行共用。
+// ctxMeterParts splits out the parts of the ⛁ row, shared by the full and collapsed rows.
 func ctxMeterParts(snap tokenSnapshot) (ratio float64, detail string, barColor color.Color, ok bool) {
 	if snap.ctxTokens <= 0 {
 		return 0, "", nil, false
@@ -474,8 +474,8 @@ func tokenColHeader(cacheCol int) string {
 		padLeft(tokenHeaderStyle.Render("⊕ CACHE"), cacheCol)
 }
 
-// tokenAgentRow 渲染一行 agent：本轮 RUN ▸ 累计 TOTAL，右端是该 agent 的命中率。
-// 缓存明细（hit/new）只在 ⛁/⊕ 那条整行计量条上出现一次，agent 行只给百分比。
+// tokenAgentRow renders one agent row: run RUN ▸ cumulative TOTAL, with the agent's hit rate on the right.
+// Cache detail (hit/new) appears once on the ⛁/⊕ meter; agent rows show only the percentage.
 func tokenAgentRow(a agentTokens, cacheCol int) string {
 	name := padRight(dashNameStyle(a.name).Render(truncateCells(a.name, tokenColName)), tokenColName)
 	run := padLeft(tokenRunStyle.Render(formatToken(a.run())), tokenColRun)
@@ -493,7 +493,7 @@ func dashNameStyle(agent string) lipgloss.Style {
 	return lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(AgentColor(agent)))
 }
 
-// renderTokenTier 按降级档位渲染；tier 越高，固定行越少。
+// renderTokenTier renders one degradation tier; the higher the tier, the fewer fixed rows.
 func renderTokenTier(snap tokenSnapshot, spec tokenPanelSpec, tier int) []string {
 	inner := spec.innerWidth
 	cells := tokenMeterCellsFor(inner)
@@ -515,8 +515,8 @@ func renderTokenTier(snap tokenSnapshot, spec tokenPanelSpec, tier int) []string
 	return append(rows, tokenAgentBlock(snap, spec, tier, inner, len(rows))...)
 }
 
-// agentFlowPerRow 是宽档每行能塞下的 agent 段数
-// （段宽 = 网格 + 基准缓存列，段间留 2 列）。
+// agentFlowPerRow is how many agent segments fit per row in the wide layout
+// (segment width = grid + base cache column, 2 columns between segments).
 func agentFlowPerRow(inner int) int {
 	n := inner / (tokenColsLeft + tokenColCache + 2)
 	if n < 1 {
@@ -525,11 +525,11 @@ func agentFlowPerRow(inner int) int {
 	return n
 }
 
-// tokenAgentBlock 负责 agent 行的三种排布：横条（宽）/ 单列（中）/ 截断（窄）。
-// fixedRows 是调用方已产出的行数：预算必须连着固定行一起算，否则极限档会超行。
+// tokenAgentBlock lays out agent rows three ways: flow (wide) / single column (medium) / truncated (narrow).
+// fixedRows is what the caller already emitted: the budget must include it or the last tier overflows.
 //
-// 顺序很重要：先算能不能装下"至少一行 agent 内容"，装得下才产出分隔线与列头 ——
-// 反过来会画出"有列头、下面空着"的残缺表格。
+// Order matters: first check that at least one agent row fits, and only then emit separator and header —
+// the other way round would draw a header with nothing below it.
 func tokenAgentBlock(snap tokenSnapshot, spec tokenPanelSpec, tier, inner, fixedRows int) []string {
 	if len(snap.agents) == 0 {
 		return nil
@@ -538,7 +538,7 @@ func tokenAgentBlock(snap tokenSnapshot, spec tokenPanelSpec, tier, inner, fixed
 
 	wantSep := tier < tokenTierNoSep
 	wantHeader := tier < tokenTierNoHeader && inner >= tokenHeaderFrom
-	summary := tier >= tokenTierAgentsSummary // 高度极限档：所有 agent 折成一行
+	summary := tier >= tokenTierAgentsSummary // last height tier: all agents folded into one line
 	if summary {
 		wantHeader = false
 	}
@@ -550,7 +550,7 @@ func tokenAgentBlock(snap tokenSnapshot, spec tokenPanelSpec, tier, inner, fixed
 		if budget <= 0 {
 			return nil
 		}
-		// 先给分隔线与列头留位；留不出内容行就逐级让位（先列头后分隔线）
+		// Reserve room for separator and header first; if no content row is left, give them up (header, then separator)
 		overhead := 0
 		if wantSep {
 			overhead++
@@ -576,7 +576,7 @@ func tokenAgentBlock(snap tokenSnapshot, spec tokenPanelSpec, tier, inner, fixed
 		}
 		room := budget - overhead
 		if summary {
-			// 摘要只占一行：留不下"分隔线+摘要"两行时，连分隔线也省掉
+			// The summary is one row: drop the separator when "separator+summary" no longer fits
 			if room < 1 {
 				return nil
 			}
@@ -604,7 +604,7 @@ func tokenAgentBlock(snap tokenSnapshot, spec tokenPanelSpec, tier, inner, fixed
 	}
 	if wantHeader {
 		if flow {
-			// 横条档：列头按段重复，才能和下面每一段的 RUN/TOTAL/⊕ 对齐
+			// Flow tier: repeat the header per segment so it aligns with each RUN/TOTAL/⊕ below
 			seg := padRight(tokenColHeader(tokenColCache), tokenColsLeft+tokenColCache)
 			rows = append(rows, strings.TrimRight(strings.Repeat(seg, agentFlowPerRow(inner)), " "))
 		} else {
@@ -635,7 +635,7 @@ func tokenAgentBlock(snap tokenSnapshot, spec tokenPanelSpec, tier, inner, fixed
 	return rows
 }
 
-// plainAgentSegment 是窄档与折叠行共用的无格式文本。
+// plainAgentSegment is the unstyled text shared by the narrow tier and the collapsed row.
 func plainAgentSegment(a agentTokens) string {
 	seg := "● " + a.name + " " + formatToken(a.run()) + "▸" + formatToken(a.total())
 	if ratio, ok := cacheHitRatio(a.cacheRead, a.cacheNew, a.totalIn); ok {
@@ -644,7 +644,7 @@ func plainAgentSegment(a agentTokens) string {
 	return seg
 }
 
-// flowAgentSegments 在宽面板里把 agent 横排：每段沿用 46 列网格，段间留 2 列。
+// flowAgentSegments flows agents across a wide panel: each segment keeps the 46-column grid, 2 columns apart.
 func flowAgentSegments(agents []agentTokens, inner int) []string {
 	segWidth := tokenColsLeft + tokenColCache
 	perRow := agentFlowPerRow(inner)
@@ -663,7 +663,7 @@ func flowAgentSegments(agents []agentTokens, inner int) []string {
 	return rows
 }
 
-// tokenAgentsSummary 是高度极限档：一行交代还有多少 agent、总命中率。
+// tokenAgentsSummary is the last height tier: one line with the agent count and the overall hit rate.
 func tokenAgentsSummary(snap tokenSnapshot, count int) string {
 	line := fmt.Sprintf("┈ +%d agents", count)
 	if ratio, ok := cacheHitRatio(snap.cacheRead, snap.cacheNew, snap.totalIn); ok {
@@ -672,17 +672,17 @@ func tokenAgentsSummary(snap tokenSnapshot, count int) string {
 	return tokenMoreStyle.Render(line)
 }
 
-// collapsedLineStyles 是折叠行（C0→C4 降级链）的样式集：带外（旧的折叠单行）与带内
-// （dashboard 折叠后的全宽状态横带）共用同一套降级链与文案，只有每段的配色/背景不同。
+// collapsedLineStyles is the style set for collapsed rows (C0→C4 chain): the outer style (old single line)
+// and the banded style (the collapsed dashboard band) share the chain and text, differing only in color.
 //
-// pad 是段间与行尾的补白：带内的每一格都得涂上 dashSectionBg，否则 lipgloss 在每个
-// 内层样式末尾发的 \x1b[m 会把背景一起关掉，带子断成几截（tui_dashboard.go:36-41）。
+// pad fills between and after segments: every band cell must carry dashSectionBg, otherwise the
+// \x1b[m emitted at the end of each nested style resets the background and breaks the band (tui_dashboard.go:36-41).
 type collapsedLineStyles struct {
-	name  func(string) lipgloss.Style // agent 名（带外按 agent 分色，带内一律近白粗体）
-	dim   lipgloss.Style              // 标签/普通数字/括号
-	sigma lipgloss.Style              // Σ 的数值
+	name  func(string) lipgloss.Style // agent name (per-agent color outside, bold near-white inside)
+	dim   lipgloss.Style              // labels / plain numbers / parentheses
+	sigma lipgloss.Style              // the Σ value
 	glyph lipgloss.Style              // ⛁
-	sep   lipgloss.Style              // 两段之间的 "  ·  "
+	sep   lipgloss.Style              // the "  ·  " between segments
 	meter func(color.Color) lipgloss.Style
 	pad   func(int) string
 }
@@ -718,7 +718,7 @@ var (
 	}
 )
 
-// collapsedStylesFor 交出折叠行的样式集：banded 走带内（横带）那一套，零值走带外。
+// collapsedStylesFor returns the collapsed-row style set: banded uses the banded set, the zero value the outer one.
 func collapsedStylesFor(banded bool) collapsedLineStyles {
 	if banded {
 		return collapsedBandStyles
@@ -726,26 +726,26 @@ func collapsedStylesFor(banded bool) collapsedLineStyles {
 	return collapsedPlainStyles
 }
 
-// collapsedTokenLine 是 dashboard 折叠后的单行摘要：只留当前运行 agent 的 ⛁ 上下文
-// 与所有 agent 的 Σ 累计，两段用 "  ·  " 分隔（样式由 spec.banded 选带外/带内那套）。
+// collapsedTokenLine is the single-line summary when the dashboard is collapsed: it keeps the active
+// agent's ⛁ context and the all-agent Σ total, joined by "  ·  " (spec.banded picks the style set).
 //
-// 口径全部来自 tokenSnapshot（数字只在 tokenSnapshot 里算一次，排版层不碰 model
-// 计数器）：ctx 段只在 ctxTokens>0 时出现（即 ctxMeterParts 的 ok）；ctxWindow>0
-// 才带分母、进度条与百分比 —— 没有窗口时宁可只给数字，也不拿 0% 误导。
+// All numbers come from tokenSnapshot (computed once there; the layout never touches model
+// counters): the ctx part appears only when ctxTokens>0 (i.e. ctxMeterParts ok); ctxWindow>0
+// adds the denominator, bar and percentage — without a window only the number is shown.
 //
-// 宽度不够时按"由富到简"逐级降级，取第一条放进 avail 的候选（整行 = ctx 段 + sep + total 段）：
+// When too narrow it degrades richest-to-simplest and takes the first candidate that fits avail (row = ctx + sep + total):
 //
 //	C0: [Name] ⛁ 12.3k/128k ▰▰▰▱▱▱▱▱▱▱ 15%  ·  Σ 45.6k
-//	C1: [Name] ⛁ 12.3k/128k 15%  ·  Σ 45.6k   （丢进度条）
-//	C2: [Name] ⛁ 12.3k/128k  ·  Σ 45.6k       （丢百分比）
-//	C3: [Name] ⛁ 12.3k  ·  Σ 45.6k            （丢分母，连带 bar/pct）
-//	C4: ⛁ 12.3k  ·  Σ 45.6k                   （丢 agent 名，兜底）
+//	C1: [Name] ⛁ 12.3k/128k 15%  ·  Σ 45.6k   (drop the progress bar)
+//	C2: [Name] ⛁ 12.3k/128k  ·  Σ 45.6k       (drop the percentage)
+//	C3: [Name] ⛁ 12.3k  ·  Σ 45.6k            (drop the denominator, bar and pct too)
+//	C4: ⛁ 12.3k  ·  Σ 45.6k                   (drop the agent name, last resort)
 //
-// 全都放不下则取最简一条，交给末尾的截断兜底。键帽先预留宽度再选档，
-// 保证拼上键帽后整行仍 <= inner；ctx 不存在时正文只有 total 段（无分隔符）。
+// If nothing fits, take the simplest candidate and let the final truncation handle it. The keycap width
+// is reserved before choosing, so the row still fits inner; with no ctx the body is the total only.
 //
-// spec.banded 只换样式集（见 collapsedLineStyles），并额外把行尾补到恰好 inner 宽
-// —— 横带要铺满整行，少一格就是一道视觉裂缝。
+// spec.banded only swaps the style set (see collapsedLineStyles) and pads the tail to exactly inner wide
+// — the band must span the whole row, and one missing cell is a visible crack.
 func collapsedTokenLine(snap tokenSnapshot, spec tokenPanelSpec) string {
 	inner := spec.innerWidth
 	st := collapsedStylesFor(spec.banded)
@@ -761,7 +761,7 @@ func collapsedTokenLine(snap tokenSnapshot, spec tokenPanelSpec) string {
 	if ratio, _, barColor, ok := ctxMeterParts(snap); ok {
 		sep := st.sep.Render("  ·  ")
 		cands := collapsedCtxCandidates(snap, ratio, barColor, st)
-		// 最简档先兜底，再逐档试富 —— 第一条放得进 avail 的就是答案。
+		// Start with the simplest as fallback, then try richer tiers — the first that fits avail wins.
 		line = cands[len(cands)-1] + sep + total
 		for _, c := range cands {
 			if row := c + sep + total; lipgloss.Width(row) <= avail {
@@ -775,7 +775,7 @@ func collapsedTokenLine(snap tokenSnapshot, spec tokenPanelSpec) string {
 		line += st.pad(inner-lipgloss.Width(keycap)-lipgloss.Width(line)) + keycap
 	}
 	if spec.banded {
-		// 带内：先按显示宽裁（截断后可能短一格），再用带内空白补齐到恰好 inner。
+		// Banded: clamp to display width first (truncation may leave it one short), then pad to exactly inner.
 		if lipgloss.Width(line) > inner {
 			line = lipgloss.NewStyle().MaxWidth(inner).Render(line)
 		}
@@ -784,10 +784,10 @@ func collapsedTokenLine(snap tokenSnapshot, spec tokenPanelSpec) string {
 	return truncateCells(line, inner)
 }
 
-// collapsedCtxCandidates 按"由富到简"列出折叠行 ctx 段的候选：
-// 先丢进度条、再丢百分比、再丢分母、最后丢 agent 名（C0→C4）。
-// 只读 tokenSnapshot 字段，ctxWindow<=0 时天然只有无 bar/pct 的短档。
-// 段间空格也走 st.pad：带内连空白都得压在横带上。
+// collapsedCtxCandidates lists the collapsed row's ctx candidates richest-to-simplest:
+// drop the bar, then the percentage, then the denominator, and finally the agent name (C0→C4).
+// Reads only tokenSnapshot fields; with ctxWindow<=0 only the short, bar/pct-free tiers exist.
+// Inter-segment blanks go through st.pad too: inside the band even blanks must be banded.
 func collapsedCtxCandidates(snap tokenSnapshot, ratio float64, barColor color.Color, st collapsedLineStyles) []string {
 	name := ""
 	if snap.active.name != "" {
@@ -807,34 +807,34 @@ func collapsedCtxCandidates(snap tokenSnapshot, ratio float64, barColor color.Co
 		bar := st.meter(barColor).Render(fillBar(ratio, tokenMeterCells))
 		pct := st.meter(barColor).Render(ratioPct(ratio))
 		cands = append(cands,
-			name+core+st.pad(1)+bar+st.pad(1)+pct, // C0：完整
-			name+core+st.pad(1)+pct,               // C1：丢进度条
-			name+core,                             // C2：丢百分比
+			name+core+st.pad(1)+bar+st.pad(1)+pct, // C0: full
+			name+core+st.pad(1)+pct,               // C1: drop the bar
+			name+core,                             // C2: drop the percentage
 		)
 	}
-	cands = append(cands, name+short) // C3：丢分母（连带 bar/pct）
+	cands = append(cands, name+short) // C3: drop the denominator (and bar/pct)
 	if name != "" {
-		cands = append(cands, short) // C4：丢 agent 名，兜底
+		cands = append(cands, short) // C4: drop the agent name, last resort
 	}
 	return cands
 }
 
-// footerInnerWidth 是底部面板的内容宽度：Width(termWidth-2) 再去掉边框 2 与 padding 2。
+// footerInnerWidth is the footer panel's content width: Width(termWidth-2) minus 2 border and 2 padding.
 func (m *model) footerInnerWidth() int { return m.termWidth - 6 }
 
-// renderCollapsedTokenBand 是 dashboard 折叠（alt+d）后的全宽单行状态横带：
+// renderCollapsedTokenBand is the full-width single-line band shown when the dashboard is collapsed (alt+d):
 //
 //	◆ [director] ⛁ 128.4k/200.0k ▰▰▰▰▰▰▱▱▱▱ 64%  ·  Σ 2.41m              alt+d expand
 //
-// 折叠是为了把垂直空间还给正文，而圆角边框盒（上下边框 + 1 行内容 = 3 行）里那两行
-// 边框纯属装饰 —— 所以折叠态只留 1 行、整行铺 dashSectionBg，左右各 1 列带内空白，
-// 总宽仍是 termWidth（与展开态的边框外沿同宽，窄一列会在 footer 里露一截默认底色）。
-// 左端 "◆ " 与侧栏「◆ Tokens」同一个 glyph（dashBandGlyph），说明这是 dashboard 的
-// 折叠形态；正文与 C0→C4 降级链仍走 buildTokenPanel(collapsed+banded)，口径不分叉。
-// 行数只有 1 行，computeFooterHeight 照样按 lipgloss.Height 数，不必新增分支。
+// Collapsing gives vertical space back to the body, and the two border lines of the rounded box
+// (top + bottom + 1 content row = 3 rows) are pure decoration — so the collapsed form keeps one row
+// filled with dashSectionBg plus one padding column each side; the total width stays termWidth.
+// The leading "◆ " shares its glyph with the sidebar "◆ Tokens" (dashBandGlyph), marking it as the
+// collapsed dashboard form; the body still goes through buildTokenPanel(collapsed+banded).
+// Only one row, so computeFooterHeight still counts it via lipgloss.Height with no new branch.
 func (m *model) renderCollapsedTokenBand(snap tokenSnapshot) string {
 	glyph := dashBandGlyph.Render("◆ ")
-	inner := m.termWidth - 2 - lipgloss.Width(glyph) // -2：左右各 1 列带内空白
+	inner := m.termWidth - 2 - lipgloss.Width(glyph) // -2: one banded padding column on each side
 	if inner <= 0 {
 		return ""
 	}
@@ -848,19 +848,19 @@ func (m *model) renderCollapsedTokenBand(snap tokenSnapshot) string {
 	if len(rows) == 0 {
 		return ""
 	}
-	// rows[0] 已被 banded 补到恰好 inner 宽，所以整条带子恒为 termWidth 格。
+	// rows[0] is padded by banded to exactly inner, so the band is always termWidth cells.
 	return dashBandFill.Render(" ") + glyph + rows[0] + dashBandFill.Render(" ")
 }
 
-// renderFooterTokenPanel 渲染状态栏上方的底部 token 面板 —— 只在侧栏不可见时使用，
-// 与侧栏走同一个 buildTokenPanel，所以 Σ / RUN / ⊕ / ⛁ 的口径不可能再分叉。
+// renderFooterTokenPanel renders the footer token panel above the status bar — used only when the sidebar is hidden,
+// sharing buildTokenPanel with the sidebar so Σ / RUN / ⊕ / ⛁ cannot diverge.
 func (m *model) renderFooterTokenPanel() string {
 	snap := m.tokenSnapshot()
 	inner := m.footerInnerWidth()
 	if !snap.hasUsage() || inner <= 0 {
 		return ""
 	}
-	// 折叠态：侧栏收起，只剩 1 行全宽状态横带（不再是圆角边框盒）。
+	// Collapsed: the sidebar is hidden, leaving one full-width band (no rounded box).
 	if m.dashboardCollapsed {
 		return m.renderCollapsedTokenBand(snap)
 	}
@@ -872,13 +872,13 @@ func (m *model) renderFooterTokenPanel() string {
 	if len(rows) == 0 {
 		return ""
 	}
-	// ⧉ 压缩摘要只给 1 行，且属于同一个面板（不另起边框、不前置空行）：
-	// 这样 lipgloss.Height 会自己跟着长，computeFooterHeight 不必新增分支。
+	// ⧉ compaction summary is one row inside the same panel (no extra border, no leading blank line):
+	// lipgloss.Height grows by itself, so computeFooterHeight needs no new branch.
 	if summary := compressSummaryRow(m.compressSnapshot(), inner); summary != "" {
 		rows = append(rows, summary)
 	}
-	// ⧗ 那行同理：同一个面板、不另起边框、不前置空行，让 lipgloss.Height
-	// 自己跟着长，computeFooterHeight 不必新增分支。
+	// Same for the ⧗ row: same panel, no extra border, no leading blank line, so lipgloss.Height
+	// grows by itself and computeFooterHeight needs no new branch.
 	if summary := latencySummaryRow(m.latencySnapshot(), inner); summary != "" {
 		rows = append(rows, summary)
 	}

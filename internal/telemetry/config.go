@@ -12,24 +12,24 @@ import (
 	"time"
 )
 
-// ContentMode 控制 Opt-In 内容属性（输入/输出消息正文、系统提示词、工具定义、
-// 工具调用参数与结果）的采集级别（设计文档 §9）。
+// ContentMode controls the collection level of opt-in content attributes (input/output message bodies, system prompts, tool definitions,
+// tool call arguments and results) (design doc §9).
 //
-// 默认值是 **ContentOff**（不上报消息体：正文会让 trace 文件迅速膨胀）。要看正文
-// 必须显式开启：config.toml 的 [telemetry] content / TUI 设置面板，或环境变量
-// YAGENT_TELEMETRY_CONTENT（见 ContentModeValue 的优先级注释）。
+// The default is **ContentOff** (no message bodies are reported: they swell trace files fast). To see bodies
+// you must opt in: config.toml [telemetry] content / the TUI settings panel, or the environment variable
+// YAGENT_TELEMETRY_CONTENT (see the precedence comment on ContentModeValue).
 type ContentMode int
 
 const (
-	// ContentOff：不采任何内容属性（默认值）。
+	// ContentOff: no content attributes are collected (the default).
 	ContentOff ContentMode = iota
-	// ContentRef 只写内容在 artifact store 里的引用 ID（*_ref 属性）。
+	// ContentRef writes only the artifact-store reference ID of the content (*_ref attributes).
 	ContentRef
-	// ContentFull 内联正文（正文直接落在 span 属性上，trace 文件最大）。
+	// ContentFull inlines the body (directly on span attributes; the largest trace files).
 	ContentFull
 )
 
-// String 返回 env 里对应的写法（off / ref / full）。
+// String returns the env spelling (off / ref / full).
 func (m ContentMode) String() string {
 	switch m {
 	case ContentRef:
@@ -41,9 +41,9 @@ func (m ContentMode) String() string {
 	}
 }
 
-// ParseContentMode 把外部文本（env / config.toml / TUI 选择）解析成 ContentMode：
-// trim + 小写后命中 off / ref / full 才算合法，其余一律 (0, false) —— 调用方据此
-// 按「没写」处理，不要把拼错的值静默当成某个档位。
+// ParseContentMode parses external text (env / config.toml / TUI selection) into a ContentMode:
+// after trim + lowercase only off / ref / full are valid; anything else yields (0, false) — the caller
+// treats that as "not set" and must not silently take a misspelled value as some tier.
 func ParseContentMode(s string) (ContentMode, bool) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "off":
@@ -57,50 +57,50 @@ func ParseContentMode(s string) (ContentMode, bool) {
 	}
 }
 
-// Config 是 Init 的显式配置；**零值字段回落到环境变量默认**。
+// Config is the explicit configuration for Init; **zero-valued fields fall back to environment defaults**.
 type Config struct {
-	// Mode: off | local | otlp。"" → YAGENT_TELEMETRY，默认 local。
-	// off = 所有 tracer/meter 变 no-op（零分配、零 goroutine）；
-	// local = 只写本地 JSONL；otlp = 本地落盘 + OTLP/HTTP 远程上报
-	// （endpoint 由 OTEL_EXPORTER_OTLP_* env 或下面 Config 的显式字段指定；
-	// endpoint 全空时退化为 local 语义，不报错不 panic）。
+	// Mode: off | local | otlp. "" → YAGENT_TELEMETRY, default local.
+	// off = all tracers/meters become no-ops (no allocation, no goroutine);
+	// local = write local JSONL only; otlp = local files + OTLP/HTTP remote export
+	//   (the endpoint comes from OTEL_EXPORTER_OTLP_* env or the explicit fields below;
+	//   with no endpoint at all it degrades to local semantics without error or panic).
 	Mode string
-	// Dir 是 jsonl 根目录。"" → YAGENT_TELEMETRY_DIR，再默认 ~/.yagent/data/traces。
+	// Dir is the jsonl root directory. "" → YAGENT_TELEMETRY_DIR, then ~/.yagent/data/traces.
 	Dir string
-	// RetentionDays 是 jsonl 保留天数。<=0 → YAGENT_TELEMETRY_RETENTION_DAYS，再默认 7。
+	// RetentionDays is the jsonl retention in days. <=0 → YAGENT_TELEMETRY_RETENTION_DAYS, then 7.
 	RetentionDays int
-	// Content 是内容采集级别。零值（ContentOff）→ YAGENT_TELEMETRY_CONTENT，再默认 off
-	// （默认不上报消息体；显式写 ref / full 才采集正文，见 ContentMode 的注释）。
+	// Content is the content collection level. Zero value (ContentOff) → YAGENT_TELEMETRY_CONTENT, then off
+	//   (no message bodies by default; only an explicit ref / full collects them, see the ContentMode comment).
 	Content ContentMode
 
-	// ── OTLP/HTTP 远程上报（设计文档 §6.1；零值字段同样回落到 OTEL_EXPORTER_OTLP_* env）──
+	// ── OTLP/HTTP remote export (design doc §6.1; zero fields also fall back to OTEL_EXPORTER_OTLP_* env) ──
 	//
-	// TraceEndpoint / MetricsEndpoint 是 signal-specific 的完整 URL：**原样使用**，不拼
-	// /v1/traces 之类的路径（要自动拼路径请用通用 base 的 env
-	// OTEL_EXPORTER_OTLP_ENDPOINT）；优先级 signal-specific > 通用 base。
+	// TraceEndpoint / MetricsEndpoint are full signal-specific URLs: **used as-is**, no /v1/traces
+	//   path is appended (for automatic path building use the generic base env
+	//   OTEL_EXPORTER_OTLP_ENDPOINT); signal-specific takes precedence over the generic base.
 	TraceEndpoint   string
 	MetricsEndpoint string
-	// Headers 是附加到导出请求上的 HTTP 头（如 Authorization）。只用于请求：
-	// 绝不写入本地文件、metric 标签或任何输出（敏感信息不泄漏）。
+	// Headers are extra HTTP headers on export requests (e.g. Authorization). Requests only:
+	// never written to local files, metric labels or any output (no secret leakage).
 	Headers map[string]string
-	// Timeout 是单次导出请求的超时（同时也是 http.Client 的时间上限）。
-	// <=0 → OTEL_EXPORTER_OTLP_TIMEOUT（毫秒），再默认 10s。
+	// Timeout is the per-request export timeout (also the http.Client time limit).
+	// <=0 → OTEL_EXPORTER_OTLP_TIMEOUT (milliseconds), then 10s.
 	Timeout time.Duration
-	// Compression 是请求体压缩：gzip 或 ""（none）。"" → OTEL_EXPORTER_OTLP_COMPRESSION。
+	// Compression is request body compression: gzip or "" (none). "" → OTEL_EXPORTER_OTLP_COMPRESSION.
 	Compression string
-	// Insecure 只在 endpoint **未带 scheme** 时生效：true 补 http://，false 补 https://；
-	// endpoint 已带 scheme 时以 scheme 为准（OTLP/HTTP 下忽略 Insecure）。
+	// Insecure only applies when the endpoint has **no scheme**: true adds http://, false adds https://;
+	// when the endpoint already carries a scheme that scheme wins (Insecure is ignored under OTLP/HTTP).
 	Insecure bool
-	// CAPEM / ClientCertPEM / ClientKeyPEM 是受信 CA 与 mTLS 客户端证书：可以是 PEM 文件
-	// 路径（与 env 同义），也可以直接是内联 PEM 内容（含 "-----BEGIN"）。
-	// 读取/解析失败只**禁用对应 TLS 配置**（不 panic、不写 stdout）。
+	// CAPEM / ClientCertPEM / ClientKeyPEM are trusted CAs and mTLS client certs: either a PEM file
+	// path (same meaning as the env) or inline PEM content (containing "-----BEGIN").
+	// A read/parse failure only **disables the corresponding TLS setting** (no panic, no stdout).
 	CAPEM         string
 	ClientCertPEM string
 	ClientKeyPEM  string
-	// ResourceAttrs 是附加到 resource 上的属性（OTEL_RESOURCE_ATTRIBUTES 的程序化版本，
-	// 优先级高于 env）。service.name 的生效顺序：
+	// ResourceAttrs are extra resource attributes (the programmatic form of OTEL_RESOURCE_ATTRIBUTES,
+	// with higher precedence than env). Effective order of service.name:
 	// Config.ResourceAttrs["service.name"] > OTEL_SERVICE_NAME > env
-	// OTEL_RESOURCE_ATTRIBUTES 里的 service.name > 默认 "yagent"。
+	// OTEL_RESOURCE_ATTRIBUTES service.name > the default "yagent".
 	ResourceAttrs map[string]string
 }
 
@@ -110,30 +110,30 @@ const (
 	envRetentionDays = "YAGENT_TELEMETRY_RETENTION_DAYS"
 	envContent       = "YAGENT_TELEMETRY_CONTENT"
 
-	// OTLP/HTTP 远程上报的配置面：复用 OTel 标准环境变量名（设计文档 §6.1），不自造前缀。
+	// The OTLP/HTTP remote export surface: reuses the OTel standard environment variable names (design doc §6.1), no custom prefix.
 	envOTLPEndpoint          = "OTEL_EXPORTER_OTLP_ENDPOINT"
 	envOTLPTracesEndpoint    = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
 	envOTLPMetricsEndpoint   = "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"
 	envOTLPHeaders           = "OTEL_EXPORTER_OTLP_HEADERS"
 	envOTLPTracesHeaders     = "OTEL_EXPORTER_OTLP_TRACES_HEADERS"
 	envOTLPMetricsHeaders    = "OTEL_EXPORTER_OTLP_METRICS_HEADERS"
-	envOTLPTimeout           = "OTEL_EXPORTER_OTLP_TIMEOUT" // 毫秒
+	envOTLPTimeout           = "OTEL_EXPORTER_OTLP_TIMEOUT" // milliseconds
 	envOTLPCompression       = "OTEL_EXPORTER_OTLP_COMPRESSION"
 	envOTLPInsecure          = "OTEL_EXPORTER_OTLP_INSECURE"
-	envOTLPCertificate       = "OTEL_EXPORTER_OTLP_CERTIFICATE"        // CA PEM 文件路径
-	envOTLPClientCertificate = "OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE" // mTLS 客户端证书
-	envOTLPClientKey         = "OTEL_EXPORTER_OTLP_CLIENT_KEY"         // mTLS 客户端私钥
+	envOTLPCertificate       = "OTEL_EXPORTER_OTLP_CERTIFICATE"        // CA PEM file path
+	envOTLPClientCertificate = "OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE" // mTLS client certificate
+	envOTLPClientKey         = "OTEL_EXPORTER_OTLP_CLIENT_KEY"         // mTLS client private key
 	envServiceName           = "OTEL_SERVICE_NAME"
 	envResourceAttributes    = "OTEL_RESOURCE_ATTRIBUTES"
 )
 
-// runtimeState 是当前生效的遥测装配（不可变快照，替换用 atomic.Pointer）。
+// runtimeState is the telemetry assembly in effect (an immutable snapshot, replaced via atomic.Pointer).
 type runtimeState struct {
 	mode    string // "off" | "local" | "otlp"
 	content ContentMode
-	store   *store // off 模式为 nil
-	// exporter 与 store.exp 指向同一实例；仅 mode=otlp 且至少有一个 endpoint 时非 nil
-	// （endpoint 全空 → 退化为 local 语义，不装配 exporter）。
+	store   *store // nil in off mode
+	// exporter and store.exp point at the same instance; non-nil only when mode=otlp and at least one endpoint is set
+	// (no endpoint → degrades to local semantics, no exporter is assembled).
 	exporter *exporter
 }
 
@@ -142,38 +142,38 @@ var (
 	initMu sync.Mutex
 )
 
-// contentOverride 是内容采集级别的**运行时覆盖**（config.toml 的 [telemetry] content
-// 与 TUI 设置面板都写这里）。-1 = 未覆盖（回落到 state / env / 默认 off）：
-// 必须显式初始化成 -1，否则 0 与 ContentOff 分不开，off 会永远被当成「用户显式设了」。
+// contentOverride is a **runtime override** of the content collection level (both config.toml [telemetry] content
+// and the TUI settings panel write here). -1 = not overridden (fall back to state / env / default off):
+// it must be initialized to -1 explicitly, otherwise 0 is indistinguishable from ContentOff and off would always count as "explicitly set".
 //
-// 为什么不用 telemetry.Init 重建 state 来切换：Init 会 flush 并停掉旧 store/exporter，
-// 而内容级别只影响 span 属性写入，改一个原子就够，不该动存储生命周期。
+// Why not rebuild state via telemetry.Init to switch: Init flushes and stops the old store/exporter,
+// while the content level only affects span attribute writes; changing one atomic is enough and should not touch the storage lifecycle.
 var contentOverride atomic.Int32
 
 func init() { contentOverride.Store(-1) }
 
-// SetContentMode 设置运行期内容采集级别（仅本进程，不写盘）。
+// SetContentMode sets the runtime content collection level (this process only, nothing written to disk).
 func SetContentMode(m ContentMode) { contentOverride.Store(int32(m)) }
 
-// ResetContentMode 清掉运行期覆盖，回落到 state / env / 默认 off。
+// ResetContentMode clears the runtime override and falls back to state / env / default off.
 func ResetContentMode() { contentOverride.Store(-1) }
 
-// resolvedConfig 是 resolveConfig 的结果：Config 零值字段逐项回落到环境变量默认之后的
-// **生效配置**（内部结构，不是 exported API）。
+// resolvedConfig is the result of resolveConfig: the **effective configuration** after every zero-valued
+// Config field has fallen back to the environment default (internal struct, not exported API).
 type resolvedConfig struct {
 	mode          string // "off" | "local" | "otlp"
 	dir           string
 	retentionDays int
 	content       ContentMode
-	// resourceAttrs 是生效的 resource 属性（含 service.name）。本地信封
-	// （encodeEnvelope）与远程 metric 编码共用同一份 —— 本地与远端 resource 必须一致。
+	// resourceAttrs are the effective resource attributes (including service.name). The local envelope
+	// (encodeEnvelope) and remote metric encoding share the same copy — local and remote resources must match.
 	resourceAttrs map[string]string
-	// otlp 只在 mode=="otlp" 时填充；endpoint 全空时 hasEndpoint()==false，
-	// buildState 不装配 exporter（退化为 local 语义，§6.4）。
+	// otlp is filled only when mode=="otlp"; with no endpoint hasEndpoint()==false and
+	// buildState assembles no exporter (degrades to local semantics, §6.4).
 	otlp otlpConfig
 }
 
-// otlpConfig 是 mode=otlp 时生效的远程导出配置（resolveConfig 之后的只读快照）。
+// otlpConfig is the effective remote export configuration for mode=otlp (a read-only snapshot after resolveConfig).
 type otlpConfig struct {
 	tracesURL      string
 	metricsURL     string
@@ -181,19 +181,19 @@ type otlpConfig struct {
 	metricsHeaders map[string]string
 	timeout        time.Duration
 	gzip           bool
-	// caCert / clientCert / clientKey 是 PEM 文件路径或内联 PEM（见 Config 注释）。
+	// caCert / clientCert / clientKey are PEM file paths or inline PEM (see the Config comment).
 	caCert     string
 	clientCert string
 	clientKey  string
 }
 
-// hasEndpoint 报告是否至少配了一个 signal 的 endpoint；都没有 → 退化为 local 语义。
+// hasEndpoint reports whether at least one signal endpoint is set; none → degrades to local semantics.
 func (c otlpConfig) hasEndpoint() bool {
 	return c.tracesURL != "" || c.metricsURL != ""
 }
 
-// resolveConfig 把 Config 的零值字段逐项回落到环境变量默认（§6.2 的优先级：
-// Config 显式字段 > env）。
+// resolveConfig falls back each zero-valued Config field to the environment default (§6.2 precedence:
+// explicit Config fields > env).
 func resolveConfig(cfg Config) resolvedConfig {
 	var res resolvedConfig
 
@@ -206,11 +206,11 @@ func resolveConfig(cfg Config) resolvedConfig {
 	}
 	switch mode {
 	case "off":
-		// 保持 off
+		// stays off
 	case "local":
-		// 保持 local
+		// stays local
 	case "otlp":
-		// 本地落盘 + OTLP/HTTP 远程上报；endpoint 全空时 buildState 退化为 local 语义。
+		// local files + OTLP/HTTP remote export; with no endpoint buildState degrades to local semantics.
 	default:
 		mode = "local"
 	}
@@ -237,15 +237,15 @@ func resolveConfig(cfg Config) resolvedConfig {
 		if m, ok := ParseContentMode(os.Getenv(envContent)); ok {
 			content = m
 		} else {
-			// 默认 off：不上报消息体 —— 正文（对话、系统提示词、工具参数/结果）会让
-			// trace 文件迅速膨胀。要看正文必须显式写 YAGENT_TELEMETRY_CONTENT=ref|full，
-			// 或在 config.toml 的 [telemetry] content / TUI 设置面板里选。
+			// default off: no message bodies are reported — bodies (dialogue, system prompts, tool args/results) would
+			// swell trace files fast. To see bodies, explicitly set YAGENT_TELEMETRY_CONTENT=ref|full,
+			// or choose it in config.toml [telemetry] content / the TUI settings panel.
 			content = ContentOff
 		}
 	}
 	res.content = content
 
-	// resource 属性与 mode 无关：本地信封也用同一份生效配置（§7.1）。
+	// Resource attributes are independent of mode: the local envelope uses the same effective config (§7.1).
 	res.resourceAttrs = resolveResourceAttrs(cfg)
 	if mode == "otlp" {
 		res.otlp = resolveOTLPConfig(cfg)
@@ -253,9 +253,9 @@ func resolveConfig(cfg Config) resolvedConfig {
 	return res
 }
 
-// resolveResourceAttrs 算出生效的 resource 属性：默认 service.name=yagent；
-// OTEL_RESOURCE_ATTRIBUTES 的其余键全部进 resource；OTEL_SERVICE_NAME 覆盖
-// service.name；Config.ResourceAttrs 优先于 env（含其中的 service.name）。
+// resolveResourceAttrs computes the effective resource attributes: default service.name=yagent;
+// every other OTEL_RESOURCE_ATTRIBUTES key goes into the resource; OTEL_SERVICE_NAME overrides
+// service.name; Config.ResourceAttrs takes precedence over env (including its service.name).
 func resolveResourceAttrs(cfg Config) map[string]string {
 	attrs := parseKeyValues(os.Getenv(envResourceAttributes))
 	if sn := strings.TrimSpace(os.Getenv(envServiceName)); sn != "" {
@@ -272,21 +272,21 @@ func resolveResourceAttrs(cfg Config) map[string]string {
 	return attrs
 }
 
-// resolveOTLPConfig 装配 mode=otlp 的远程导出配置（§6.1 / §6.2 / §6.3）。
-// 纯函数：只读 env 与 cfg，不建连接、不读证书文件（证书在 newExporter 里读）。
+// resolveOTLPConfig assembles the remote export configuration for mode=otlp (§6.1 / §6.2 / §6.3).
+// Pure function: reads only env and cfg, opens no connection and reads no cert files (certs are read in newExporter).
 func resolveOTLPConfig(cfg Config) otlpConfig {
 	insecure := cfg.Insecure || envBool(envOTLPInsecure)
 	generic := strings.TrimSpace(os.Getenv(envOTLPEndpoint))
 
 	var c otlpConfig
-	// endpoint：signal-specific（Config 字段 > env）原样使用；否则通用 base 拼路径。
+	// endpoint: signal-specific (Config field > env) is used as-is; otherwise the generic base plus the path.
 	c.tracesURL = resolveEndpointURL(generic,
 		firstNonEmpty(cfg.TraceEndpoint, os.Getenv(envOTLPTracesEndpoint)), "/v1/traces", insecure)
 	c.metricsURL = resolveEndpointURL(generic,
 		firstNonEmpty(cfg.MetricsEndpoint, os.Getenv(envOTLPMetricsEndpoint)), "/v1/metrics", insecure)
 
-	// headers：Config 显式 Headers 优先于 env（两套信号共用同一组）；否则按 signal 取 env
-	//（..._TRACES_HEADERS / ..._METRICS_HEADERS 优先于通用 ..._HEADERS）。
+	// headers: explicit Config.Headers beats env (both signals share one set); otherwise per-signal env
+	//   (..._TRACES_HEADERS / ..._METRICS_HEADERS beat the generic ..._HEADERS).
 	if len(cfg.Headers) > 0 {
 		c.tracesHeaders = cloneHeaders(cfg.Headers)
 		c.metricsHeaders = cloneHeaders(cfg.Headers)
@@ -296,7 +296,7 @@ func resolveOTLPConfig(cfg Config) otlpConfig {
 		c.metricsHeaders = headersForSignal(base, os.Getenv(envOTLPMetricsHeaders))
 	}
 
-	// timeout：Config.Timeout > OTEL_EXPORTER_OTLP_TIMEOUT（毫秒）> 10s。
+	// timeout: Config.Timeout > OTEL_EXPORTER_OTLP_TIMEOUT (milliseconds) > 10s.
 	if cfg.Timeout > 0 {
 		c.timeout = cfg.Timeout
 	} else {
@@ -304,7 +304,7 @@ func resolveOTLPConfig(cfg Config) otlpConfig {
 		c.timeout = time.Duration(ms) * time.Millisecond
 	}
 
-	// compression：只有显式 gzip 才压缩，其余（含 none/空/未知）一律不压缩。
+	// compression: only an explicit gzip compresses; everything else (none/empty/unknown) is uncompressed.
 	comp := strings.ToLower(strings.TrimSpace(cfg.Compression))
 	if comp == "" {
 		comp = strings.ToLower(strings.TrimSpace(os.Getenv(envOTLPCompression)))
@@ -317,10 +317,10 @@ func resolveOTLPConfig(cfg Config) otlpConfig {
 	return c
 }
 
-// resolveEndpointURL 按 §6.2 的优先级算出某个 signal 的最终 URL：
-// signal-specific **原样使用**（不拼路径，须自己写 /v1/traces）；否则用通用 base 拼上
-// suffix（/v1/traces 或 /v1/metrics）。endpoint 未带 scheme 时按 insecure 补
-// http://（true）或 https://（false）；已带 scheme 则以 scheme 为准。
+// resolveEndpointURL computes the final URL for a signal per the §6.2 precedence:
+// signal-specific is **used as-is** (no path appended, you must write /v1/traces yourself); otherwise the generic base plus
+// suffix (/v1/traces or /v1/metrics). When the endpoint has no scheme, insecure decides
+// http:// (true) or https:// (false); an existing scheme wins.
 func resolveEndpointURL(genericBase, signalEndpoint, suffix string, insecure bool) string {
 	if ep := strings.TrimSpace(signalEndpoint); ep != "" {
 		return withDefaultScheme(ep, insecure)
@@ -332,8 +332,8 @@ func resolveEndpointURL(genericBase, signalEndpoint, suffix string, insecure boo
 	return strings.TrimSuffix(withDefaultScheme(base, insecure), "/") + suffix
 }
 
-// withDefaultScheme 只给「未带 scheme」的 endpoint 补 scheme；已带 scheme 原样返回。
-// 无端口时 http→80 / https→443 由 http.Client 默认处理，这里不显式补端口。
+// withDefaultScheme only adds a scheme to endpoints "without one"; one that has a scheme is returned as-is.
+// Without a port, http→80 / https→443 is handled by the http.Client default; no explicit port is added here.
 func withDefaultScheme(raw string, insecure bool) string {
 	if strings.Contains(raw, "://") {
 		return raw
@@ -344,8 +344,8 @@ func withDefaultScheme(raw string, insecure bool) string {
 	return "https://" + raw
 }
 
-// headersForSignal：signal-specific headers（..._TRACES_HEADERS / ..._METRICS_HEADERS）
-// 优先于通用 ..._HEADERS —— 与 OTel SDK 一致，signal 级变量一旦非空就整组取代通用变量。
+// headersForSignal: signal-specific headers (..._TRACES_HEADERS / ..._METRICS_HEADERS)
+// beat the generic ..._HEADERS — as in the OTel SDK, a non-empty signal-level variable replaces the whole generic set.
 func headersForSignal(generic map[string]string, signalEnv string) map[string]string {
 	if s := strings.TrimSpace(signalEnv); s != "" {
 		if h := parseKeyValues(s); len(h) > 0 {
@@ -355,9 +355,9 @@ func headersForSignal(generic map[string]string, signalEnv string) map[string]st
 	return generic
 }
 
-// parseKeyValues 解析 OTel 的 k1=v1,k2=v2 列表（W3C Baggage 风格：按逗号分隔，
-// **不支持分号** —— 那是 gRPC metadata 的口径）。每项按**首个** '=' 切分，键/值都
-// trim；没有 '=' 或键为空的项直接忽略。返回的 map 永不为 nil。
+// parseKeyValues parses the OTel k1=v1,k2=v2 list (W3C Baggage style: comma separated,
+// **no semicolons** — that is the gRPC metadata form). Each item is split on the **first** '='; keys and values
+// are trimmed; items without '=' or with an empty key are ignored. The returned map is never nil.
 func parseKeyValues(raw string) map[string]string {
 	out := make(map[string]string)
 	raw = strings.TrimSpace(raw)
@@ -382,7 +382,7 @@ func parseKeyValues(raw string) map[string]string {
 	return out
 }
 
-// cloneHeaders 复制 headers map（导出器持有自己的副本，避免与 Config 共享可变 map）。
+// cloneHeaders copies the headers map (the exporter keeps its own copy, not sharing a mutable map with Config).
 func cloneHeaders(in map[string]string) map[string]string {
 	out := make(map[string]string, len(in))
 	for k, v := range in {
@@ -391,7 +391,7 @@ func cloneHeaders(in map[string]string) map[string]string {
 	return out
 }
 
-// envBool 解析布尔 env（"1"/"true"/"TRUE" 等）；空或解析失败 → false。
+// envBool parses a boolean env ("1"/"true"/"TRUE" etc.); empty or unparsable → false.
 func envBool(key string) bool {
 	v := strings.TrimSpace(os.Getenv(key))
 	if v == "" {
@@ -404,7 +404,7 @@ func envBool(key string) bool {
 	return b
 }
 
-// firstNonEmpty 返回第一个 trim 后非空的字符串（用于 Config 显式字段 > env 的优先级）。
+// firstNonEmpty returns the first string that is non-empty after trimming (for the Config field > env precedence).
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if s := strings.TrimSpace(v); s != "" {
@@ -414,7 +414,7 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// defaultTracesDir 是默认 jsonl 根目录 ~/.yagent/data/traces（与 ~/.yagent/logs 同级约定）。
+// defaultTracesDir is the default jsonl root ~/.yagent/data/traces (same convention as ~/.yagent/logs).
 func defaultTracesDir() string {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		return filepath.Join(home, ".yagent", "data", "traces")
@@ -434,11 +434,11 @@ func envInt(key string, fallback int) int {
 	return n
 }
 
-// buildState 按 cfg 装配一个可用的 runtimeState（必要时新建并启动 store）。
+// buildState assembles a usable runtimeState from cfg (creating and starting a store when needed).
 func buildState(cfg Config) (*runtimeState, error) {
 	res := resolveConfig(cfg)
-	// resource 属性是包级生效快照：本地信封（encodeEnvelope）与远程 metric 编码都取它，
-	// 保证本地与远端的 resource 一致（§7.1）。
+	// Resource attributes are a package-level effective snapshot: the local envelope (encodeEnvelope) and remote metric
+	// encoding both read it, keeping local and remote resources consistent (§7.1).
 	setResourceAttrs(res.resourceAttrs)
 	if res.mode == "off" {
 		return &runtimeState{mode: res.mode, content: res.content}, nil
@@ -446,13 +446,13 @@ func buildState(cfg Config) (*runtimeState, error) {
 	if err := os.MkdirAll(res.dir, 0o755); err != nil {
 		return nil, fmt.Errorf("telemetry: create dir %s: %w", res.dir, err)
 	}
-	// 保留期清扫在启动时做一次（§9）。
+	// The retention sweep runs once at startup (§9).
 	cleanOldFiles(res.dir, res.retentionDays)
 	st := newStore(res.dir)
 	var exp *exporter
 	if res.mode == "otlp" && res.otlp.hasEndpoint() {
-		// 纯构造（不建连接、不起 goroutine）；endpoint 全空 → 不装配 exporter，
-		// 退化为 local 语义（§6.4：不报错、不 panic）。
+		// Pure construction (no connection, no goroutine); with no endpoint no exporter is assembled and
+		// it degrades to local semantics (§6.4: no error, no panic).
 		exp = newExporter(res.otlp)
 		st.exp = exp
 	}
@@ -460,7 +460,7 @@ func buildState(cfg Config) (*runtimeState, error) {
 	return &runtimeState{mode: res.mode, content: res.content, store: st, exporter: exp}, nil
 }
 
-// currentState 惰性初始化：首次使用读 env、起后台 goroutine（off 模式不起）。
+// currentState is lazily initialized: the first use reads env and starts the background goroutine (off mode starts none).
 func currentState() *runtimeState {
 	if st := global.Load(); st != nil {
 		return st
@@ -472,17 +472,17 @@ func currentState() *runtimeState {
 	}
 	st, err := buildState(Config{})
 	if err != nil {
-		// 连目录都建不起来：退化为 off，永不 panic、永不阻塞业务。
+		// The directory cannot even be created: degrade to off, never panic and never block the caller.
 		st = &runtimeState{mode: "off", content: ContentOff}
 	}
 	global.Store(st)
 	return st
 }
 
-// Init 显式（可重入）初始化遥测：重建 store，旧的 flush 后停掉。
+// Init explicitly (re-entrantly) initializes telemetry: rebuilds the store and flushes then stops the old one.
 //
-// 测试用它把 Dir 指到 t.TempDir()；app 装配可用它在启动期一次性配置。
-// 可重复调用；off 模式下不启动任何 goroutine。
+// Tests use it to point Dir at t.TempDir(); app assembly can use it to configure once at startup.
+// Safe to call repeatedly; off mode starts no goroutine.
 func Init(cfg Config) (err error) {
 	defer func() {
 		if recover() != nil {
@@ -500,13 +500,13 @@ func Init(cfg Config) (err error) {
 		shutdownStore(old)
 		return berr
 	}
-	// 先切到新状态，再停旧 store —— 并发写入立刻落到新 store 上。
+	// Switch to the new state first, then stop the old store — concurrent writers land on the new store at once.
 	global.Store(st)
 	shutdownStore(old)
 	return nil
 }
 
-// shutdownStore 停掉旧 store（最多等 5s，避免 Init 被卡住）。
+// shutdownStore stops the old store (waits at most 5s so Init does not hang).
 func shutdownStore(st *runtimeState) {
 	if st == nil || st.store == nil {
 		return
@@ -516,8 +516,8 @@ func shutdownStore(st *runtimeState) {
 	_ = st.store.shutdown(ctx)
 }
 
-// Enabled 报告遥测当前是否生效（off 模式或已 Shutdown → false）。
-// 不会触发惰性初始化（不在这里起 goroutine）。
+// Enabled reports whether telemetry is currently active (off mode or already Shutdown → false).
+// Does not trigger lazy initialization (no goroutine is started here).
 func Enabled() (on bool) {
 	defer func() {
 		if recover() != nil {
@@ -530,11 +530,11 @@ func Enabled() (on bool) {
 	return resolveConfig(Config{}).mode != "off"
 }
 
-// ContentModeValue 返回生效的内容采集级别（每次调用动态求值，写入点只查这一个函数）。
+// ContentModeValue returns the effective content collection level (evaluated on every call; write points check only this function).
 //
-// 优先级：运行期显式值（config.toml [telemetry] content / TUI 设置面板 → 原子 override）
-// > env YAGENT_TELEMETRY_CONTENT（显式设置了 off / ref / full 时）
-// > 默认 off（不上报消息体）。
+// Precedence: the explicit runtime value (config.toml [telemetry] content / TUI settings panel → atomic override)
+// > env YAGENT_TELEMETRY_CONTENT (when explicitly set to off / ref / full)
+// > default off (no message bodies reported).
 func ContentModeValue() (m ContentMode) {
 	defer func() {
 		if recover() != nil {

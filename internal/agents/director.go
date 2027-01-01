@@ -65,30 +65,30 @@ type DirectorAgent struct {
 	adapter                 *DirectorAdapter
 	llmClient               *llm.Client
 
-	// plasmaGen 是生成式 Agent 的**唯一**生成入口（ADR-14/15）。nil = 不可用：
-	// delegate_meta 不进工具面，原因进 Surface.Skipped。Director 不认识 spawner/
-	// workdir/--fix —— 它只知道"给我一份编译通过的 bundle，或一句可读的失败原因"。
+	// plasmaGen is the **only** generation entry point for generative Agents (ADR-14/15). nil = unavailable:
+	// delegate_meta stays out of the tool surface and the reason goes to Surface.Skipped. Director knows nothing about spawner/
+	// workdir/--fix — it only asks for "a bundle that compiles, or a readable failure reason".
 	plasmaGen plasmaGenerator
-	// plasmaWhy 是装配期判出的降级原因（nil 生成器时给模型与日志看）。
+	// plasmaWhy is the degradation reason decided at assembly time (shown to the model and the log when the generator is nil).
 	plasmaWhy string
-	// plasmaStore 是产物仓（nil ⇒ config.PlasmaStoreDir()）。测试必须能指到临时目录，
-	// 否则一条单测会把 bundle 写进用户的 home。
+	// plasmaStore is the artifact store (nil => config.PlasmaStoreDir()). Tests must be able to point at a temp dir,
+	// otherwise a single unit test would write a bundle into the user's home.
 	plasmaStore *plasma.Store
-	// plasmaRunner 是 5a 结构夹具的执行器（nil ⇒ 零值 PlasmaFixtureRunner）。
+	// plasmaRunner is the executor for the 5a structural fixture (nil => a zero PlasmaFixtureRunner).
 	plasmaRunner plasma.FixtureRunner
-	// execConfigs 是 LinkPlan.Config 的存放处（key = CustomAgent.Name）。
-	// 为什么不在 CustomAgent 上加字段：那是 director 子包的纯数据类型，加一个
-	// plasma 的 view 会让"编排内核"认识装配参数；执行参数归门面层。
+	// execConfigs holds LinkPlan.Config (key = CustomAgent.Name).
+	// Why not add a field to CustomAgent: that is a pure data type of the director subpackage, and adding a
+	// plasma view would make the "orchestration core" aware of assembly parameters; execution parameters belong to the facade.
 	execConfigs map[string]plasma.ExecutorConfigView
 	execMu      sync.RWMutex
 
-	// plasmaAgents 是加载期/生成期登记下来的坐标（hash/grade/批准态/生效工具面）。
-	// 它是遥测的 `bundle_hash`/`grade` 与升级门的**唯一**来源。nil = 还没装过任何 Agent。
+	// plasmaAgents are the coordinates registered at load/generation time (hash/grade/approval state/effective tool surface).
+	// It is the **only** source of the `bundle_hash`/`grade` telemetry and of the upgrade gate. nil = no Agent installed yet.
 	plasmaAgents map[string]plasmaAgentInfo
 	plasmaMu     sync.RWMutex
-	// plasmaMaxLoadedAgents 是加载预算（0 = 读 [plasma] max_loaded_agents）。
+	// plasmaMaxLoadedAgents is the load budget (0 = read [plasma] max_loaded_agents).
 	plasmaMaxLoadedAgents int
-	// userConfirm 是升级批准的用户确认通道（nil = 未装配 ⇒ 越权 Agent 一律不放行）。
+	// userConfirm is the user confirmation channel for upgrade approval (nil = not wired => privileged Agents are never allowed).
 	userConfirm UserConfirmer
 
 	blueprint *BlueprintView
@@ -103,31 +103,31 @@ type DirectorAgent struct {
 	delegateIdleTimeout  time.Duration
 	delegateTotalTimeout time.Duration
 
-	// onDelegationMetrics 是遥测接缝（ADR-6，P4 提供机制，P9 由 app 接线）。nil = 关闭。
-	// 写入点是 directorToolRunner.Call 的 outcome 汇聚处 —— 三条委派分支唯一的共同出口。
+	// onDelegationMetrics is the telemetry seam (ADR-6; P4 provides the mechanism, P9 wires it from app). nil = off.
+	// Its write point is the outcome gathering in directorToolRunner.Call — the single common exit of the three delegation branches.
 	onDelegationMetrics func(DelegationMetrics)
 
 	maxParallelReadOnlyTools int
 
-	// maxExitPayloadBytes 是 agent_exit 原始参数的字节上限（归一化后恒 > 0）：
-	// 归一化在构造期做一次，planner 与 custom agent 两条路径读同一个值。
+	// maxExitPayloadBytes is the byte cap for the raw agent_exit arguments (always > 0 after normalization):
+	// normalization happens once at construction; the planner and the custom agent path read the same value.
 	maxExitPayloadBytes int
 
-	// toolResultMaxTokens 是单条工具结果的写入侧 token 预算（[agent] tool_result_max_tokens）。
-	// 与上面那个字段相反，**0 有意义（不限制）**，所以这里不做归一化：缺省 4000 已经由
-	// config 的 validate() 按"键是否存在"落地，再折一次会让"显式关掉"变成关不掉。
+	// toolResultMaxTokens is the write-side token budget for a single tool result ([agent] tool_result_max_tokens).
+	// Unlike the field above, **0 is meaningful (no limit)**, so it is not normalized here: the default 4000 is
+	// already applied by config validate() based on key presence, and folding it again would make "explicitly off" impossible.
 	toolResultMaxTokens int
 
-	// maxDelegationsPerTurn 是一个 turn 里能真正发起的 delegate_* 次数上限
-	// （[agent] max_delegations_per_turn）。与 toolResultMaxTokens 同一条约定：**0 有意义
-	// （不限制）**，所以这里不做归一化 —— 缺省就是 0，也等于旧行为。负数在 config 的
-	// validate() 里已被拒收，运行期见不到。
+	// maxDelegationsPerTurn caps how many delegate_* calls can really be started in one turn
+	// ([agent] max_delegations_per_turn). Same convention as toolResultMaxTokens: **0 is meaningful
+	// ** (no limit), so it is not normalized here — the default is 0 and equals the old behaviour. Negative values are
+	// already rejected in config validate() and never reach runtime.
 	maxDelegationsPerTurn int
 
 	maxParallelDelegations int
 
-	// delegateQueueTimeout 是一次 delegate_* 调用在并发槽上的排队上限（归一化后恒 > 0）：
-	// 超时只让这一次排队中的调用失败回模型，已经在跑的委派不受影响。
+	// delegateQueueTimeout is the queue cap for one delegate_* call on a concurrency slot (always > 0 after normalization):
+	// a timeout only fails that one queued call back to the model; running delegations are unaffected.
 	delegateQueueTimeout time.Duration
 
 	EnhancedCommanderCfg config.EnhancedCommanderConfig
@@ -180,19 +180,19 @@ type DirectorAgentParams struct {
 	DevOpsAgent  *DevOpsAgent
 	BrowserAgent *BrowserAgent
 
-	// PlasmaGenerator 是生成器（nil = 不可用，走降级）。类型窄到一次 Generate：
-	// 装配层传 *PlasmaTrampoline，测试传假实现 —— 都不必起子进程。
+	// PlasmaGenerator is the generator (nil = unavailable, degrades). The type is narrowed to a single Generate:
+	// the assembly layer passes *PlasmaTrampoline and tests pass a fake — neither needs a subprocess.
 	PlasmaGenerator plasmaGenerator
-	// PlasmaUnavailable 是装配期判出的降级原因（nil 生成器时进 Skipped 与错误文案）。
+	// PlasmaUnavailable is the degradation reason decided at assembly time (feeds Skipped and the error text when the generator is nil).
 	PlasmaUnavailable string
-	// PlasmaStore 是产物仓（nil ⇒ config.PlasmaStoreDir()）。
+	// PlasmaStore is the artifact store (nil => config.PlasmaStoreDir()).
 	PlasmaStore *plasma.Store
-	// PlasmaFixtureRunner 是 5a 执行器（nil ⇒ 零值 PlasmaFixtureRunner，与 CLI 同形）。
+	// PlasmaFixtureRunner is the 5a executor (nil => a zero PlasmaFixtureRunner, same shape as the CLI).
 	PlasmaFixtureRunner plasma.FixtureRunner
-	// PlasmaMaxLoadedAgents 是加载预算（0 ⇒ 读 [plasma] max_loaded_agents）。
-	// 显式参数存在的理由与 PlasmaStore 相同：测试要能把"预算 1"钉死，不必改全局配置。
+	// PlasmaMaxLoadedAgents is the load budget (0 => read [plasma] max_loaded_agents).
+	// The explicit parameter exists for the same reason as PlasmaStore: tests must pin "budget 1" without touching global config.
 	PlasmaMaxLoadedAgents int
-	// UserConfirm 是升级批准的用户确认通道（nil ⇒ 越权 Agent 一律不放行并给出可读原因）。
+	// UserConfirm is the user confirmation channel for upgrade approval (nil => privileged Agents are never allowed, with a readable reason).
 	UserConfirm UserConfirmer
 
 	MaxSteps       int
@@ -213,11 +213,11 @@ func NewDirectorAgent(p DirectorAgentParams) *DirectorAgent {
 	adapterCfg.CircuitBreakerResetTimeout = p.Config.LLM.CircuitBreakerResetTimeout
 	adapterCfg.LLMRetries = p.Config.LLM.StepRetries
 
-	// 生效 LLM 调用超时：全局运行期值 > [llm] timeout > 程序保证默认值 —— 与
-	// currentLLMTimeout() 同一条优先级链，构造期解析一次给 llmTimeout 与 delegate idle
-	// 派生共用。idle 派生必须读这个"生效值"而不是 p.Config.LLM.Timeout 原值：
-	// [llm] timeout 未配时原值是 0，DeriveDelegateIdleTimeout(0) 会走 5m 兜底 → 10m，
-	// 与真实的 10m 单次调用预算相等，空闲阈值形同虚设（正常长推理会被误杀）。
+	// Effective LLM call timeout: global runtime value > [llm] timeout > program default — the same
+	// precedence chain as currentLLMTimeout(), resolved once at construction and shared by llmTimeout and the delegate idle
+	// derivation. The idle derivation must read this "effective value", not the raw p.Config.LLM.Timeout:
+	// with [llm] timeout unset the raw value is 0 and DeriveDelegateIdleTimeout(0) takes the 5m fallback → 10m,
+	// which equals the real 10m single-call budget, making the idle threshold meaningless (long reasoning gets killed).
 	effectiveLLMTimeout := func() time.Duration {
 		if t := config.GlobalLLMTimeout(); t > 0 {
 			return t
@@ -270,12 +270,12 @@ func NewDirectorAgent(p DirectorAgentParams) *DirectorAgent {
 			if p.Config.Agent.DelegateIdleTimeout > 0 {
 				return p.Config.Agent.DelegateIdleTimeout
 			}
-			// 输入是运行期生效的 LLM 超时（不是配置原值）：缺省 [llm] timeout 时
-			// 派生 max(10m, 10m+5m) = 15m，而不是退化后的 10m。
+			// The input is the runtime effective LLM timeout (not the raw config value): with the default [llm] timeout
+			// it derives max(10m, 10m+5m) = 15m instead of the degraded 10m.
 			return config.DeriveDelegateIdleTimeout(effectiveLLMTimeout)
 		}(),
-		// 总上限三态（>0 用配置值 / <0 显式禁用折成 0 / ==0 回填默认 20m）解析在
-		// resolveDelegateTotalTimeout 一处，判据不散在构造期。
+		// The three-state total cap (>0 uses the configured value / <0 explicitly disables, folded to 0 / ==0 fills in the 20m default) is
+		// resolved in one place, resolveDelegateTotalTimeout, so the criteria are not scattered across construction.
 		delegateTotalTimeout: resolveDelegateTotalTimeout(p.Config.Agent.DelegateTotalTimeout),
 
 		maxParallelReadOnlyTools: NormalizeMaxParallelReadOnlyTools(p.Config.Agent.MaxParallelReadOnlyTools),
@@ -308,9 +308,9 @@ func NewDirectorAgent(p DirectorAgentParams) *DirectorAgent {
 	}
 
 	self.rebuildSurface()
-	// 加载期接线（§6.5）：store → metaHandler + 工具面。必须在 rebuildSurface **之后** ——
-	// registerCustomAgent 往"当前那一份 Surface"追加，而 rebuildSurface 会把它整份换掉。
-	// 之后的每一轮 rebuildSurface 会从 metaHandler 重新挂上这些 spec（见 rebuildSurface）。
+	// Load-time wiring (§6.5): store → metaHandler + tool surface. Must come **after** rebuildSurface —
+	// registerCustomAgent appends to "the current Surface", and rebuildSurface replaces that whole thing.
+	// Every later rebuildSurface re-attaches these specs from metaHandler (see rebuildSurface).
 	self.loadPlasmaAgents(self.plasmaMaxLoadedAgents)
 
 	defs := self.surface.Defs()
@@ -415,12 +415,12 @@ func (a *DirectorAgent) executeCustomAgent(ctx context.Context, ca *CustomAgent,
 	cfg.LLM = a.LLM
 	cfg.Publisher = a.Publisher
 	cfg.AgentName = ca.DisplayName
-	// 执行参数来自 bundle.runtime（LinkPlan.Config），不再硬编码：写死 MaxSteps=15 会让
-	// step-budget 夹具永远绿，也让"plasma 决定运行时"变成空话。
+	// Execution parameters come from bundle.runtime (LinkPlan.Config), no longer hard-coded: a fixed MaxSteps=15 would make
+	// the step-budget fixture pass forever and make "plasma decides the runtime" an empty promise.
 	//
-	// 没有计划（老路径直接 registerCustomAgent 的 Agent）时**整套回落**历史值，而不是把
-	// 零值 view 套上去：view.StopOnFinish 的零值是 false，套上去的后果是 agent_exit 不再
-	// 终止循环（用例：TestCustomAgentDelegateTool_FinishTerminates 从 1 次 LLM 调用变 2 次）。
+	// With no plan (an Agent from the old registerCustomAgent path) the **whole set falls back** to the historic values
+	// rather than applying a zero view: view.StopOnFinish defaults to false, so applying it would stop agent_exit from
+	// terminating the loop (case: TestCustomAgentDelegateTool_FinishTerminates goes from 1 LLM call to 2).
 	planCfg, fromPlan := a.executorConfigFor(ca.Name)
 	if fromPlan {
 		applyExecutorConfig(&cfg, planCfg, a.currentLLMTimeout())
@@ -443,8 +443,8 @@ func (a *DirectorAgent) executeCustomAgent(ctx context.Context, ca *CustomAgent,
 	}
 
 	agentResult := FinalizeResultFull(ca.DisplayName, task, result)
-	// custom 分支的执行者是 ca.Name（plasma 的 snake 名，与 delegate_ 后缀一致）：
-	// 遥测按这个名字分组，从工具名反推会把 delegate_meta 的首次执行记到 "meta" 头上。
+	// The executor of the custom branch is ca.Name (the plasma snake name, matching the delegate_ suffix):
+	// telemetry groups by this name, and deriving it from the tool name would book delegate_meta's first run under "meta".
 	recordDelegationOutcomeFor(ctx, ca.Name, agentResult)
 
 	noteRef := a.writeDelegateNote(ca.Name, "delegate_"+ca.Name, task, agentResult, nil)
@@ -452,13 +452,13 @@ func (a *DirectorAgent) executeCustomAgent(ctx context.Context, ca *CustomAgent,
 	return result.Text, nil
 }
 
-// applyExecutorConfig 把 plasma 的运行时视图套到 ExecutorConfig 上。
+// applyExecutorConfig applies plasma's runtime view onto ExecutorConfig.
 //
-// 三条守卫，缺一条都会让"配置读到了但没生效"变成静默缺陷：
-//   - MaxSteps ≤0 → 兜底 15：0 会让循环立刻停下（生成侧写了个空字段就等于 Agent 不动）；
-//   - LLMTimeout ≤0 → 用调用方给的全局超时：0 会被当作"不设超时"，与 [llm] timeout 脱钩；
-//   - found=false（老路径的 CustomAgent）→ 整套值保持历史硬编码并 warn，
-//     **不许**静默用零值 —— 那正是上面两条要挡的东西。
+// Three guards; missing any of them turns "the config was read but had no effect" into a silent bug:
+//   - MaxSteps <=0 → fall back to 15: 0 would stop the loop at once (an empty field from the generator means the Agent does nothing);
+//   - LLMTimeout <=0 → use the global timeout the caller passed: 0 counts as "no timeout" and decouples from [llm] timeout;
+//   - found=false (a CustomAgent on the old path) → keep the whole historic set and warn,
+//     **never** silently use zero values — that is exactly what the two guards above prevent.
 func applyExecutorConfig(cfg *ExecutorConfig, view plasma.ExecutorConfigView, fallbackTimeout time.Duration) {
 	if view.MaxSteps <= 0 {
 		view.MaxSteps = defaultCustomAgentMaxSteps
@@ -472,16 +472,16 @@ func applyExecutorConfig(cfg *ExecutorConfig, view plasma.ExecutorConfigView, fa
 	if view.MaxParallelReadOnlyTools > 0 {
 		cfg.MaxParallelReadOnlyTools = NormalizeMaxParallelReadOnlyTools(view.MaxParallelReadOnlyTools)
 	}
-	// 只覆盖 bundle 声明的那两个旋钮：compression.Options 的其余字段（Threshold/
-	// UltimateEnabled…）来自 DefaultExecutorConfig，整份替换会把它们清零。
+	// Only the two knobs the bundle declares are overwritten: the other compression.Options fields (Threshold/
+	// UltimateEnabled…) come from DefaultExecutorConfig, and replacing the whole struct would zero them.
 	cfg.Compression.Enabled = view.CompressionEnable
 	if view.KeepToolResultTokens > 0 {
 		cfg.Compression.KeepTokens = view.KeepToolResultTokens
 	}
 }
 
-// defaultCustomAgentMaxSteps 是"没有 plan"时的兜底步数，与历史硬编码同值。
-// 它现在只服务老路径（P9a 之前的 CustomAgent），不是可调参数。
+// defaultCustomAgentMaxSteps is the fallback step count when there is "no plan", equal to the historic hard-coded value.
+// It now only serves the old path (CustomAgent before P9a) and is not a tunable.
 const defaultCustomAgentMaxSteps = 15
 
 func (a *DirectorAgent) injectSubAgentMemory(result AgentResult, toolCallID string, toolName string) {
@@ -545,9 +545,9 @@ func (a *DirectorAgent) createRolloutWriter(ctx context.Context, agentName, task
 
 	writer.SetBoardID(a.boardID)
 	writer.SetDelegation(memory.DelegationIDFrom(ctx), memory.RolloutSessionIDFrom(ctx))
-	// trace 坐标（设计文档 §7 #9）：只有这里手上有 ctx，所以和 board/delegation 同一条约定 ——
-	// 绑一次、WriteSessionMeta 兜底填。遥测 off / 没有 span 时 TraceID 返回空串，SetTraceID 忽略它，
-	// SessionMeta 里这个 omitempty 字段就不落盘（与从前逐字节一致）。
+	// trace coordinates (design doc §7 #9): only this point holds ctx, so the same convention as the board/delegation —
+	// bind once, WriteSessionMeta fills the rest. With telemetry off / no span, TraceID returns "", SetTraceID ignores it,
+	// so the omitempty field is not written to SessionMeta (byte-identical to before).
 	writer.SetTraceID(telemetry.TraceID(ctx))
 
 	slog.Debug("Rollout: writer created for delegate agent",
@@ -564,13 +564,13 @@ func (a *DirectorAgent) computeProjectID() string {
 
 type delegationOutcome struct {
 	result AgentResult
-	// agent 是**真正执行这次委派**的 Agent 名（plasma 的 snake 名，与工具名后缀一致）。
-	// 只有 custom 分支填它：`delegate_meta` 的执行者是它刚生成的 Agent，不是 "meta" ——
-	// 从工具名反推会把一行 security_auditor 的步数/token 记在 "meta" 名下，而评分侧
-	// 正是按这个名字分组的（ADR-6）。空串 = 从工具名反推（内建委派）。
+	// agent is the Agent name that **really executes this delegation** (plasma snake name, matching the tool name suffix).
+	// Only the custom branch sets it: the executor of `delegate_meta` is the Agent it just generated, not "meta" —
+	// deriving it from the tool name would book one security_auditor's steps/tokens under "meta", while scoring
+	// groups by that name (ADR-6). Empty string = derive from the tool name (built-in delegation).
 	agent string
-	// noteRef 是这次委派写下的便签引用（blackboard 关闭时为空）。它跟着 outcome 走而不是
-	// 挂 Director 的字段：并行委派下那个字段会串味（与 result 同一个理由）。
+	// noteRef is the note reference written by this delegation (empty when the blackboard is off). It travels with the outcome
+	// instead of a Director field: under parallel delegation that field would mix up entries (same reason as result).
 	noteRef string
 	has     bool
 }
@@ -590,11 +590,11 @@ func recordDelegationOutcome(ctx context.Context, result AgentResult) {
 	o.result, o.has = result, true
 }
 
-// recordDelegationOutcomeFor 是 custom 分支的版本：额外记下**执行者**名字。
+// recordDelegationOutcomeFor is the custom-branch version: it also records the **executor** name.
 //
-// 为什么不能省：`delegate_meta` 的 ad.Call 返回时，outcome.result 是它刚生成并跑完的
-// 那个 Agent 的结果。从工具名反推会把 agent 记成 "meta"，于是账本里出现一条
-// "meta 跑了 1 步、花了 N token" —— 而 meta 根本没有 LLM 循环（它只驱动生成器）。
+// Why it cannot be skipped: when `delegate_meta`'s ad.Call returns, outcome.result is the result of the Agent it just
+// generated and ran. Deriving the agent from the tool name would record "meta", so the ledger would show
+// "meta ran 1 step and spent N tokens" — yet meta has no LLM loop (it only drives the generator).
 func recordDelegationOutcomeFor(ctx context.Context, agent string, result AgentResult) {
 	o, ok := ctx.Value(delegationOutcomeKey{}).(*delegationOutcome)
 	if !ok || o == nil {
@@ -603,8 +603,8 @@ func recordDelegationOutcomeFor(ctx context.Context, agent string, result AgentR
 	o.result, o.agent, o.has = result, agent, true
 }
 
-// recordDelegationNoteRef 记下便签引用（在 writeDelegateNote 之后调用）。
-// 与 result 分开两个函数：写便签晚于取结果，而"结果有了、便签没写成"是合法状态。
+// recordDelegationNoteRef records the note reference (called after writeDelegateNote).
+// A separate function from result because the note is written after the result is taken, and "result ready, note not written" is a valid state.
 func recordDelegationNoteRef(ctx context.Context, ref string) {
 	o, ok := ctx.Value(delegationOutcomeKey{}).(*delegationOutcome)
 	if !ok || o == nil {
@@ -734,7 +734,7 @@ func (a *DirectorAgent) packDelegateTask(task string, params map[string]interfac
 	bp := a.blueprint.ProseForTask(task)
 
 	md := ""
-	// 局部文档的唯一注入判据是 targetAgent（moduleDocsExcludedTarget 在 module_docs.go，只此一处调用）。
+	// The only injection criterion for local docs is targetAgent (moduleDocsExcludedTarget in module_docs.go, called only here).
 	if a.env != nil && !moduleDocsExcludedTarget(targetAgent) {
 		md = LocalDocsForTask(a.env.ProjectPath(), task)
 	}
@@ -783,7 +783,7 @@ func (a *DirectorAgent) packDelegateTask(task string, params map[string]interfac
 }
 
 func (a *DirectorAgent) artifactInfo(id string) (string, int, bool) {
-	// LoadMeta：只要 Summary/CharCount 去渲染 context_refs，不必把整份正文解进内存。
+	// LoadMeta: only Summary/CharCount are needed to render context_refs, so the whole body need not be decoded into memory.
 	art, err := artifact.DefaultStore().LoadMeta(a.computeProjectID(), id)
 	if err != nil {
 		return "", 0, false
@@ -837,10 +837,10 @@ type directorToolRunner struct {
 
 	delegateSem chan struct{}
 
-	// rollout 是 Director 这一轮的 rollout writer（nil = 落盘关闭或测试）。
-	// 只用它来把委派生命周期事件也写一条 event_msg：事件流是"当下看得见"，rollout 是
-	// "事后查得到"，而这次现场失败的正是后者（等待期 725 秒零新行）。字段而不是参数：
-	// 十来个测试直接调 newDirectorToolRunner(a, state)，多一个必填参数会把它们全改一遍。
+	// rollout is the Director's rollout writer for this turn (nil = disk logging off or a test).
+	// It is only used to also write an event_msg for delegation lifecycle events: the event stream is "visible now", rollout is
+	// "findable later", and the latter is what failed in the field (725 seconds with no new lines while waiting). A field not a parameter:
+	// a dozen tests call newDirectorToolRunner(a, state) directly, and a new required parameter would rewrite them all.
 	rollout *memory.RolloutWriter
 }
 
@@ -857,14 +857,14 @@ func (r *directorToolRunner) Specs() []llm.ToolDef {
 }
 
 func (r *directorToolRunner) Call(ctx context.Context, name string, argsJSON string, callID string) (out string, retErr error) {
-	// execute_tool span（设计文档 §7 #4）：Director 侧全部工具调用都从这一个入口走，
-	// delegate_* 也在内 —— 于是自然形成 execute_tool delegate_coding → invoke_agent coding
-	// 的父子链（子 span 在 delegateTo 里起，父 ctx 就是这里传下去的那份带 span 的 ctx）。
+	// execute_tool span (design doc §7 #4): every Director-side tool call goes through this single entry point,
+	// delegate_* included — which naturally forms the execute_tool delegate_coding → invoke_agent coding
+	// parent/child chain (the child span starts in delegateTo; the parent ctx is the span-carrying ctx passed down here).
 	//
-	// ctx 在入口就换成带 span 的：下面所有 cancelCtx / toolCtx（排队等槽、delegate 的
-	// activity 超时分支、普通工具超时分支）都由它派生。命名返回值 + defer 是为了覆盖
-	// 所有出口 —— 本函数有多个 return（不报错早退、排队超时、三种超时分类、成功），
-	// 逐点补 SetError 必漏；遥测 off 时 span 为 nil，*Span 方法 nil-receiver 安全。
+	// ctx is swapped for the span-carrying one at the entry: every cancelCtx / toolCtx below (queue wait, the delegate
+	// activity timeout branch, the plain tool timeout branch) derives from it. Named returns + defer cover
+	// every exit — this function has several returns (early return with no error, queue timeout, three timeout kinds, success)
+	// and setting SetError at each point would surely miss one; with telemetry off the span is nil and *Span methods are nil-receiver safe.
 	toolStart := time.Now()
 	ctx, span := genai.StartExecuteTool(ctx, name)
 	defer span.End()
@@ -874,9 +874,9 @@ func (r *directorToolRunner) Call(ctx context.Context, name string, argsJSON str
 		if retErr != nil {
 			span.SetError(retErr)
 		}
-		// Opt-In 工具调用内容（设计文档 §9；只有内容档位 full 才落，默认 off）：
-		// 与 executor.go 的 runToolCall 同形 —— 入参在作用域里，结果是命名返回值 out，
-		// 所以统一放在这个覆盖全部出口的 defer 里，且早于 span.End()（defer 是 LIFO）。
+		// Opt-in tool call content (design doc §9; only recorded at the full content level, off by default):
+		// same shape as runToolCall in executor.go — the arguments are in scope and the result is the named return out,
+		// so it lives in this defer that covers every exit, before span.End() (defers are LIFO).
 		genai.AttachToolCall(span, genai.ToolCallContent{
 			ID:        callID,
 			Arguments: argsJSON,
@@ -905,11 +905,11 @@ func (r *directorToolRunner) Call(ctx context.Context, name string, argsJSON str
 	isDelegate := strings.HasPrefix(name, "delegate_")
 
 	if isDelegate {
-		// 排队上限到了只让这一次调用失败（qErr 经 planner 的 err 通道变成一条
-		// "Error: delegate queue timeout: ..." 的 tool 结果回给模型）—— 已经在跑的
-		// 委派不取消，它们继续跑完、结果仍可用。
-		// 排队期间每 delegateQueueHeartbeatInterval 发一条 status_update 心跳，时间线上
-		// 那一行才有"在等槽"的进度可显示（此前池子满时界面完全静默，看起来像卡死）。
+		// Reaching the queue limit fails only this call (qErr becomes an
+		// "Error: delegate queue timeout: ..." tool result back to the model via the planner err channel) — running
+		// delegations are not cancelled; they finish and their results remain usable.
+		// While queued, a status_update heartbeat is sent every delegateQueueHeartbeatInterval so the timeline row
+		// can show "waiting for a slot" progress (before, a full pool was completely silent and looked stuck).
 		target := strings.TrimPrefix(ad.Name(), "delegate_")
 		release, qErr := acquireDelegateSlot(ctx, r.delegateSem, a.delegateQueueTimeout, func(waited time.Duration) {
 			if a.Publisher == nil {
@@ -941,13 +941,13 @@ func (r *directorToolRunner) Call(ctx context.Context, name string, argsJSON str
 		toolCtx, toolCancel = context.WithTimeout(cancelCtx, toolTimeout)
 	}
 
-	// 委派生命周期（P1-B）：拿到槽位之后到子 Agent 自己发出第一条 model_info 之前是
-	// 完全静默的（现场那次 725 秒 rollout 空档就是这么来的）。这里补上三件事：
-	// delegate_started（真的开始跑了）、每 30s 一条 status_update(phase=delegate_running)、
-	// 以及无论成功/报错/取消/panic 都有的 delegate_finished。
+	// Delegation lifecycle (P1-B): the stretch between getting a slot and the sub-agent's first model_info is
+	// completely silent (that is where the 725-second rollout gap came from). Three things are added here:
+	// delegate_started (it really started), a status_update(phase=delegate_running) every 30s,
+	// and delegate_finished on success/error/cancel/panic.
 	//
-	// 位置就是"拿到槽位之后、ad.Call 之前"：排队失败（qErr 已 return）不该有 started，
-	// 排队期仍由 delegate_queue 心跳负责 —— 两段首尾相接，界面在等槽 → 在跑之间不断档。
+	// The position is "after getting the slot, before ad.Call": a queue failure (qErr already returned) should not report started,
+	// the queue phase is still covered by the delegate_queue heartbeat — the two join end to end, so the UI never goes blank between waiting and running.
 	var (
 		delegateStart  time.Time
 		delegateTarget string
@@ -958,18 +958,18 @@ func (r *directorToolRunner) Call(ctx context.Context, name string, argsJSON str
 		delegateTarget = strings.TrimPrefix(ad.Name(), "delegate_")
 		delegateStart = time.Now()
 		r.emitDelegateStarted(delegateTarget, ad.Name(), callID, len(argsJSON))
-		// stop 阻塞到心跳 goroutine 真正退出且幂等：defer 它，panic 展开路径也会走到。
+		// stop blocks until the heartbeat goroutine really exits and is idempotent: defer it so the panic unwinding path reaches it too.
 		stopDelegateHeartbeat := startDelegateRunningHeartbeat(ctx, a.Publisher, delegateTarget, ad.Name(), delegateRunningHeartbeatInterval)
 		defer stopDelegateHeartbeat()
-		// 收尾事件走 defer：正常返回、错误返回、panic 展开三条路径都要有且只有一条
-		// delegate_finished，否则时间线上那一行永远是"在跑"。
-		// LIFO 顺序 = 发 finished → 停心跳 → 还槽位（release 最先注册）：排队者不会在
-		// 我们发完 finished 之前看到格子空出来。
+		// The closing event goes through defer: normal return, error return and panic unwinding must each have exactly one
+		// delegate_finished, otherwise that timeline row stays "running" forever.
+		// LIFO order = send finished → stop heartbeat → release slot (release registered first): a waiter will not
+		// see the slot free before we have sent finished.
 		defer func() {
 			rec := recover()
 			kind := llm.DelegateOutcomeSuccess
-			// stop_kind 只认 outcome 里真实带回来的值；拿不到就如实写 unknown，
-			// 绝不猜（升 StopKind 是内置子 Agent 的收尾词表，见 memory.StopKind*）。
+			// stop_kind only takes the value the outcome really carries; write unknown when it is missing,
+			// never guess (the StopKind enum is the built-in sub-agent vocabulary, see memory.StopKind*).
 			stopKind := llm.DelegateStopKindUnknown
 			if outcome != nil && outcome.has && outcome.result.StopKind != "" {
 				stopKind = outcome.result.StopKind
@@ -1059,9 +1059,9 @@ func (a *DirectorAgent) run(ctx context.Context, input string, mem *memory.Conve
 	}
 
 	prompts := func(ctx context.Context, in director.PromptInput) (string, error) {
-		// 拼接顺序 = 稳定 → 易变。前缀缓存按段失效，最易变的段必须放在末尾：
-		// customAgentPromptSection 只要注册/加载一个 plasma Agent 就会变，
-		// 放在中间会把 blueprint / skills / mcp 三段的缓存一起作废。
+		// Concatenation order = stable → volatile. The prefix cache invalidates per section, so the most volatile section must come last:
+		// customAgentPromptSection changes as soon as one plasma Agent is registered or loaded, and
+		// placing it in the middle would invalidate the blueprint / skills / mcp caches together.
 		systemPrompt := a.promptFmt.FormatPrompt(directorPrompt)
 		if a.surface != nil {
 			if catalog := a.surface.Catalog(); catalog != "" {
@@ -1090,7 +1090,7 @@ func (a *DirectorAgent) run(ctx context.Context, input string, mem *memory.Conve
 	}
 
 	toolRunner := newDirectorToolRunner(a, state)
-	// rollout 通道只用来给委派生命周期事件也留一条 event_msg（P1-B）；nil = 落盘关闭。
+	// The rollout channel is only used to leave an event_msg for delegation lifecycle events (P1-B); nil = disk logging off.
 	toolRunner.rollout = directorRolloutWriter
 
 	var recovery *director.RecoveryHandler
@@ -1126,8 +1126,8 @@ func (a *DirectorAgent) run(ctx context.Context, input string, mem *memory.Conve
 		ProjectID:                a.plannerProjectID(),
 		BoardID:                  a.boardIDForPlanner(),
 
-		// 会话启动的配置快照取证用（不参与任何判定）：配置路径可见性不保证，
-		// "显式关掉压缩"与"缺省启用"必须分开记。
+		// For forensic evidence of the session-start config snapshot (not used in any decision): config path visibility is not guaranteed,
+		// and "explicitly disabling compression" must be recorded separately from "enabled by default".
 		ConfigPath:                    a.loadedConfigPath(),
 		CompressionExplicitlyDisabled: a.EnhancedCommanderCfg.ContextCompressionExplicitlyDisabled(),
 	}
@@ -1158,10 +1158,10 @@ func (a *DirectorAgent) run(ctx context.Context, input string, mem *memory.Conve
 	return result.Text, err
 }
 
-// plannerProjectID 是 planner 的写入侧闸门落 tool-output artifact 的主键，与 read_artifact
-// 读取时同源（computeProjectID → director.ComputeProjectID(env.ProjectPath)）。env 缺失
-// （某些测试直接造 DirectorAgent）时回落空串 → ComputeProjectID("") == "default"，
-// 与读取侧未注入时算出来的目录仍然一致。
+// plannerProjectID is the key the planner's write-side gate uses for tool-output artifacts, same source as
+// read_artifact (computeProjectID → director.ComputeProjectID(env.ProjectPath)). When env is missing
+// (some tests build a DirectorAgent directly) it falls back to an empty string → ComputeProjectID("") == "default",
+// which still matches the directory computed by the read side when nothing is injected.
 func (a *DirectorAgent) plannerProjectID() string {
 	if a.env == nil {
 		return ""
@@ -1169,8 +1169,8 @@ func (a *DirectorAgent) plannerProjectID() string {
 	return a.computeProjectID()
 }
 
-// loadedConfigPath 是本次运行实际加载的配置文件路径。唯一运行期真相是 llm.Client.ConfigPath
-// （启动时由 main 写入）；client 缺失（某些测试直接造 DirectorAgent）时返回空串表示不可见。
+// loadedConfigPath is the config file path actually loaded in this run. The only runtime truth is llm.Client.ConfigPath
+// (written by main at startup); when the client is missing (some tests build a DirectorAgent directly) it returns "" to mean not visible.
 func (a *DirectorAgent) loadedConfigPath() string {
 	if a.llmClient != nil {
 		return a.llmClient.ConfigPath

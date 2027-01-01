@@ -17,42 +17,42 @@ import (
 )
 
 const (
-	// queueCapacity 是有界队列长度：满了就丢弃 + 计数，绝不阻塞调用方。
+	// queueCapacity is the bounded queue length: when full, drop + count, never block the caller.
 	queueCapacity = 4096
-	// flushBatchSize 是批量落盘的阈值：攒够 256 条立刻 flush。
+	// flushBatchSize is the batch flush threshold: flush as soon as 256 records accumulate.
 	flushBatchSize = 256
-	// flushInterval 是定时落盘间隔：不足一批也每 500ms 刷一次。
+	// flushInterval is the periodic flush interval: flush every 500ms even below a batch.
 	flushInterval = 500 * time.Millisecond
-	// defaultRetentionDays 是 jsonl 保留天数（YAGENT_TELEMETRY_RETENTION_DAYS 可覆盖）。
+	// defaultRetentionDays is the jsonl retention in days (overridable by YAGENT_TELEMETRY_RETENTION_DAYS).
 	defaultRetentionDays = 7
-	// serviceName 是 Resource 的 service.name（附录 C.5：至少设 service.name，
-	// 否则后端分不清数据来自哪个 Agent）。每行 envelope 都带它。
+	// serviceName is the Resource service.name (appendix C.5: at least set service.name,
+	// otherwise backends cannot tell which Agent the data came from). Every envelope line carries it.
 	serviceName = "yagent"
-	// metricKind* 是 metric 行里 kind 字段的三个取值。
+	// metricKind* are the three values of the kind field in a metric line.
 	metricKindCounter   = "counter"
 	metricKindHistogram = "histogram"
 	metricKindGauge     = "gauge"
-	// metricTelemetryDropped 是本包自己的丢弃计数指标名（§9：队列满时丢弃并计数）。
-	// 它不属于 GenAI 语义约定，字面量留在本包即可。
+	// metricTelemetryDropped is this package's own drop counter metric name (§9: drop and count when the queue is full).
+	// It is not part of the GenAI semantic conventions, so the literal stays in this package.
 	metricTelemetryDropped = "yagent.telemetry.dropped"
 )
 
-// record 是 jsonl 里的一行。
+// record is one line of jsonl.
 type record struct {
 	TS      string      `json:"ts"`
 	Service string      `json:"service,omitempty"`
 	Type    string      `json:"type"` // "span" | "metric"
 	Span    *spanJSON   `json:"span,omitempty"`
 	Metric  *metricJSON `json:"metric,omitempty"`
-	// Session 是这条 span 记录所属的 session_id（Start 时从 ctx 上抓的
-	// telemetry.WithSessionID），只用于内存里分派到 <session_id>.jsonl。
-	// json:"-" 保证落盘行形状不变：metric NDJSON 行不会多出字段，旧 NDJSON 的
-	// span 行也照旧解析。空串 = 无 session（落盘回退为按日期命名）。
+	// Session is the session_id this span record belongs to (captured from ctx at Start via
+	// telemetry.WithSessionID), used only in memory to route to <session_id>.jsonl.
+	// json:"-" keeps the on-disk line shape unchanged: metric NDJSON lines gain no field, and old NDJSON
+	// span lines still parse. Empty string = no session (falls back to a date-based file name).
 	Session string `json:"-"`
 }
 
-// spanJSON 是 Span 的序列化快照（字段名按设计文档 §5 / 契约固定）。
-// Attrs/Events/Links 永远非 nil：保证每行字段齐全（空即 {} / []）。
+// spanJSON is the serialized snapshot of a Span (field names fixed by design doc §5 / contract).
+// Attrs/Events/Links are always non-nil: every field is present in every line (empty means {} / []).
 type spanJSON struct {
 	TraceID    string         `json:"trace_id"`
 	SpanID     string         `json:"span_id"`
@@ -80,7 +80,7 @@ type linkJSON struct {
 	SpanID  string `json:"span_id"`
 }
 
-// metricJSON 是指标行的载荷。
+// metricJSON is the payload of a metric line.
 type metricJSON struct {
 	Name   string            `json:"name"`
 	Kind   string            `json:"kind"` // counter | histogram | gauge
@@ -88,53 +88,53 @@ type metricJSON struct {
 	Labels map[string]string `json:"labels"`
 }
 
-// store 是有界队列 + 批量落盘的实现。
+// store is a bounded queue plus batch flush implementation.
 //
-// 队列满时的语义与 memory/rollout_writer.go **相反**：rollout 是恢复语义的一部分，
-// 满了阻塞生产者、绝不丢记录；遥测是旁路观测，丢了最多是少一行诊断，绝不能因此把主循环
-// 拖住 —— 所以这里的 enqueue 用非阻塞 select，满则丢弃并计数（yagent.telemetry.dropped），
-// 调用方永远立即返回。
+// Semantics when the queue is full are **opposite** to memory/rollout_writer.go: rollout is part of recovery semantics,
+// so it blocks the producer and never drops; telemetry is side-channel observation, and dropping at worst loses one
+// diagnostic line — it must never stall the main loop — so enqueue uses a non-blocking select, drops and counts when full
+// (yagent.telemetry.dropped), and the caller always returns immediately.
 type store struct {
 	dir string
 	ch  chan record
 
 	closed  atomic.Bool
 	started atomic.Bool
-	// dropped 是队列满丢弃的条数（Dropped() 读它）。
+	// dropped is the number of records dropped on a full queue (read by Dropped()).
 	dropped atomic.Int64
-	// writeErr 是落盘失败次数（只计数，不写 stdout/stderr、不重试、不影响业务）。
+	// writeErr is the number of failed writes (counted only: no stdout/stderr, no retry, no effect on the caller).
 	writeErr atomic.Int64
 
 	stopCh   chan struct{}
 	done     chan struct{}
 	stopOnce sync.Once
 
-	// 以下字段只在 writer goroutine 里访问（单线程，无需锁）。
+	// The fields below are touched only by the writer goroutine (single-threaded, no lock needed).
 	//
-	// 落盘分两类文件（设计文档 §9）：
-	//   - span 走 <key>.jsonl —— 单文件 OTLP JSON 信封（agx 只认这个形状），每次 flush
-	//     原子重写；key 是净化后的 session_id，无 session 时回退为本地日期。
-	//   - 指标走 <date>.metrics.jsonl —— NDJSON 追加，行形状与改造前完全一致。
-	//     metricFile 是后者的追加句柄（跨天换文件）。
+	// Two kinds of files are written (design doc §9):
+	//   - spans go to <key>.jsonl — a single-file OTLP JSON envelope (agx only accepts this shape), atomically
+	//      rewritten on every flush; key is the sanitized session_id, falling back to the local date with no session.
+	//   - metrics go to <date>.metrics.jsonl — NDJSON append, line shape identical to before the refactor.
+	//      metricFile is the append handle for the latter (switches file across days).
 	metricFile *os.File
 	metricDate string
-	// spanFiles 按 key 累积已落盘的全部 span（OTLP 形状）。key = 净化后的 session_id，
-	// 无 session 时是本地日期（见 traceFileKey）。信封整份重写，所以必须自己记住此前
-	// 落了什么 —— 见 loadExistingSpans 的首次合并（同一 session 重启/恢复不丢 span）。
+	// spanFiles accumulates, per key, every span already written (OTLP shape). key = the sanitized session_id,
+	// or the local date with no session (see traceFileKey). The envelope is rewritten whole, so we must remember
+	// what was written before — see the first merge in loadExistingSpans (no spans lost on session restart/resume).
 	spanFiles map[string][]otlpSpan
-	// spanLoaded 记录哪些 key 已经做过首次「读回磁盘既有文件再合并」。
+	// spanLoaded records which keys have already done the first "read back the existing file and merge" step.
 	spanLoaded map[string]bool
-	// exp 是 OTLP/HTTP 远程导出器；nil = 不导出（local / off / otlp 无 endpoint）。
-	// flush 只把**已编码字节**非阻塞投进它的有界队列 —— writer goroutine 永不做网络 I/O。
+	// exp is the OTLP/HTTP remote exporter; nil = no export (local / off / otlp without an endpoint).
+	// flush only puts **encoded bytes** into its bounded queue non-blockingly — the writer goroutine never does network I/O.
 	exp *exporter
-	// droppedReported 是已经作为 metric 写出过的丢弃计数（避免重复上报）。
+	// droppedReported is the drop count already emitted as a metric (to avoid double reporting).
 	droppedReported int64
-	// exportDroppedReported 是已经作为 metric 写出过的**导出**丢弃计数。
+	// exportDroppedReported is the **export** drop count already emitted as a metric.
 	exportDroppedReported int64
 }
 
-// newStore 创建 store，但**不启动** writer goroutine（由 start 显式启动，
-// 这样测试可以构造一个「永不落盘」的 store 来确定性验证队列满语义）。
+// newStore creates a store but does **not start** the writer goroutine (start does that explicitly,
+// so a test can build a "never writes to disk" store and deterministically verify the full-queue semantics).
 func newStore(dir string) *store {
 	return &store{
 		dir:        dir,
@@ -146,13 +146,13 @@ func newStore(dir string) *store {
 	}
 }
 
-// start 启动后台 writer goroutine（每个 store 只能 start 一次）。
+// start starts the background writer goroutine (each store may be started only once).
 //
-// 起 goroutine 走 supervise 根域（全仓硬禁裸 `go`，守卫是 scripts/check_no_bare_go.sh）：
-// 这条 runner 是进程级后台工作，必须有名字、有 recover、退出时有人能等它。
-// **生命周期语义不变**：仍然是 stopCh/Shutdown 说话 —— 根域 ctx 是 Background 且永不取消
-// （本包不制造取消，见 internal/supervise 的约定），所以 fn 拿到 ctx 只是为了归属该域，
-// 不参与退出判决；done 仍由 run 的 defer 关闭，Shutdown 仍等它。
+// The goroutine is started in the supervise root (bare `go` is banned repo-wide, guarded by scripts/check_no_bare_go.sh):
+// this runner is process-level background work and must have a name, a recover, and someone able to wait for it.
+// **Lifetime semantics unchanged**: stopCh/Shutdown still decide — the root ctx is Background and never cancelled
+// (this package creates no cancellation, see the internal/supervise convention), so fn receives ctx only for domain
+// membership, not for exit decisions; done is still closed by run's defer and Shutdown still waits for it.
 func (s *store) start() {
 	if s == nil || s.started.Swap(true) {
 		return
@@ -163,8 +163,8 @@ func (s *store) start() {
 	}
 }
 
-// enqueue 非阻塞入队：队列满 → 丢弃 + 计数，绝不阻塞调用方。
-// Shutdown 之后 → 静默丢弃（退化为 no-op，绝不 panic：ch 从不 close）。
+// enqueue is a non-blocking enqueue: full queue → drop + count, never block the caller.
+// After Shutdown → silently dropped (a no-op, never panics: ch is never closed).
 func (s *store) enqueue(rec record) {
 	if s == nil || s.closed.Load() {
 		return
@@ -176,7 +176,7 @@ func (s *store) enqueue(rec record) {
 	}
 }
 
-// run 是 writer goroutine 主体：攒批 + 定时 flush；收到 stopCh 后把队列里剩下的灌完再退出。
+// run is the writer goroutine body: batch accumulation plus timed flush; on stopCh it drains the queue then exits.
 func (s *store) run() {
 	defer close(s.done)
 	defer s.closeOpenFiles()
@@ -203,7 +203,7 @@ func (s *store) run() {
 		case <-ticker.C:
 			flush()
 		case <-s.stopCh:
-			// 排空：把 shutdown 之前已经入队的记录全部 flush。
+			// Drain: flush every record that was enqueued before shutdown.
 			for {
 				select {
 				case rec := <-s.ch:
@@ -220,11 +220,11 @@ func (s *store) run() {
 	}
 }
 
-// flush 把一批记录分派到各自的落盘文件：span 按 key（净化后的 session_id，无 session 时
-// 回退本地日期）分别进 <key>.jsonl（OTLP 信封，整份重写），metric 进 <date>.metrics.jsonl
-// （NDJSON 追加）。落盘失败只计数（writeErr）：遥测失败不能影响业务，也绝不写 stdout/stderr。
+// flush routes a batch of records to their files: spans by key (the sanitized session_id, or the local date
+// without one) into <key>.jsonl (OTLP envelope, rewritten whole), metrics into <date>.metrics.jsonl
+// (NDJSON append). Write failures are only counted (writeErr): telemetry failure must not affect the caller, and never writes to stdout/stderr.
 func (s *store) flush(batch []record) {
-	// 把这段时间累计的丢弃数作为一条 counter 附带写出，避免它被「丢弃」本身吃掉。
+	// The dropped count accumulated in this interval is written out as an extra counter so it is not swallowed by the drop itself.
 	if d := s.dropped.Load(); d > s.droppedReported {
 		batch = append(batch, record{
 			TS: nowTS(), Service: serviceName, Type: "metric",
@@ -235,8 +235,8 @@ func (s *store) flush(batch []record) {
 		})
 		s.droppedReported = d
 	}
-	// 导出丢弃（exporter.dropped）同样作为 counter 补偿写出（export_dropped）：这条
-	// metric 自己也走上报路径，但它再失败只会在下一批多一条增量，不会自激。
+	// Export drops (exporter.dropped) are compensated the same way as a counter (export_dropped): this
+	// metric also goes through the report path, and a further failure only adds one more increment to the next batch, no self-amplification.
 	if s.exp != nil {
 		if d := s.exp.dropped.Load(); d > s.exportDroppedReported {
 			batch = append(batch, record{
@@ -250,8 +250,8 @@ func (s *store) flush(batch []record) {
 		}
 	}
 
-	// date 是 metric 文件的日期，也是无 session 的 span 的回退 key：口径与
-	// ~/.yagent/logs/app-<date>.log 一致（time.Now().Format("2006-01-02") 的本地日期）。
+	// date is the metric file's date and the fallback key for a session-less span: the same convention as
+	// ~/.yagent/logs/app-<date>.log (the local date of time.Now().Format("2006-01-02")).
 	date := time.Now().Format("2006-01-02")
 	if s.spanFiles == nil {
 		s.spanFiles = make(map[string][]otlpSpan)
@@ -262,12 +262,12 @@ func (s *store) flush(batch []record) {
 
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
-	// touched 是本批真含 span 的 key（先收集、落盘前排序：输出稳定，磁盘 diff 无意义抖动
-	// 更少）。同一个 key 同一批里的多条 span 合并进一次整份重写。
+	// touched are the keys that really got spans in this batch (collected first and sorted before writing: stable output,
+	//   less meaningless churn in disk diffs). Multiple spans for one key in a batch are merged into a single whole rewrite.
 	var touched []string
 	seen := make(map[string]bool)
-	// newSpans / newMetrics 只收**本批新增**（远程上报用）：信封是整份重写，历史 span
-	// 早先已上报过，绝不能再把整份 spanFiles POST 一遍。
+	// newSpans / newMetrics hold only what was **added in this batch** (for remote reporting): the envelope is rewritten
+	//   whole, and earlier spans were already reported, so spanFiles must never be POSTed again in full.
 	var newSpans []otlpSpan
 	var newMetrics []metricSample
 	for i := range batch {
@@ -275,9 +275,9 @@ func (s *store) flush(batch []record) {
 		if rec.Span != nil {
 			key := traceFileKey(rec.Session, date)
 			if !s.spanLoaded[key] {
-				// 该 key 首次落盘：先把磁盘上已有的同 key 文件读回来合并 —— 信封是整份
-				// 重写的，不先读回来就会把早先（含上一个进程）落的 span 覆盖掉；升级当天的
-				// 旧 NDJSON 也在这一步被迁移成信封里的 span（见 loadExistingSpans）。
+				// First write for this key: read back the existing file for the same key and merge — the envelope is rewritten
+				//   whole, so without reading first, earlier spans (including from a previous process) would be overwritten; on the
+				//   upgrade day old NDJSON is also migrated into the envelope's spans here (see loadExistingSpans).
 				s.spanLoaded[key] = true
 				s.spanFiles[key] = loadExistingSpans(filepath.Join(s.dir, key+traceSuffix))
 			}
@@ -305,17 +305,17 @@ func (s *store) flush(batch []record) {
 	if buf.Len() > 0 {
 		s.appendMetrics(date, buf.Bytes())
 	}
-	// 只有 metric 的 flush **不**重写任何信封：信封是该 key 的 span 累积，整份重写是
-	// O(该文件 span 数) 的代价，不能拿 500ms 一次的定时 flush 去重刷它。本批真给某个
-	// key 添了 span 才重写那个 key 的文件（每个 key 一个 <key>.jsonl）。
+	// A metrics-only flush does **not** rewrite any envelope: the envelope accumulates a key's spans and a whole rewrite
+	//   costs O(spans in this file), so the 500ms timer must not redo it. A key's file is rewritten only when this batch
+	//   really added spans to that key (one <key>.jsonl per key).
 	sort.Strings(touched)
 	for _, key := range touched {
 		s.writeEnvelope(key)
 	}
-	// 远程上报（仅 mode=otlp 且 endpoint 可用时 s.exp != nil）：编码是纯 CPU、微秒级，
-	// 投递是非阻塞入队 —— 网络 I/O 全在 exporter 自己的 runner goroutine 里。
-	// 本批所有 key 的新增 span 合并成一次请求（span 自带 traceId/spanId，与文件 key
-	// 分组无关）；本批 metric 另成一次请求。编码失败只计数（export_dropped）。
+	// Remote reporting (only with mode=otlp and an endpoint available, s.exp != nil): encoding is pure CPU, microseconds,
+	//   and delivery is a non-blocking enqueue — all network I/O lives in the exporter's own runner goroutine.
+	//   The new spans of every key in this batch are merged into one request (spans carry traceId/spanId, unrelated to
+	//   the file key grouping); this batch's metrics go in another request. Encoding failures are only counted (export_dropped).
 	if s.exp != nil {
 		if len(newSpans) > 0 {
 			if payload, err := encodeEnvelope(newSpans); err == nil {
@@ -334,14 +334,14 @@ func (s *store) flush(batch []record) {
 	}
 }
 
-// loadExistingSpans 在某个 key 首次写之前把已存在的 <key>.jsonl 读回来（信封是整份重写
-// 的，不先读回来就会把早先落的 span 覆盖掉）：
+// loadExistingSpans reads back an existing <key>.jsonl before the first write for that key (the envelope is rewritten
+// whole, so not reading first would overwrite earlier spans):
 //
-//	有效 OTLP 信封 → 取出其中的 span 继续合并（进程重启不丢上一个进程落的 span）；
-//	旧 NDJSON     → 把 type:"span" 的行迁移成 OTLP span（升级后当天的旧数据不丢）；
-//	不存在/不可解析 → 空（随后那次原子重写把坏文件覆盖掉）。
+//	valid OTLP envelope → take its spans and keep merging (a process restart loses nothing from the previous one);
+//	old NDJSON        → migrate type:"span" lines into OTLP spans (no data lost on the upgrade day);
+//	missing/unparsable → empty (the following atomic rewrite overwrites the bad file).
 //
-// 旧 NDJSON 里解析失败的行逐行跳过（一条坏行不该吃掉其余 span）。
+// Lines that fail to parse in old NDJSON are skipped one by one (one bad line must not eat the other spans).
 func loadExistingSpans(path string) []otlpSpan {
 	data, err := os.ReadFile(path)
 	if err != nil || len(bytes.TrimSpace(data)) == 0 {
@@ -377,11 +377,11 @@ func loadExistingSpans(path string) []otlpSpan {
 	return out
 }
 
-// writeEnvelope 把某个 key 的全部 span 原子重写成单文件 OTLP JSON 信封（<key>.jsonl：
-// key 是净化后的 session_id，无 session 时是本地日期）。
+// writeEnvelope atomically rewrites all spans of one key into a single-file OTLP JSON envelope (<key>.jsonl:
+// key is the sanitized session_id, or the local date with no session).
 //
-// 原子写走全仓唯一实现 util.AtomicWrite（写同目录临时文件再 rename：读者要么看到旧整份、
-// 要么看到新整份，不会读到半份 JSON；棘轮 scripts/check_no_inline_atomic_write.sh）。
+// The atomic write uses the repo's only implementation, util.AtomicWrite (temp file in the same dir then rename: a reader
+// sees either the old whole file or the new whole file, never half a JSON; ratchet scripts/check_no_inline_atomic_write.sh).
 func (s *store) writeEnvelope(key string) {
 	data, err := encodeEnvelope(s.spanFiles[key])
 	if err != nil {
@@ -398,7 +398,7 @@ func (s *store) writeEnvelope(key string) {
 	}
 }
 
-// appendMetrics 把 metric 行追加进当天 <date>.metrics.jsonl（NDJSON，行形状不变）。
+// appendMetrics appends metric lines to today's <date>.metrics.jsonl (NDJSON, same line shape).
 func (s *store) appendMetrics(date string, data []byte) {
 	f, err := s.metricsFileFor(date)
 	if err != nil {
@@ -410,7 +410,7 @@ func (s *store) appendMetrics(date string, data []byte) {
 	}
 }
 
-// metricsFileFor 返回当天的 metric 追加句柄（跨天自动换文件）。
+// metricsFileFor returns today's metric append handle (switches file automatically across days).
 func (s *store) metricsFileFor(date string) (*os.File, error) {
 	if s.metricFile != nil && s.metricDate == date {
 		return s.metricFile, nil
@@ -439,9 +439,9 @@ func (s *store) closeOpenFiles() {
 	}
 }
 
-// shutdown 停止 writer goroutine：排空队列、flush 全部缓冲、关文件；随后停掉远程
-// exporter（排空已入队批次，受同一个 ctx 约束）。幂等；不启动过 writer 的 store
-// （测试用）直接标记关闭返回。
+// shutdown stops the writer goroutine: drain the queue, flush all buffers, close files; then stop the remote
+// exporter (drains already-queued batches under the same ctx). Idempotent; a store that never started a writer
+// (test use) is simply marked closed and returns.
 func (s *store) shutdown(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -461,7 +461,7 @@ func (s *store) shutdown(ctx context.Context) error {
 			err = ctx.Err()
 		}
 	}
-	// writer 已停（本地落盘完成）后再停 exporter：它只排空队列、不做新编码。
+	// Stop the exporter only after the writer stopped (local writes done): it only drains the queue, no new encoding.
 	if s.exp != nil {
 		if eerr := s.exp.shutdown(ctx); eerr != nil && err == nil {
 			err = eerr
@@ -470,14 +470,14 @@ func (s *store) shutdown(ctx context.Context) error {
 	return err
 }
 
-// cleanOldFiles 是启动时的保留期清扫：按**文件 mtime** 删掉目录里早于「今天 - retentionDays」
-// 的 .jsonl（span 信封，文件名是 session_id 或回退的日期）与 .metrics.jsonl（指标 NDJSON）——
-// 两种文件同属一天的遥测，必须一起清（设计文档 §9：轮转是必须的，不加保留期会在几个月内
-// 吃满磁盘）。任何错误都忽略 —— 清扫失败不影响遥测写入，更不影响业务。
+// cleanOldFiles is the retention sweep at startup: by **file mtime** it deletes .jsonl files older than
+// "today - retentionDays" (span envelopes, named by session_id or the date fallback) and .metrics.jsonl (metric NDJSON) —
+// both hold the same day's telemetry and must go together (design doc §9: rotation is required, or in a few months
+// the disk fills up). Every error is ignored — a failed sweep affects neither telemetry writes nor the caller.
 //
-// 为什么按 mtime 而不是文件名里的日期：trace 文件按 session_id 命名（<session_id>.jsonl），
-// 名字里没有日期可解；mtime 对两种命名都成立（session 文件只要还在写，mtime 就不断刷新，
-// 不会被误清）。
+// Why mtime and not a date in the file name: trace files are named by session_id (<session_id>.jsonl) and
+// the name carries no date; mtime holds for both naming schemes (while a session file is being written its mtime
+// keeps refreshing, so it is not cleaned by mistake).
 func cleanOldFiles(dir string, retentionDays int) {
 	if retentionDays <= 0 {
 		return
@@ -506,14 +506,14 @@ func cleanOldFiles(dir string, retentionDays int) {
 	}
 }
 
-// nowTS 是每行的 ts 字段（RFC3339Nano，带本地时区偏移）。
+// nowTS is the ts field of each line (RFC3339Nano, with the local timezone offset).
 func nowTS() string { return time.Now().Format(time.RFC3339Nano) }
 
-// Shutdown 把缓冲全部 flush 并停掉后台 goroutine（测试读完文件前调用它）。
+// Shutdown flushes all buffers and stops the background goroutine (tests call it before reading the files).
 //
-// 幂等；Shutdown 之后再调 Start/AddCounter/RecordHistogram/SetGauge 不会 panic 也不会阻塞 ——
-// Start 返回 (ctx, nil)，meter 退化为 no-op（store 的 closed 标志挡住入队）。
-// 需要重新开启遥测时再调一次 Init。
+// Idempotent; after Shutdown, Start/AddCounter/RecordHistogram/SetGauge neither panic nor block —
+// Start returns (ctx, nil), the meter degrades to a no-op (the store's closed flag blocks enqueueing).
+// Call Init again to turn telemetry back on.
 func Shutdown(ctx context.Context) (err error) {
 	defer func() {
 		if recover() != nil {
@@ -527,7 +527,7 @@ func Shutdown(ctx context.Context) (err error) {
 	return st.store.shutdown(ctx)
 }
 
-// Dropped 返回当前 store 因队列满而丢弃的遥测条数（原子计数）。
+// Dropped returns how many telemetry records this store dropped on a full queue (atomic counter).
 func Dropped() (n int64) {
 	defer func() {
 		if recover() != nil {
@@ -540,8 +540,8 @@ func Dropped() (n int64) {
 	return 0
 }
 
-// activeStore 返回当前生效的 store；off 模式 / 已 Shutdown / 未装配 → nil。
-// 首次调用会触发惰性初始化（读 env、起后台 goroutine）。
+// activeStore returns the store currently in effect; off mode / already Shutdown / not assembled → nil.
+// The first call triggers lazy initialization (reads env, starts the background goroutine).
 func activeStore() *store {
 	st := currentState()
 	if st == nil || st.store == nil || st.store.closed.Load() {

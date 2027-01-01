@@ -61,14 +61,14 @@ type ExecutorConfig struct {
 
 	MaxParallelReadOnlyTools int
 
-	// MaxExitPayloadBytes 是 agent_exit 原始参数的字节上限（见 exit_payload.go）。
-	// 0 = 没配（由 NormalizeMaxExitPayloadBytes 折成默认 32 KiB），不是"关掉检查"。
+	// MaxExitPayloadBytes is the byte cap for the raw agent_exit arguments (see exit_payload.go).
+	// 0 = unset (NormalizeMaxExitPayloadBytes folds it to the default 32 KiB), not "checks off".
 	MaxExitPayloadBytes int
 
-	// ToolResultMaxTokens 是单条工具结果进入 messages / history / rollout 前的 token 预算
-	// （[agent] tool_result_max_tokens，默认见 toolresult.DefaultMaxTokens）。
-	// 与上面那个字段的归一化方向相反：**0 = 不限制**（跳过闸门，保持旧行为），
-	// 所以这里不做 Normalize —— 折成默认值会让"显式关掉"变成关不掉。
+	// ToolResultMaxTokens is the token budget for a single tool result before it enters messages / history / rollout
+	// ([agent] tool_result_max_tokens, see toolresult.DefaultMaxTokens for the default).
+	// Opposite normalization from the field above: **0 = no limit** (skips the gate, keeps the old behaviour),
+	// so no Normalize here — folding it to the default would make "explicitly off" impossible.
 	ToolResultMaxTokens int
 }
 
@@ -85,16 +85,16 @@ type ExecutorResult struct {
 	Text    string
 	History []llm.Message
 
-	// 以下三项是 ADR-13 的执行指标：只给遥测/评分与可观测性用，不进交付物。
-	// Steps 是已完成步数；Usage 是本轮所有 LLM 调用的累加；StopKind 复用
-	// memory.StopKind* 词表（rollout_types.go），不另造一套。
+	// The three below are the ADR-13 execution metrics: for telemetry/scoring and observability only, not a deliverable.
+	// Steps is the number of completed steps; Usage sums every LLM call of this run; StopKind reuses the
+	// memory.StopKind* vocabulary (rollout_types.go) rather than inventing a new one.
 	Steps    int
 	Usage    llm.TokenUsage
 	StopKind string
 
-	// MaxLLMCallMS 是本次 Run 内单次 LLM 调用的最大耗时（毫秒）。它回答"这次委派是不是
-	// 卡在某个慢调用上"——Steps 与 Usage 都看不出这一点（一次 8 分钟的调用与八次 1 分钟
-	// 的调用在总量上完全同形）。经 AgentResult → DelegationMetrics 进遥测账本。
+	// MaxLLMCallMS is the longest single LLM call within this Run (milliseconds). It answers "is this delegation
+	// stuck on one slow call" — Steps and Usage cannot tell (one 8-minute call and eight 1-minute
+	// calls look identical in total). Flows into the telemetry ledger via AgentResult → DelegationMetrics.
 	MaxLLMCallMS int64
 }
 
@@ -104,25 +104,25 @@ const MaxMaxParallelReadOnlyTools = 8
 
 var defaultToolTimeout = 180 * time.Second
 
-// toolHeartbeatInterval 是工具执行期间的 activity 心跳间隔。写成 var 只为让测试
-// 把它调小（否则一条用例要等 30 秒）；<= 0 = 关闭心跳，语义见 startToolHeartbeat 的守卫。
+// toolHeartbeatInterval is the activity heartbeat interval while a tool executes. A var only so tests
+// can shrink it (otherwise a case would wait 30 seconds); <= 0 = heartbeats off, see the guard in startToolHeartbeat.
 var toolHeartbeatInterval = 30 * time.Second
 
 var stepRetryBackoffBase = time.Second
 
-// startToolHeartbeat 在工具执行期间周期性上报 activity 心跳，返回的函数停掉心跳
-// 并等那条 goroutine 退出（调用方直接 defer）。
+// startToolHeartbeat reports an activity heartbeat periodically during tool execution; the returned func stops it
+// and waits for that goroutine to exit (the caller simply defers it).
 //
-// 为什么需要它：一次认知类工具调用期间不产生任何 step，而 delegate 的空闲看门狗
-// 只看"有没有心跳"——预算是 30 分钟时，工具会在 15 分钟的 idle 阈值处被杀掉，
-// 表现是"模型明明还在生成，任务却说卡住了"。
-// 心跳必须打在**父 ctx** 上：toolCtx 会在工具返回前后被取消，打在它上面等于什么都没续。
+// Why it is needed: a cognitive tool call produces no step at all, while the delegate idle watchdog
+// only looks at "is there a heartbeat" — with a 30-minute budget the tool gets killed at the 15-minute idle threshold,
+// which shows up as "the model is still generating but the task says it is stuck".
+// The heartbeat must go on the **parent ctx**: toolCtx is cancelled around the tool return, so beating on it renews nothing.
 func startToolHeartbeat(ctx context.Context, toolName string) (stop func()) {
-	// 间隔 <= 0 = 明确的"关掉心跳"语义，不是配置错误：调用方本来就可以选择不心跳
-	// （短工具不需要续 idle），把它当错误只会逼调用方传一个魔法正数。守卫必须写在起
-	// goroutine 之前：time.NewTicker 对非正间隔直接 panic，而这条 goroutine 经 supervise
-	// 启动、panic 会被 recover 成一条 ERR —— 表现是"心跳静默消失、看门狗退回长工具被杀"，
-	// 没有返回值、没有日志能让人把它和"没配心跳"区分开。
+	// An interval <= 0 means an explicit "heartbeat off", not a config error: callers may legitimately opt out
+	//   (short tools need no idle renewal), and treating it as an error would force a magic positive number. The guard must sit before
+	//   the goroutine starts: time.NewTicker panics on a non-positive interval, and this goroutine is started via supervise,
+	//   so the panic would be recovered into an ERR — showing up as "the heartbeat silently vanished and long tools get killed",
+	//   with no return value and no log to distinguish it from "heartbeat not configured".
 	noop := func() {}
 	if toolHeartbeatInterval <= 0 {
 		return noop
@@ -168,17 +168,17 @@ func NormalizeMaxParallelReadOnlyTools(n int) int {
 }
 
 func runToolCall(ctx context.Context, cfg *ExecutorConfig, tc llm.ToolCall) (toolResult string, claimed bool, retErr error) {
-	// execute_tool span（设计文档 §7 #3）：入口就起，覆盖全部出口（解析不到 adapter、冷工具、
-	// agent_exit 超限、真执行）。ctx 换成带 span 的那一份 —— 下面的 cancelCtx / toolCtx 全部
-	// 由它派生，ad.Call 因此拿到 trace 坐标；并行批里每个元素各自一个兄弟 span（§6 要点 3）。
+	// execute_tool span (design doc §7 #3): created at the entry and covering every exit (no adapter, cold tool,
+	// agent_exit over limit, real execution). ctx is swapped for the span-carrying one — every cancelCtx / toolCtx below
+	// derives from it, so ad.Call gets trace coordinates; each element of a parallel batch gets its own sibling span (§6 point 3).
 	//
-	// startTime 提到入口（原本在 adapter 解析之后）：span 的起止与 logToolCall 的计时必须
-	// 同源，两把尺子量同一段代码迟早对不上账。差值只是 resolveAdapter + 一次 Publish。
+	// startTime is hoisted to the entry (originally after adapter resolution): the span's start/stop and logToolCall's timing must
+	// share a source; two rulers on the same code will drift. The difference is only resolveAdapter + one Publish.
 	startTime := time.Now()
 	ctx, span := genai.StartExecuteTool(ctx, tc.Function.Name)
 	defer span.End()
-	// 命名返回值是为了这一层能覆盖所有出口（含早退与 execErr 那条）；遥测 off 时
-	// genai/telemetry 全是 no-op、span 为 nil（*Span 方法 nil-receiver 安全）。
+	// Named returns so this layer covers every exit (early return and the execErr path included); with telemetry off
+	// genai/telemetry are no-ops and the span is nil (*Span methods are nil-receiver safe).
 	toolAgent := executorAgentName(cfg.AgentName)
 	defer func() {
 		genai.RecordExecuteToolDuration(tc.Function.Name, time.Since(startTime).Seconds())
@@ -186,9 +186,9 @@ func runToolCall(ctx context.Context, cfg *ExecutorConfig, tc llm.ToolCall) (too
 		if retErr != nil {
 			span.SetError(retErr)
 		}
-		// Opt-In 工具调用内容（设计文档 §9；只有内容档位 full 才落，默认 off）：
-		// 放进这个 defer 是因为 runToolCall 有多个出口，而 toolResult 是命名返回值 ——
-		// 到这里才知道最终结果。span.End() 在它之后才跑（defer 是 LIFO），属性落得进去。
+		// Opt-in tool call content (design doc §9; only recorded at the full content level, off by default):
+		// It lives in this defer because runToolCall has several exits and toolResult is a named return —
+		// only here is the final result known. span.End() runs after it (defers are LIFO), so the attributes land.
 		genai.AttachToolCall(span, genai.ToolCallContent{
 			ID:        tc.ID,
 			Arguments: tc.Function.Arguments,
@@ -219,10 +219,10 @@ func runToolCall(ctx context.Context, cfg *ExecutorConfig, tc llm.ToolCall) (too
 		LogDelegateCall(tc.Function.Name, agentName, tc.Function.Arguments)
 	}
 
-	// agent_exit 的原始参数在**执行之前**卡一道：超限时连工具都不调（省下的正是那条把整份
-	// 正文写进便签 / artifact / rollout 的路径），可执行的错误文本走下面的既有错误通道交回
-	// 模型。execErr != nil 同时让 exitpolicy 不认领这次收尾（失败的那次 agent_exit 不算
-	// 任务完成），模型下一轮看得见错误并自己把正文挪回 assistant 消息。
+	// The raw agent_exit arguments are checked **before execution**: over the limit the tool is not even called (saving exactly the path
+	// that would write the whole body into a note / artifact / rollout), and the actionable error text goes back to the model
+	// through the existing error channel below. execErr != nil also stops exitpolicy from claiming this exit (a failed agent_exit
+	// is not task completion), so the model sees the error next turn and moves the body back to an assistant message itself.
 	if err := CheckExitPayload(tc.Function.Name, tc.Function.Arguments, cfg.MaxExitPayloadBytes); err != nil {
 		toolResult := fmt.Sprintf("Error: %v", err)
 		logToolCall(tc.Function.Name, cfg.AgentName, tc.Function.Arguments, toolResult, err, startTime)
@@ -236,8 +236,8 @@ func runToolCall(ctx context.Context, cfg *ExecutorConfig, tc llm.ToolCall) (too
 	if !isInteractiveUserTool(tc.Function.Name) {
 		toolCtx, toolCancel = context.WithTimeout(cancelCtx, defaultToolTimeout)
 	}
-	// 工具执行期间续 activity 的 idle：deepthinking/design 的预算可以有 30 分钟，
-	// 而这段时间没有任何 LLM step 心跳，delegate 的空闲看门狗会把"在等模型"判成"卡住了"。
+	// Renew activity idle during tool execution: deepthinking/design budgets can be 30 minutes,
+	// with no LLM step heartbeat in that time, and the delegate idle watchdog would judge "waiting for the model" as "stuck".
 	stopHeartbeat := startToolHeartbeat(ctx, tc.Function.Name)
 	defer stopHeartbeat()
 	toolResult, execErr := ad.Call(toolCtx, tc.Function.Arguments)
@@ -296,13 +296,13 @@ func teachColdTool(cfg *ExecutorConfig, name string) string {
 	return fmt.Sprintf("Error: schema for %s was not loaded. Full schema:\n%s\nRetry the call now with these parameters.", name, schema)
 }
 
-// executorAgentName 把 ExecutorConfig.AgentName 归一化成 genai 的 agent 名低基数枚举。
+// executorAgentName normalizes ExecutorConfig.AgentName into genai's low-cardinality agent name enum.
 //
-// 内建子 Agent 的 cfg.AgentName 是展示名（Name() 返回 "Coding-Agent" / "Repo-Agent" …），
-// 而 genai 白名单收的是委派目标名（"coding" / "repo" / …，与 delegateTargets() 同源）：
-// 直接送 SanitizeAgentName 会把所有内建子 Agent 都归成 "custom"，工具调用数就分不出谁在
-// 干活。归一化（"去后缀 + 小写" → 白名单兜底）已下沉到 genai.NormalizeAgentName ——
-// internal/llm 的 agentNameOf 走的是同一个入口，两处不会再各自实现一份而漂移。
+// A built-in sub-agent's cfg.AgentName is a display name (Name() returns "Coding-Agent" / "Repo-Agent" …),
+// while the genai whitelist takes the delegation target name ("coding" / "repo" / …, same source as delegateTargets()):
+// sending it straight to SanitizeAgentName would classify every built-in sub-agent as "custom", and tool-call counts
+// could no longer tell who did the work. Normalization ("strip suffix + lowercase" → whitelist fallback) is pushed down to genai.NormalizeAgentName —
+// internal/llm's agentNameOf goes through the same entry, so the two cannot drift by having separate implementations.
 func executorAgentName(raw string) string {
 	name, _ := genai.NormalizeAgentName(raw)
 	return name
@@ -319,9 +319,9 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 
 	cfg.LLM = llm.ResolveTierEngine(ctx, cfg.LLM)
 
-	// agent_exit 的载荷上限在这里归一化一次，覆盖所有装配点（含没接这根线的 plasma
-	// custom agent）：0 折叠成默认 32 KiB，而不是"无上限"。硬约束 18 说的是"没有中心默认、
-	// 漏接就静默少一套行为"——那正是这条归一化要挡的方向。
+	// The agent_exit payload limit is normalized once here, covering every assembly point (including plasma custom
+	// agents that never wired this up): 0 folds to the default 32 KiB rather than meaning "unlimited". Hard constraint 18 says
+	// "no central default, missing wiring silently loses a behaviour" — exactly the direction this normalization guards against.
 	cfg.MaxExitPayloadBytes = NormalizeMaxExitPayloadBytes(cfg.MaxExitPayloadBytes)
 
 	if cfg.Publisher != nil {
@@ -350,9 +350,9 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 	if cfg.SkillCatalog != "" {
 		systemPrompt += "\n\n" + cfg.SkillCatalog
 	}
-	// PTC 指导段：最后一节，且只在「画像用得上」+「工具面上真的有 ptc_run」时追加
-	// （判据见 ptc_prompt.go）。返回 "" 时一字不加 —— 禁用 PTC / 缺 python3 的世界里
-	// system prompt 必须与改动前逐字节相同，否则「关掉 PTC」会悄悄改掉全部 prompt 行为。
+	// PTC guidance section: the last one, appended only when "the profile can use it" and "ptc_run really is on the tool surface"
+	//   (criteria in ptc_prompt.go). When it returns "", not a character is added — in a world with PTC disabled / no python3
+	//   the system prompt must stay byte-identical to before, otherwise "turning PTC off" would silently change all prompt behaviour.
 	if ptc := ptcGuidanceSection(cfg.AgentName, cfg.Surface); ptc != "" {
 		systemPrompt += "\n\n" + ptc
 	}
@@ -440,11 +440,11 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 
 	var agentErr error
 	stepNumber := startStep
-	// totalUsage 跨步累加；ADR-13 的遥测要"这次委派一共花了多少"。
+	// totalUsage accumulates across steps; the ADR-13 telemetry wants "how much did this delegation spend in total".
 	var totalUsage llm.TokenUsage
-	// maxLLMCallMS 记本轮最慢的那一次 LLM 调用（毫秒）。写回用 defer 挂命名返回值：
-	// 循环里有三处 ExecutorResult 字面量 return，逐个赋值必漏一处（漏了就是"那条
-	// 收尾路径的 max_llm_call_ms 恒 0 且不报错"）。
+	// maxLLMCallMS records the slowest LLM call of this run (milliseconds). Written back via defer on the named return:
+	// the loop has three ExecutorResult literal returns, and assigning at each point would surely miss one (a miss leaves
+	// max_llm_call_ms at 0 on that exit path with no error).
 	var maxLLMCallMS int64
 	defer func() { result.MaxLLMCallMS = maxLLMCallMS }()
 	stopKind := newStopKindTracker(ctx)
@@ -502,22 +502,22 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 		writeRollout(userMsg)
 	}
 
-	// 实时 steering：游标用邮箱当前值打底（本轮开始之前的历史消息不是"新指令"）。
-	// 注入只同步 messages/history/rollout 三处，不碰 stopKind 与终止记账，
-	// 也不进 ConversationMemory（executor 没有 memory）。注入点见 executor_steer.go。
+	// Live steering: the cursor starts from the mailbox's current value (messages from before this run are not "new instructions").
+	// Injection only touches messages/history/rollout synchronously, not stopKind or the termination bookkeeping,
+	// and not ConversationMemory (executor has no memory). Injection points are in executor_steer.go.
 	steer := newAgentSteering(ctx, &cfg, &messages, &history, writeRollout)
 
-	// opts.StreamHandler 不在这里赋值：它必须带上**这一次调用**的 steering 游标快照，
-	// 所以每一步在调 LLM 之前用 steer.streamHandler() 装一次（见下面的 attempt 循环）。
-	// 它无条件赋值（不只是 cfg.Publisher 非 nil 时）—— 中断判据看的是邮箱，不是事件发布。
+	// opts.StreamHandler is not assigned here: it must carry **this call's** steering cursor snapshot,
+	// so each step installs it via steer.streamHandler() before calling the LLM (see the attempt loop below).
+	// It is assigned unconditionally (not only when cfg.Publisher is non-nil) — the interrupt check looks at the mailbox, not event publishing.
 
 	maxParallel := NormalizeMaxParallelReadOnlyTools(cfg.MaxParallelReadOnlyTools)
 
 	var measured compression.Prefix
 
 	for i := startStep; i < cfg.MaxSteps; i++ {
-		// step 级信息用 span event 承载，不为每轮开 span（设计文档 §6 要点 1 + §7 #5）。
-		// ctx 若是 delegateTo 传进来的，这个 event 就挂在子 invoke_agent span 上。
+		// Step-level information is carried by span events instead of a span per turn (design doc §6 point 1 + §7 #5).
+		// If ctx was passed in by delegateTo, this event hangs on the child invoke_agent span.
 		if s := telemetry.From(ctx); s != nil {
 			s.AddEvent("step", map[string]any{"step": i})
 		}
@@ -527,8 +527,8 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 		}
 
 		stepNumber++
-		// 上一个 step 期间到达的转向指令在这里进上下文：暂停闸门之后、这一次 LLM
-		// 调用之前（与 Director 的 step 边界注入同形，闸门仍只在这一处）。
+		// Steering instructions that arrived during the last step enter the context here: after the pause gate and before this LLM
+		// call (the same shape as the Director's step-boundary injection, and the gate stays in this single place).
 		steer.inject(stepNumber)
 		activity.Heartbeat(ctx, fmt.Sprintf("step:%d", stepNumber))
 		slog.DebugContext(ctx, "AgentExecutor calling LLM", "agent", cfg.AgentName, "step", i)
@@ -536,8 +536,8 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 		maxRetries := cfg.StepRetries
 		var resp *llm.Response
 		var err error
-		// steerInterrupted 标记"这一步的这次生成被转向打断"：跳出重试循环之后要
-		// 回到外层顶部（注入 + 重调），而不是走 err != nil 那条终止出口。
+		// steerInterrupted marks "this step's generation was interrupted by steering": after leaving the retry loop it must
+		// go back to the top of the outer loop (inject + re-call) rather than the err != nil termination exit.
 		var steerInterrupted bool
 
 		for attempt := 0; attempt <= maxRetries; attempt++ {
@@ -572,16 +572,16 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 				if cfg.LLM != nil {
 					modelName = cfg.LLM.Model()
 				}
-				// 软/硬两级阈值（与 Director 共用同一个解析点）：第一档规则截断看 soft，
-				// 第二/三档 emergency/ultimate 看 hard。
+				// Two-level soft/hard thresholds (one resolution point shared with the Director): the first rule tier sees soft,
+				// the second/third tiers emergency/ultimate see hard.
 				info := compression.ResolveThresholdInfo(modelName, cfg.Compression.Threshold)
 				soft, hard := info.Soft, info.Hard
-				// 诊断用的 provider 计量快照：值拷贝，第二/三档会把 measured 作废，快照必须
-				// 取在任何一档动手之前。
+				// A provider usage snapshot for diagnostics: a value copy, since tiers two/three invalidate measured; the snapshot must
+				// be taken before any tier acts.
 				prefixAtEntry := measured
-				// 本地估算也取"动手前"的值：第一档是就地截断（改写 messages 的元素），
-				// 第二档触发时再扫全量只会量到被截短的列表。惰性求值 —— 没有压缩发生时
-				// 一次都不算；第一档一旦真的截断，stats.OriginalTokens 就是动手前的数。
+				// The local estimate is also taken "before acting": the first tier truncates in place (rewriting messages elements),
+				// so scanning everything again when tier two fires would only measure the shortened list. Lazily evaluated — nothing is computed
+				// when no compression happens; once tier one really truncates, stats.OriginalTokens is the pre-action number.
 				estAtEntry := -1
 				entryEstimate := func() int {
 					if estAtEntry < 0 {
@@ -613,7 +613,7 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 				var compStats *compression.ContextCompressionStats
 				messages, compStats = compression.TruncateToolResultsToBudget(messages, measured, soft, keepTokens)
 				if compStats != nil && compStats.TruncatedCount > 0 {
-					estAtEntry = compStats.OriginalTokens // 第一档已就地改写 messages：钉住动手前的估算
+					estAtEntry = compStats.OriginalTokens // tier one already rewrote messages in place: pin the pre-action estimate
 				}
 				if compStats != nil && compStats.TruncatedCount > 0 && cfg.Publisher != nil {
 					truncatedTools := make([]map[string]interface{}, len(compStats.TruncatedTools))
@@ -650,7 +650,7 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 				}
 
 				if compression.OverThreshold(messages, measured, hard) {
-					entryEstimate() // 重写前钉住估算（第一档没截断时列表仍是入口那一份）
+					entryEstimate() // pin the estimate before rewriting (when tier one did not truncate the list is still the entry copy)
 					activity.Heartbeat(ctx, "compress:emergency")
 					newMessages, emergencyStats := compression.EmergencyCompressMessages(ctx, messages, cfg.UserInput, hard, cfg.LLM, cfg.AgentName, compression.DefaultEmergencyCompressKeepLastN)
 					messages = newMessages
@@ -684,7 +684,7 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 							emergencyStats.OriginalTokens, emergencyStats.CompressedTokens, emergencyStats.SavedTokens, hard))
 					}
 					if compression.OverThreshold(messages, measured, hard) && cfg.Compression.UltimateEnabled && cfg.UltimateThinkLink != nil {
-						entryEstimate() // 同上：第二档没触发时列表还是入口那一份
+						entryEstimate() // same as above: when tier two did not fire the list is still the entry copy
 						ultCompressor := compression.NewContextCompressor(cfg.LLM, cfg.AgentName, cfg.UltimateThinkLink)
 						newMessages, ultStats := ultCompressor.ApplyUltimate(messages, hard, nil)
 						messages = newMessages
@@ -731,13 +731,13 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 
 			activity.Heartbeat(ctx, "llm:start")
 
-			// 流式回调带的是**这一次调用**的 steering 游标快照（回调在引擎的读循环里
-			// 被调，游标只在外层循环里推进）。中断判据在它里面：邮箱有新指令 →
-			// steering.ErrInterrupt（见 executor_steer.go 的 streamHandler）。
+			// The streaming callback carries the steering cursor snapshot of **this call** (the callback runs in the engine's read loop,
+			// the cursor only advances in the outer loop). The interrupt check lives inside it: a new mailbox instruction →
+			// steering.ErrInterrupt (see streamHandler in executor_steer.go).
 			opts.StreamHandler = steer.streamHandler()
 
 			llmCtx, llmCancel := context.WithTimeout(ctx, llmTimeout)
-			// 闭包里 defer：engine panic 时也要把进度 goroutine 停掉（stop 是幂等的）。
+			// defer in the closure: the progress goroutine must be stopped even when the engine panics (stop is idempotent).
 			resp, err = func() (*llm.Response, error) {
 				stopToolArgs := startToolArgsProgress(ctx, opts, cfg.Publisher, cfg.AgentName)
 				defer stopToolArgs()
@@ -749,11 +749,11 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 
 			activity.Heartbeat(ctx, "llm:done")
 
-			// 用户在生成途中插了转向指令（StreamHandler 返回 steering.ErrInterrupt）：
-			// 放弃本次生成。不重试（这是政策不是故障）、不记 stopKind、不写 checkpoint
-			// （中断不是终止，硬约束 12）；发 ai_stream_discard 让 TUI 丢掉半截条目 +
-			// llm_call_end 收掉那行，然后 break 出重试循环、continue 外层回到顶部 ——
-			// 那里 steer.inject 会把指令注入 messages 并重新调 LLM。
+			// The user injected a steering instruction mid-generation (StreamHandler returned steering.ErrInterrupt):
+			// abandon this generation. No retry (this is policy, not a failure), no stopKind, no checkpoint
+			//   (an interrupt is not a termination, hard constraint 12); emit ai_stream_discard so the TUI drops the half entry +
+			//   llm_call_end closes that line, then break out of the retry loop and continue the outer loop at the top —
+			//   there steer.inject puts the instruction into messages and calls the LLM again.
 			if errors.Is(err, steering.ErrInterrupt) {
 				steerInterrupted = true
 				publishSteerInterrupt(&cfg, cfg.LLM.Model(), time.Since(llmStartTime).Seconds())
@@ -779,9 +779,9 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 
 			llmElapsed := time.Since(llmStartTime)
 			llmDuration := llmElapsed.Seconds()
-			// 本轮最慢的一次调用进 ExecutorResult（遥测账本的 max_llm_call_ms），
-			// 越过阈值的另打一条 slog.Warn —— 单次慢调用在 llm_call_end 里只是
-			// 一个浮点数字段，没有人在任务跑完之后回头看它。
+			// The slowest call of this run goes into ExecutorResult (the telemetry ledger's max_llm_call_ms),
+			// and one past the threshold also logs a slog.Warn — a single slow call is only
+			// a float field in llm_call_end, and nobody looks back at it after the task finished.
 			if ms := llmElapsed.Milliseconds(); ms > maxLLMCallMS {
 				maxLLMCallMS = ms
 			}
@@ -819,9 +819,9 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 		}
 
 		if steerInterrupted {
-			// 回到外层循环顶部：pause 闸门 → stepNumber++ → steer.inject（把转向指令
-			// 放进 messages/history）→ 重新调 LLM。noActionCount 不推进 —— 这不是
-			// 模型的一次"纯文本收尾"，不该吃掉无动作重试配额。
+			// Back to the top of the outer loop: pause gate → stepNumber++ → steer.inject (puts the steering
+			// instruction into messages/history) → call the LLM again. noActionCount does not advance — this is not
+			// a model "plain text wrap-up" and should not eat the no-action retry quota.
 			continue
 		}
 
@@ -862,7 +862,7 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 			totalTokens = promptTokens + completionTokens
 		}
 
-		// 跨步累加：遥测要的是"这次委派一共花了多少"，不是最后一步花了多少。
+		// Accumulate across steps: telemetry wants "how much did this delegation spend in total", not what the last step spent.
 		totalUsage.PromptTokens += promptTokens
 		totalUsage.CompletionTokens += completionTokens
 		totalUsage.TotalTokens += totalTokens
@@ -933,9 +933,9 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 		writeRollout(assistantMsg)
 
 		if len(choice.ToolCalls) == 0 {
-			// 用户在运行中刚说了话：先把 steering 注入、重问一次模型，再考虑收尾。
-			// 不这么做的话一次纯文本收尾就把转向指令吞掉了（同 director 侧在收尾判定
-			// 之前的注入）。游标已推进，下一次走到这里时 inject 返回 0，不会再挡。
+			// The user just spoke while it was running: inject steering first and re-ask the model, then consider wrapping up.
+			// Without this a plain-text wrap-up would swallow the steering instruction (same as the Director's injection
+			//     before the finish decision). The cursor already advanced, so the next time inject returns 0 and does not block again.
 			if steer.inject(stepNumber) > 0 {
 				continue
 			}
@@ -971,11 +971,11 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 		}
 		plan := toolbatch.Plan(len(toolCalls), isParallelizable)
 
-		// 写入侧预算闸门：提交之前跑一次，产物同时进 messages / history / rollout 与
-		// tool_call_result 事件 —— 只截 messages 却把原文写进 rollout 会让回放与现场分成两份。
-		// 两条执行路径（串行 execOneToolCall 与并行闭包）都调它：并行那一支在 commit 之前就
-		// Publish 了结果（commit 只在父线程按序落账），闸门只装在 commitToolCall 里的话
-		// 事件里仍是 422KB 的原文。
+		// Write-side budget gate: runs once before commit, and the output goes to messages / history / rollout and the
+		// tool_call_result event together — cutting only messages while writing the original into rollout would split replay from reality.
+		// Both execution paths (serial execOneToolCall and the parallel closure) call it: the parallel branch Publish-es the result
+		//   before commit (commit only records in order on the parent thread), so a gate only installed in commitToolCall would
+		//   leave the event with the full 422KB body.
 		toolBudget := newToolResultGate(&cfg)
 		gateToolResult := func(tc llm.ToolCall, toolResult string) string {
 			return toolBudget.Apply(tc.Function.Name, tc.ID, toolResult).Text
@@ -1055,8 +1055,8 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 					if !found {
 						res = fmt.Sprintf("Tool %s not found", tc.Function.Name)
 					}
-					// 闸门在 Publish 之前：这条事件是 TUI / 协议侧的 tool 卡片正文，
-					// 发原文等于把 422KB 也塞进事件通道（OnCommit 那段拿到的已是截断版）。
+					// The gate runs before Publish: this event is the tool card body on the TUI / protocol side,
+					// and sending the original would push 422KB into the event channel too (the OnCommit segment already gets the truncated version).
 					res = gateToolResult(tc, res)
 					if cfg.Publisher != nil {
 						cfg.Publisher.Publish("tool_call_result", map[string]interface{}{
@@ -1067,8 +1067,8 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 					}
 					return res
 				},
-				// OnCommit 有序提交（原索引序、父线程单线程）；OnItemDone 留 nil ——
-				// 本批只接线到 Hooks 形态，即时"元素已完成"事件是 P1-B 的事。
+				// OnCommit commits in order (original index order, parent thread single-threaded); OnItemDone stays nil —
+				// this batch is only wired in Hooks form, and a per-item "element done" event is P1-B work.
 				toolbatch.Hooks[string]{
 					OnCommit: func(i int, res string) {
 						commitToolCall(toolCalls[i], res, false)
