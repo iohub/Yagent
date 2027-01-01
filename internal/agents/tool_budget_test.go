@@ -356,3 +356,164 @@ func TestToolResultBudgetExemptDeclaredOnSpec(t *testing.T) {
 		t.Error("list_notes 没有分页语义，超预算必须照常截断")
 	}
 }
+
+// TestTruncationNotePtcHint 钉住截断标记末尾那行 ptc_run 建议的三件事：
+//
+//  1. 只有 Spec.Callers 含 CallerProgrammatic 的工具（5 个只读证据）才提示 —— 对 run_bash /
+//     写类工具 / delegate_* 说"去写脚本"是许一个脚本做不到的做法，比不说更糟；
+//  2. 出现时**恰好一行**、紧贴末尾（排在引用行之后），并且算进了 keep 预算（提交总长不越界）；
+//  3. Gate.PtcHint 为 false（零值）时标记文本与改动前**逐字节相同** —— 不开 PTC 的世界里
+//     一次截断的输出不该多出一个字节。
+func TestTruncationNotePtcHint(t *testing.T) {
+	big := toolBudgetBigOutput(200)
+	plain := toolresult.Gate{MaxTokens: toolBudgetTestTokens, Agent: "coding", ProjectID: "p"}
+	hinted := plain
+	hinted.PtcHint = true
+
+	for _, name := range []string{"read_file", "list_dir", "print_dir_tree", "search_by_regex", "semantic_search"} {
+		res := hinted.Apply(name, "c1", big)
+		if !res.Truncated {
+			t.Fatalf("%s 的超预算结果没被截断（夹具失效）", name)
+		}
+		if n := strings.Count(res.Text, toolresult.PtcHintLine); n != 1 {
+			t.Errorf("%s：ptc_run 提示出现 %d 次，want 恰好 1 次", name, n)
+		}
+		if !strings.HasSuffix(res.Text, toolresult.PtcHintLine) {
+			t.Errorf("%s：提示没紧贴末尾（必须排在引用行之后）：%q", name, tail(res.Text, 260))
+		}
+		if got := tokenutil.EstimateTokens(res.Text); got > toolBudgetTestTokens*3/2 {
+			t.Errorf("%s：带上提示后 tokens = %d，越过预算 %d 的宽容上限 —— 提示没算进 keep",
+				name, got, toolBudgetTestTokens)
+		}
+	}
+
+	// 脚本调不到的工具（含未注册名字：fail-safe 一律不说）一个字节都不加。
+	for _, name := range []string{
+		"run_bash", "create_file", "search_replace_in_file", "delete_file",
+		"delegate_coding", "load_tool", "browser_navigate", "never_registered_tool",
+	} {
+		if res := hinted.Apply(name, "c2", big); strings.Contains(res.Text, toolresult.PtcHintLine) {
+			t.Errorf("%s 脚本调不到，不该出现 ptc_run 提示：%q", name, tail(res.Text, 260))
+		}
+	}
+
+	// 默认零值 = 既有行为：标记文本就是 TruncationNote 的输出，一个字不多。
+	res := plain.Apply("read_file", "c3", big)
+	if strings.Contains(res.Text, "ptc_run") {
+		t.Errorf("PtcHint=false 时仍出现 ptc_run 字样：%q", tail(res.Text, 260))
+	}
+	// 这个 Gate 没有 Store → 走"artifact 存储不可用"那一支，标记文本可以逐字算出。
+	wantNote := toolresult.TruncationNote("", tokenutil.EstimateTokens(big), toolBudgetTestTokens)
+	if !strings.HasSuffix(res.Text, wantNote) {
+		t.Errorf("PtcHint=false 的标记文本变了（必须与改动前逐字节相同）\n got 结尾: %q\nwant 结尾: %q",
+			tail(res.Text, 320), wantNote)
+	}
+}
+
+// TestToolResultGatePtcHintFollowsGuidanceGate 钉住 Gate.PtcHint 的**来源**：它不是配置
+// 开关，而是与 system prompt 里 PTC 指导段同一个闸门（ptcGuidanceApplies —— 画像 ∈
+// {coding,repo} 且此刻工具面上真有 ptc_run）。用同一张"确实暴露 ptc_run"的工具面只换
+// 画像名：判据一旦分家，就会出现"prompt 教了但截断不提示"或"提示了但模型没有 ptc_run"。
+func TestToolResultGatePtcHintFollowsGuidanceGate(t *testing.T) {
+	requirePtcRuntime(t)
+	usePTCConfig(t, true, true)
+
+	surface := guidanceSurface(t, toolspec.ProfileCoding, true)
+	if !surfaceHas(surface, "ptc_run") {
+		t.Fatalf("ProfileCoding 的工具面上没有 ptc_run（skipped=%v）", surface.Skipped())
+	}
+	gateFor := func(agent string, s *tools.Surface) toolresult.Gate {
+		return newToolResultGate(&ExecutorConfig{
+			AgentName:           agent,
+			Surface:             s,
+			ToolResultMaxTokens: toolBudgetTestTokens,
+		})
+	}
+
+	for _, name := range []string{"coding", "repo", "Coding-Agent", "Repo-Agent"} {
+		if !gateFor(name, surface).PtcHint {
+			t.Errorf("%s + 暴露 ptc_run 的工具面：PtcHint 应为 true", name)
+		}
+	}
+	for _, name := range []string{"director", "devops", "browser", "chat", "custom", ""} {
+		if gateFor(name, surface).PtcHint {
+			t.Errorf("%s 不在 PTC 指导段的画像表里：PtcHint 必须为 false", name)
+		}
+	}
+
+	// 画像对、但工具面上没有 ptc_run（PTC 关了 / python3 缺失）→ 不置位。
+	usePTCConfig(t, false, true)
+	disabled := guidanceSurface(t, toolspec.ProfileCoding, true)
+	if surfaceHas(disabled, "ptc_run") {
+		t.Fatalf("PTC 关了，工具面上却有 ptc_run（skipped=%v）", disabled.Skipped())
+	}
+	if gateFor("coding", disabled).PtcHint {
+		t.Error("工具面上没有 ptc_run 时 PtcHint 必须为 false")
+	}
+	// 零值 ExecutorConfig（没有工具面）→ 不置位。
+	if gateFor("coding", nil).PtcHint {
+		t.Error("Surface 为 nil 时 PtcHint 必须为 false")
+	}
+}
+
+// TestTruncatedReadFileCarriesPtcHintInLoop 是这条提示的端到端版本：真工具面（ProfileCoding、
+// 暴露 ptc_run、装配真的 Files）+ 真 read_file + 真 OpenAI 循环。模型读一个超预算的大文件，
+// 落账进 messages 的那条 tool 消息里必须**恰好一次**出现那行 ptc_run 建议 —— 断言看的是
+// 模型真的收到的文本，不是 Gate 的中间变量。
+func TestTruncatedReadFileCarriesPtcHintInLoop(t *testing.T) {
+	requirePtcRuntime(t)
+	usePTCConfig(t, true, true)
+	t.Setenv("YAGENT_ARTIFACT_ROOT", t.TempDir())
+	t.Setenv("YAGENT_ARTIFACT_DISABLE", "")
+
+	workDir := t.TempDir()
+	bigFile := filepath.Join(workDir, "big.txt")
+	if err := os.WriteFile(bigFile, []byte(toolBudgetBigOutput(300)), 0o600); err != nil {
+		t.Fatalf("写大文件: %v", err)
+	}
+	deps := &toolspec.Deps{
+		AgentName:   toolspec.ProfileCoding.Agent,
+		ProjectPath: workDir,
+		Files:       tools.NewFileOperationsTool(workDir),
+	}
+	surface := tools.NewSurface(toolspec.ProfileCoding, deps, tools.SurfaceOptions{Deferred: true})
+	if !surfaceHas(surface, "ptc_run") {
+		t.Fatalf("ProfileCoding 的工具面上没有 ptc_run（skipped=%v）", surface.Skipped())
+	}
+
+	readCall := llm.ToolCall{
+		ID:   "c1",
+		Type: "function",
+		Function: llm.FunctionCall{
+			Name:      "read_file",
+			Arguments: fmt.Sprintf(`{"target_file":%q}`, bigFile),
+		},
+	}
+	cfg := ExecutorConfig{
+		SystemPrompt: "test",
+		UserInput:    "读一下 big.txt",
+		Surface:      surface,
+		LLM: &mockLLM{responses: []*llm.Response{
+			newToolResponse(readCall),
+			newTextResponse("done"),
+		}},
+		MaxSteps:            3,
+		AgentName:           "Coding-Agent",
+		ToolResultMaxTokens: toolBudgetTestTokens,
+	}
+	res, err := RunAgentLoop(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("RunAgentLoop: %v", err)
+	}
+
+	content := toolMessageContent(t, res.History, "read_file")
+	if !strings.Contains(content, "工具输出已截断") {
+		t.Fatalf("read_file 的结果没被截断（夹具失效）：%q", tail(content, 260))
+	}
+	if n := strings.Count(content, toolresult.PtcHintLine); n != 1 {
+		t.Errorf("落账文本里 ptc_run 提示出现 %d 次，want 恰好 1 次：%q", n, tail(content, 320))
+	}
+	if !strings.HasSuffix(content, toolresult.PtcHintLine) {
+		t.Errorf("提示没紧贴末尾（必须排在引用行之后）：%q", tail(content, 320))
+	}
+}

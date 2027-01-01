@@ -11,7 +11,12 @@ import (
 
 // ValidatorVersion 进 cache_key：校验器口径一变（护栏名单、L 层规则）就 bump 它，
 // 让所有旧 state.json 的校验缓存自动失效（§8）。
-const ValidatorVersion = "1"
+//
+// 缓存里存的是**逐字的诊断**（State.Diagnostics，含 hint），所以诊断文案的改动同样算
+// "口径变了"：不 bump 的话，改版前校验过的坏脚本会一直拿到旧 hint（模型反复读到的是
+// 上一版的建议），而这恰恰是这次改 hint 想治的痛点。v1 → v2：UnknownResultField 的
+// hint 从"字段名清单"变成"字段名: 类型 + ptc_help 指路"。
+const ValidatorVersion = "2"
 
 // Manifest 是某次调用里「允许被脚本调用」的工具集合 + 它的规范化哈希。
 // Entries 恒按 Name 排序（BuildManifest 的唯一产物形状）。

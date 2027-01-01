@@ -213,6 +213,47 @@ def _repr_value(value):
         return repr(value)
 
 
+def _result_field_type(schema):
+    """把一条 output 属性的 JSON Schema 折成一个可读类型名（缺省 any）。
+
+    只用 JSON Schema 自己的词汇：`type` 原样（`array` 带 `items.type` 时写成
+    `array<string>` 这类），`type` 缺失或不是字符串（`anyOf` / `$ref` 之类）一律 `any`。
+    宁可口径保守，也不在这条 hint 里发明第二套类型记法。
+    """
+    if not isinstance(schema, dict):
+        return "any"
+    kind = schema.get("type")
+    if isinstance(kind, list):
+        parts = [item for item in kind if isinstance(item, str) and item]
+        kind = "|".join(parts) if parts else ""
+    if not isinstance(kind, str) or not kind:
+        return "any"
+    if kind == "array":
+        items = schema.get("items")
+        if isinstance(items, dict):
+            item_kind = items.get("type")
+            if isinstance(item_kind, str) and item_kind:
+                return "array<%s>" % item_kind
+    return kind
+
+
+def _result_field_hint(tool_name, properties):
+    """UnknownResultField 的 hint：带类型的字段清单 + 一条去查完整 schema 的指路。
+
+    为什么带类型：只说字段名，模型仍要再花一轮 `ptc_help(topic=...)` 才敢用，或者干脆
+    猜错形状再撞一次同一条诊断 —— 而 type 就在 output schema 里躺着。一次诊断就把
+    「有哪些字段、各自什么类型、完整 schema 去哪看」交代完。
+    字段清单按名排序（稳定输出，模型与测试都能逐字比对）。
+    """
+    if not properties:
+        return "该工具不返回任何字段"
+    listed = ", ".join(
+        "%s: %s" % (field, _result_field_type(properties[field]))
+        for field in sorted(properties)
+    )
+    return "可用字段: %s；完整 schema: ptc_help(topic=\"%s\")" % (listed, tool_name)
+
+
 # ---------------------------------------------------------------------------
 # L0 编译
 # ---------------------------------------------------------------------------
@@ -1067,8 +1108,7 @@ class _ResultFlowChecker:
             return
         if key in properties:
             return
-        fields = sorted(properties)
-        hint = ("可用字段: %s" % ", ".join(fields)) if fields else "该工具不返回任何字段"
+        hint = _result_field_hint(tool_name, properties)
         self.issues.append(_issue(
             "UnknownResultField",
             "%s 的返回里没有字段 \"%s\"" % (tool_name, key),

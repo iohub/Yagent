@@ -650,6 +650,33 @@ class ResultFieldTest(_RunnerTestCase):
         for field in ("content", "lines", "start_line", "total_lines", "truncated"):
             self.assertIn(field, item["hint"])
         self.assertNotIn("warnings", item["hint"])
+        # hint 必须一次就交代完「字段名 + 类型 + 完整 schema 去哪看」：只给字段名会逼模型
+        # 再花一轮 ptc_help（或猜错形状，再撞一次同一条诊断）。逐字断言，格式漂了就能看见。
+        self.assertEqual(
+            item["hint"],
+            "可用字段: content: string, end_line: integer, lines: integer, start_line: integer, "
+            "total_lines: integer, truncated: boolean, warning: string；"
+            '完整 schema: ptc_help(topic="read_file")',
+        )
+
+    def test_hint_types_come_from_output_schema(self):
+        """类型口径只取 output schema 的 `type`；坏形状/缺 type 一律回落 any。"""
+        properties = {
+            "files": {"type": "array", "items": {"type": "string"}},
+            "matches": {"type": "array"},  # 没有 items：只写 array，不猜元素类型
+            "blob": {"anyOf": [{"type": "string"}]},  # 没有 type 键
+            "maybe": {"type": ["string", "null"]},  # type 是列表（联合类型）
+            "count": {"type": "integer"},
+            "weird": "not-a-schema",  # 属性值根本不是 dict
+        }
+        self.assertEqual(
+            runner_mod._result_field_hint("list_dir", properties),
+            "可用字段: blob: any, count: integer, files: array<string>, matches: array, "
+            "maybe: string|null, weird: any；"
+            '完整 schema: ptc_help(topic="list_dir")',
+        )
+        # 一条字段都没有的 output 保持原有措辞（不写 ptc_help：那没有可看的 schema）
+        self.assertEqual(runner_mod._result_field_hint("bare", {}), "该工具不返回任何字段")
 
     def test_valid_result_fields_pass(self):
         source = (

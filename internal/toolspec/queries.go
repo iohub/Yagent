@@ -110,6 +110,20 @@ func ResultBudgetExempt(name string) bool {
 	return s.ResultBudgetExempt
 }
 
+// Programmatic 报告该工具能否被 PTC 脚本按名回调（Spec.Callers 含 CallerProgrammatic）。
+//
+// 判据就是工具自己的声明（Spec.Programmatic），不是任何一份按名字硬编码的名单：
+// toolresult 的"改用 ptc_run"建议靠它决定说不说 —— 对一个脚本调不到的工具
+// （run_bash / 写类工具 / delegate_*）许一句脚本里的做法，只会让模型撞第二堵墙。
+// 未注册的名字返回 false（fail-safe：宁可不说）。
+func Programmatic(name string) bool {
+	s, ok := Get(name)
+	if !ok {
+		return false
+	}
+	return s.Programmatic()
+}
+
 // ModelSlot 返回该工具可绑定独立 provider 的配置槽名；空串表示沿用所属 Agent 引擎。
 func ModelSlot(name string) string {
 	s, ok := Get(name)

@@ -34,6 +34,12 @@ import (
 // toolResultGate 是 Director 侧的写入预算闸门。判据（预算、受保护工具、落盘失败不截）
 // 全在 toolresult 包里，这里只填 Director 的两个坐标：Agent 名进 artifact 元信息，
 // ProjectID 必须与 read_artifact 同源，否则截断文本里的 ref 在取回时是 "artifact not found"。
+//
+// PtcHint 刻意不置位（零值 false）：那行"改用 ptc_run"建议的门控是"画像 ∈ {coding,repo}
+// 且工具面上真有 ptc_run"，而 Director 的画像名就是 "director"，从来不在那张表里
+// （见 agents.ptcGuidanceAgents）—— 而且 director.ToolRunner 只暴露 Specs/Call，本包
+// 拿不到 Surface，也无法自行验证工具面。子 Agent 那侧的截断走 agents.newToolResultGate，
+// 它按自己的画像与工具面置位 —— 真正会被只读证据截断卡住的正是那一侧。
 func (p *Planner) toolResultGate() toolresult.Gate {
 	return toolresult.Gate{
 		MaxTokens: p.cfg.ToolResultMaxTokens,

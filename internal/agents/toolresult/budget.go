@@ -65,6 +65,11 @@ type Gate struct {
 	ProjectID string
 	// Store 为 nil 或 artifact.Disabled() 为真 = 存储不可用：仍然截断，但只附重试提示。
 	Store Store
+	// PtcHint 报告这次截断该不该顺手带上那行 ptc_run 建议。**零值 false = 一个字不加**
+	// （既有行为逐字节不变），由构造点按"画像 ∈ {coding,repo} 且此刻的工具面上真有
+	// ptc_run"算好置位（判据只有一份：agents.ptcGuidanceApplies，与 system prompt 的
+	// PTC 指导段同一个闸门）。本包不去猜这件事：它拿不到画像，也不该知道 PTC 的开关。
+	PtcHint bool
 }
 
 // Result 是闸门的产出。Text 是应当提交（落 messages / memory / Publish / rollout）的文本。
@@ -114,6 +119,14 @@ func (g Gate) Apply(toolName, callID, result string) Result {
 
 	// 引用行本身也占预算：先算出它再决定正文留多少，提交的总长才真的落在预算内。
 	note := TruncationNote(id, original, g.MaxTokens)
+	if g.PtcHint && toolspec.Programmatic(toolName) {
+		// 截断点本身就是证据：模型正用一个"一次拿不完全"的只读工具硬扛。所以这里只
+		// 补**一句**话，且必须两个条件同时成立 —— 这个工具脚本调得到（Spec.Callers，
+		// run_bash / 写类工具 / delegate_* 一律不提示：许一个做不到的做法比不说更糟），
+		// 以及 PtcHint（画像 ∈ {coding,repo} 且工具面上真有 ptc_run）。
+		// 追加在 note 之后、keep 之前算进去，所以它不会把提交文本顶出预算。
+		note += PtcHintLine
+	}
 	keep := g.MaxTokens - tokenutil.EstimateTokens(note)
 	if keep < 1 {
 		// 预算小到装不下标记：正文让位，引用行必须留下（模型要靠它取回全文或换更窄的参数）。
@@ -161,3 +174,13 @@ func TruncationNote(artifactID string, originalTokens, budgetTokens int) string 
 	return fmt.Sprintf("\n[工具输出已截断：原始 %d tokens 超出预算 %d tokens；artifact 存储不可用，请改用更窄的参数重试（read_file 指定 start_line/max_lines、list_dir 换更窄的 dir_path、search_by_regex 收窄 query 或 search_directory）]",
 		originalTokens, budgetTokens)
 }
+
+// PtcHintLine 是截断标记末尾那**一行** PTC 建议，只在 Gate.PtcHint 为真且该工具脚本
+// 调得到时追加（判据与预算计入都在 Apply）。导出是为了让断言文案的地方与生产共用一份
+// —— 同 TruncationNote 的理由。
+//
+// 阈值与措辞同 internal/agents/ptc_guidance.md 与 ptc_help 的 guide（"3+ 次同种只读
+// 调用"、"4000 token 截断"）：这里已经是**第一次**截断之后，所以写"若还要 ≥2 次"。
+// 只说方向、不教怎么写脚本 —— 那是指导段与 ptc_help 的活；这一行只负责在模型正被
+// 截断卡住的这一秒把它指向另一条路。
+const PtcHintLine = "\n[同类只读调用若还要 ≥2 次，改用 ptc_run 一次聚合：脚本内回调的结果不进上下文]"

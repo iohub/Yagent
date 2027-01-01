@@ -167,7 +167,8 @@ const ptcRoot = "/tmp/ptc"
 ptc_help()                                              # 一次，存根长期留在上下文
 ptc_write(name="inventory", code="…")                   # 只有首版用 write
   → check 失败: line 11 UnknownResultField read_file 无字段 "warnings"
-               hint: 可用字段 content, lines, start_line, end_line, total_lines, truncated, warning
+               hint: 可用字段: content: string, end_line: integer, …（按名排序，带类型）；
+                     完整 schema: ptc_help(topic="read_file")
 ptc_edit(name="inventory", base_sha256="a1b2",
          edits=[{"find":"r[\"warnings\"]","replace":"r.get(\"warning\")"}])
   → {applied:1, diff:"@@ -9,3 +9,3 @@…", sha256:"c3d4", check:{ok:true}}
@@ -280,7 +281,7 @@ def main() -> None:
 ```json
 {"kind":"UnknownResultField","line":11,"col":17,"tool":"read_file",
  "message":"read_file 的返回里没有字段 \"warnings\"",
- "hint":"可用字段: content, lines, start_line, end_line, total_lines, truncated, warning"}
+ "hint":"可用字段: content: string, end_line: integer, lines: integer, start_line: integer, total_lines: integer, truncated: boolean, warning: string；完整 schema: ptc_help(topic=\"read_file\")"}
 ```
 
 **硬性要求**：每条诊断必须同时带 `行:列` + `kind` + 一句话原因 + **可操作 hint**（合法签名 / 可选字段清单 / 最近近似名）。做不到可操作就不要发这条诊断。
