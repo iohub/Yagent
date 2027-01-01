@@ -18,7 +18,7 @@ import (
 	"github.com/olahol/melody"
 )
 
-// Server HTTP服务器结构
+// Server is the HTTP server struct
 type Server struct {
 	taskManager *TaskManager
 	yagent      *app.Yagent
@@ -27,22 +27,22 @@ type Server struct {
 	router      *gin.Engine
 }
 
-// NewServer 创建新的HTTP服务器
+// NewServer creates a new HTTP server
 func NewServer(yagent *app.Yagent) *Server {
-	// 创建 WebSocket 管理器
+	// create the WebSocket manager
 	m := melody.New()
 	m.Config.MessageBufferSize = 256
 
-	// 从配置中获取全局任务超时
+	// take the global task timeout from the config
 	taskTimeout := time.Duration(0)
 	if yagent.GetClient() != nil && yagent.GetClient().Config != nil {
 		taskTimeout = yagent.GetClient().Config.TaskTimeout
 	}
 
-	// 创建全局任务管理器
+	// create the global task manager
 	taskManager := NewTaskManager(m, taskTimeout)
 
-	// 初始化数据管理器
+	// initialize the data manager
 	dataManager, err := datamanager.NewDataManager()
 	if err != nil {
 		slog.Error("Failed to initialize DataManager", "error", err)
@@ -51,10 +51,10 @@ func NewServer(yagent *app.Yagent) *Server {
 		defer dataManager.Stop()
 	}
 
-	// 设置 WebSocket 处理器
+	// register the WebSocket handler
 	HandleWebSocket(m, taskManager, yagent, dataManager)
 
-	// 使用 gin 创建路由
+	// build the router with gin
 	r := gin.New()
 	r.Use(gin.Recovery())
 	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{
@@ -73,9 +73,9 @@ func NewServer(yagent *app.Yagent) *Server {
 	return server
 }
 
-// setupRoutes 设置所有路由
+// setupRoutes registers every route
 func (s *Server) setupRoutes() {
-	// 添加 CORS 支持
+	// add CORS support
 	s.router.Use(func(c *gin.Context) {
 		c.Header("Access-Control-Allow-Origin", "*")
 		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
@@ -87,38 +87,38 @@ func (s *Server) setupRoutes() {
 		c.Next()
 	})
 
-	// WebSocket 路由
+	// WebSocket route
 	s.router.GET("/ws", func(c *gin.Context) {
 		s.melody.HandleRequest(c.Writer, c.Request)
 	})
 
-	// 处理编程任务的API（兼容原有HTTP接口）
+	// API to run a coding task (compatible with the original HTTP endpoint)
 	s.router.POST("/api/start_task", s.handleStartTask)
 
-	// 查询任务状态的API
+	// API to query task status
 	s.router.GET("/api/task_status", s.handleTaskStatus)
 
-	// 获取对话记忆的API
+	// API to fetch the conversation memory
 	s.router.GET("/api/memory", s.handleGetMemory)
 
-	// 清空对话记忆的API
+	// API to clear the conversation memory
 	s.router.DELETE("/api/memory", s.handleClearMemory)
 
-	// 取消任务的API
+	// API to cancel a task
 	s.router.POST("/api/cancel_task", s.handleCancelTask)
 	s.router.POST("/api/pause_task", s.handlePauseTask)
 	s.router.POST("/api/continue_task", s.handleContinueTask)
 
-	// 运行中投递转向指令（实时 steering）
+	// deliver a steering instruction to a running task (real-time steering)
 	s.router.POST("/api/steer_task", s.handleSteerTask)
 
-	// 获取特定类型消息的API
+	// API to fetch messages of a given type
 	s.router.GET("/api/memory/:type", s.handleGetMemoryByType)
 
-	// 获取历史任务列表
+	// list of historical tasks
 	s.router.GET("/api/history", s.handleListHistory)
 
-	// 加载历史任务
+	// load a historical task
 	s.router.POST("/api/load_task", s.handleLoadTask)
 }
 
@@ -158,14 +158,14 @@ func (s *Server) handleLoadTask(c *gin.Context) {
 		return
 	}
 
-	// 检查任务是否已经在运行
+	// check whether the task is already running
 	if _, ok := s.taskManager.GetTask(req.TaskID); ok {
-		// 已经在运行，直接返回成功
+		// already running: return success directly
 		c.JSON(200, gin.H{"task_id": req.TaskID, "message": "Task is already running"})
 		return
 	}
 
-	// 加载Memory
+	// load the Memory
 	mem, err := s.dataManager.LoadTaskMemory(req.TaskID)
 	if err != nil {
 		slog.Error("Failed to load task memory", "error", err, "task_id", req.TaskID)
@@ -173,20 +173,20 @@ func (s *Server) handleLoadTask(c *gin.Context) {
 		return
 	}
 
-	// 创建新任务，使用加载的Memory
-	// 使用用户提供的ProjectDir，或者如果为空则尝试从Memory中推断（如果可能），或者设为空。
-	// 这里我们假设如果为空，用户可能只是想查看。
-	// 但为了支持继续任务，我们应该尽量有ProjectDir。
-	// 如果前端在Load时无法提供ProjectDir（因为可能不在历史记录中），我们可能需要让用户选择。
-	// 暂时只使用请求中的ProjectDir。
+	// create a new task using the loaded Memory
+	// Use the ProjectDir from the request; if empty, try to infer it from Memory (if possible), else leave it empty.
+	// The assumption here is that an empty value means the user may only want to look.
+	// But to support continuing a task we should try to have a ProjectDir.
+	// If the frontend cannot supply a ProjectDir on Load (it may not be in the history), we may need the user to pick one.
+	// For now, only use the ProjectDir from the request.
 
-	// 从配置中获取任务超时
+	// take the task timeout from the config
 	taskTimeout := time.Duration(0)
 	if s.yagent.GetClient() != nil && s.yagent.GetClient().Config != nil {
 		taskTimeout = s.yagent.GetClient().Config.TaskTimeout
 	}
 
-	// 创建可取消的上下文（带暂停闸门），如果配置了超时则使用 WithTimeout
+	// create a cancellable context (with a pause gate), using WithTimeout when a timeout is configured
 	ctx, cancel := NewTaskContext(taskTimeout)
 	task := &Task{
 		ID:         req.TaskID,
@@ -221,22 +221,22 @@ func (s *Server) handleStartTask(c *gin.Context) {
 	}
 	slog.Info("HTTP coding task submitted", "project_dir", req.ProjectDir, "task_desc", req.TaskDesc)
 
-	// 从配置中获取任务超时
+	// take the task timeout from the config
 	taskTimeout := time.Duration(0)
 	if s.yagent.GetClient() != nil && s.yagent.GetClient().Config != nil {
 		taskTimeout = s.yagent.GetClient().Config.TaskTimeout
 	}
 
-	// 创建可取消的上下文（带暂停闸门），如果配置了超时则使用 WithTimeout
+	// create a cancellable context (with a pause gate), using WithTimeout when a timeout is configured
 	ctx, cancel := NewTaskContext(taskTimeout)
 
 	var task *Task
 
 	if req.TaskID != "" {
-		// 尝试查找现有任务
+		// try to find an existing task
 		existingTask, ok := s.taskManager.GetTask(req.TaskID)
 		if ok {
-			// 如果任务正在运行，拒绝请求（或者可以设计为排队）
+			// refuse the request if the task is running (or it could be queued by design)
 			if existingTask.Status == TaskStatusRunning {
 				cancel()
 				c.JSON(409, gin.H{"error": "Task is already running"})
@@ -247,20 +247,20 @@ func (s *Server) handleStartTask(c *gin.Context) {
 			task.UpdatedAt = time.Now()
 			task.CancelFunc = cancel
 			task.Context = ctx
-			// 闸门跟着 ctx 一起换：Task.Gate() 是从 ctx 读回来的，所以这里没有第二个
-			// 地方需要记得改 —— 旧闸门属于已经结束的那一轮，留着它只会停错对象。
-			// 保留 Memory，不重新创建
+			// The gate moves with the ctx: Task.Gate() reads it back from the ctx, so no second
+			// place needs remembering to update it — the old gate belongs to the finished round and would stop the wrong task.
+			// keep the Memory, do not recreate it
 			slog.Info("Continuing existing task", "task_id", task.ID)
 		} else {
-			// 如果内存中没有，尝试从 DataManager 加载 Memory
-			// 这通常发生在服务重启后，但 WebUI 保留了 task_id
+			// if it is not in memory, try to load the Memory from the DataManager
+			// this usually happens after a service restart while the WebUI kept the task_id
 			mem, err := s.dataManager.LoadTaskMemory(req.TaskID)
 			if err == nil {
 				task = &Task{
 					ID:         req.TaskID,
 					Status:     TaskStatusRunning,
 					ProjectDir: req.ProjectDir,
-					CreatedAt:  time.Now(), // 实际上是恢复时间
+					CreatedAt:  time.Now(), // actually the recovery time
 					UpdatedAt:  time.Now(),
 					Memory:     mem,
 					Context:    ctx,
@@ -269,11 +269,11 @@ func (s *Server) handleStartTask(c *gin.Context) {
 				s.taskManager.AddTask(task)
 				slog.Info("Restored task from memory", "task_id", req.TaskID)
 			} else {
-				// 如果无法加载 Memory，回退到创建新任务，但使用请求的 TaskID (或者生成新的，这里选择生成新的以避免混淆，或者报错)
-				// 为了稳健性，如果找不到以前的 Memory，我们把它当作新任务，但最好通知用户。
-				// 这里我们选择创建一个新任务，但使用请求的 ID，这样前端不用改 ID。
-				// 不过要注意，如果前端以为有 Memory 但实际没有，可能会很奇怪。
-				// 既然是 start_task，如果找不到之前的，就当新的开始吧。
+				// If the Memory cannot be loaded, fall back to creating a new task with the requested TaskID (or generating a new one, chosen here to avoid confusion)
+				// For robustness, treat a missing previous Memory as a new task, though the user would better be told.
+				// We choose here to create a new task using the requested ID, so the frontend does not need to change it.
+				// Note that if the frontend thinks there is a Memory and there is none, that could look odd.
+				// Since this is start_task, just start fresh when the previous one is not found.
 				task = &Task{
 					ID:         req.TaskID,
 					Status:     TaskStatusRunning,
@@ -289,7 +289,7 @@ func (s *Server) handleStartTask(c *gin.Context) {
 			}
 		}
 	} else {
-		// 创建新任务
+		// create a new task
 		task = &Task{
 			ID:         uuid.New().String(),
 			Status:     TaskStatusRunning,
@@ -304,9 +304,9 @@ func (s *Server) handleStartTask(c *gin.Context) {
 		slog.Info("Task created", "task_id", task.ID)
 	}
 
-	// 后台执行任务。这条 goroutine 挂在进程根域、按任务 ID 命名：它是"任务本身"，
-	// 不属于任务 ctx 上那个域（那个域装它起的后台工作，收尾时会等 —— 把它自己算进去
-	// 就是等自己）。
+	// Run the task in the background. This goroutine hangs off the process root scope and is named by task ID: it is "the task itself" and
+	// does not belong to the scope on the task ctx (that scope holds background work it starts and waits for it at wrap-up — counting
+	// itself in it would mean waiting for itself).
 	supervise.Root().Go("http/task/"+task.ID, func(context.Context) {
 		ExecuteTask(task.ID, req.ProjectDir, req.TaskDesc, s.taskManager, s.yagent, s.dataManager)
 	})
@@ -412,8 +412,8 @@ func (s *Server) handleCancelTask(c *gin.Context) {
 	}
 }
 
-// handlePauseTask 按下任务的暂停闸门：执行在下一个 step 边界停住，ctx 不取消。
-// 与 cancel_task 的区别就是这停住的代价 —— 取消不可复活，暂停可以（/continue_task）。
+// handlePauseTask engages the task's pause gate: execution stops at the next step boundary, the ctx is not cancelled.
+// The difference from cancel_task is the cost of stopping — cancel is irreversible, pause is not (/continue_task).
 func (s *Server) handlePauseTask(c *gin.Context) {
 	var req struct {
 		TaskID string `json:"task_id"`
@@ -438,8 +438,8 @@ func (s *Server) handlePauseTask(c *gin.Context) {
 	})
 }
 
-// handleContinueTask 放开闸门。已取消的任务救不回来（A 层只在进程内有效），
-// 所以这里会明确拒绝而不是假装继续。
+// handleContinueTask releases the gate. A cancelled task cannot be rescued (layer A works only within the process),
+// so this refuses explicitly rather than pretending to continue.
 func (s *Server) handleContinueTask(c *gin.Context) {
 	var req struct {
 		TaskID string `json:"task_id"`
@@ -464,14 +464,14 @@ func (s *Server) handleContinueTask(c *gin.Context) {
 	})
 }
 
-// handleSteerTask 向运行中的任务投递一条实时转向指令（steering）。
+// handleSteerTask delivers a real-time steering instruction to a running task.
 //
-// 与 /api/cancel_task 的差别是"不重来"：取消之后那一轮的副作用已经落了一半，重开等于
-// 把它们再做一遍；steering 只是往任务 ctx 的邮箱里追加一条消息，执行侧（Director 的
-// planner 主循环、子 Agent 的 RunAgentLoop）在下一个 step 边界把它注入成一条 user 消息。
+// The difference from /api/cancel_task is "no redo": after cancelling, that round's side effects have already half landed, and starting
+// over repeats them; steering only appends a message to the task ctx's mailbox, and the execution side (Director's
+// planner main loop, the sub-agent's RunAgentLoop) injects it as a user message at the next step boundary.
 //
-// 拒绝必须是真的拒绝（同 pause 那一组的判据）：任务不存在 → 404；ctx 上没有邮箱
-// （绕过 NewTaskContext 建的旧路径）→ 409；文本被 Post 拒绝（空 / 超过 MaxTextLen）→ 400。
+// A refusal must be a real refusal (same criteria as the pause group): no such task → 404; no mailbox on
+// the ctx (a legacy path bypassing NewTaskContext) → 409; text rejected by Post (empty / over MaxTextLen) → 400.
 func (s *Server) handleSteerTask(c *gin.Context) {
 	var req struct {
 		TaskID  string `json:"task_id"`
@@ -550,7 +550,7 @@ func (s *Server) handleGetMemoryByType(c *gin.Context) {
 	c.JSON(200, response)
 }
 
-// Run 启动HTTP服务器
+// Run starts the HTTP server
 func (s *Server) Run(port int) error {
 	slog.Info("AI Coding Assistant HTTP server started", "port", port)
 	slog.Info("WebSocket server available at", "ws_url", fmt.Sprintf("ws://localhost:%d/ws", port))

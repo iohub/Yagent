@@ -9,47 +9,47 @@ import (
 	"yagent/internal/telemetry"
 )
 
-// ChatContent 是已序列化好的 Opt-In 内容（空字符串 = 该部分不存在）。
+// ChatContent is the already-serialized Opt-In content (an empty string = that part does not exist).
 //
-// 为什么是「已序列化好的字符串」而不是结构化类型：本包**不得** import
-// yagent/internal/llm（会成环，见 pin.go 的包注释），所以 llm.Message / ToolDef /
-// Response.Choices 的 JSON 序列化留在 internal/llm 侧做，本包只负责按
-// telemetry.ContentModeValue()（默认 off）把它放到 span 上（全仓唯一允许写
-// gen_ai.* 属性名的地方）。
+// Why a "pre-serialized string" instead of a structured type: this package must **not** import
+// yagent/internal/llm (that would be a cycle, see the package note in pin.go), so the JSON serialization of
+// llm.Message / ToolDef / Response.Choices stays on the internal/llm side; this package only puts it on the
+// span according to telemetry.ContentModeValue() (default off) (the one place in the repo allowed to write
+// gen_ai.* attribute names).
 type ChatContent struct {
 	InputMessages      string // JSON of request messages
 	OutputMessages     string // JSON of response choices
 	SystemInstructions string
 	ToolDefinitions    string
 
-	// PromptRoles / PromptContents 是 prompt 的**扁平数组键**取值（gen_ai.prompt.N.role /
-	// .content），CompletionRoles / CompletionContents 是 completion 的同一组（gen_ai.completion.N.*）。
+	// PromptRoles / PromptContents are the prompt's **flat array keys** (gen_ai.prompt.N.role /
+	// .content); CompletionRoles / CompletionContents are the same pair for completion (gen_ai.completion.N.*).
 	//
-	// 为什么要两份：整段 JSON 属性（上面四个）是给 OTel 后端的，而 agx（agx-tui）这类
-	// GenAI 渲染器只认 prompt.N / completion.N 这组扁平键。两组数据同源，差别只是形状。
-	// 下标一一对应：roles[i] 与 contents[i] 描述同一条消息，长度不等时按较短一侧对齐。
+	// Why two sets: the whole-JSON attributes (the four above) are for the OTel backend, while GenAI renderers
+	// such as agx (agx-tui) only understand the flat prompt.N / completion.N keys. Both come from the same data, differing only in shape.
+	// Indices correspond one to one: roles[i] and contents[i] describe the same message; when the lengths differ, align to the shorter side.
 	PromptRoles        []string
 	PromptContents     []string
 	CompletionRoles    []string
 	CompletionContents []string
 }
 
-// contentStore 是 ref 模式写正文用的 artifact store。
+// contentStore is the artifact store used to write bodies in ref mode.
 //
-// 提成包级变量只为测试可替换（默认仍走 artifact.DefaultStore()，其根目录每次调用读
-// YAGENT_ARTIFACT_ROOT）；对外 API 不变。
+// A package-level variable only so tests can replace it (the default is still artifact.DefaultStore(), whose root
+// reads YAGENT_ARTIFACT_ROOT on every call); the external API is unchanged.
 var contentStore = func() *artifact.Store { return artifact.DefaultStore() }
 
 const (
-	// contentRefPrefix 是 ref 模式写进 span 的 URI 前缀：artifact://<Ref.ID>。
+	// contentRefPrefix is the URI prefix written into the span in ref mode: artifact://<Ref.ID>.
 	contentRefPrefix = "artifact://"
-	// contentAgentName 是正文落到 artifact store 时用的 agent 字段（不是业务 agent 名，
-	// 而是「这批 artifact 是遥测写的」的标记）。
+	// contentAgentName is the agent field used when a body lands in the artifact store (not a business agent name,
+	// but the marker that "these artifacts were written by telemetry").
 	contentAgentName = "telemetry"
 )
 
-// contentPart 把一份正文与它的 *_ref 属性名、artifact task 名、summary 绑在一起，
-// 避免四个部分各写一遍几乎相同的分支。
+// contentPart binds one body to its *_ref attribute name, artifact task name and summary,
+// so the four parts do not each repeat a near-identical branch.
 type contentPart struct {
 	body    string
 	refAttr string
@@ -57,7 +57,7 @@ type contentPart struct {
 	summary string
 }
 
-// parts 按固定顺序列出四份 Opt-In 正文（顺序稳定 → 落盘 ID 顺序与属性写入顺序可预测）。
+// parts lists the four Opt-In bodies in a fixed order (stable order → predictable on-disk ID order and attribute write order).
 func (cc ChatContent) parts() [4]contentPart {
 	return [4]contentPart{
 		{cc.InputMessages, AttrInputMessagesRef, "chat-input-messages", "LLM chat request messages"},
@@ -67,22 +67,22 @@ func (cc ChatContent) parts() [4]contentPart {
 	}
 }
 
-// AttachChatContent 按 telemetry.ContentModeValue()（默认 off：不上报消息体）把 Opt-In 内容写进 span：
+// AttachChatContent writes the Opt-In content into the span according to telemetry.ContentModeValue() (default off: no message bodies):
 //
-//	off  → 什么都不做（默认；绝不落任何正文，设计文档 §9 / §11 内容泄露风险行）
-//	full → 内联：span.SetAttr(AttrInputMessages, cc.InputMessages) 等 4 个属性
-//	ref  → 把正文写进 artifact store（artifact.DefaultStore().Save(...)），
-//	       span 上只留 URI：span.SetAttr(AttrInputMessagesRef, "artifact://"+ref.ID) 等
+//  off  → do nothing (the default; never persist any body, design doc §9 / §11 content-leak risk row)
+//  full → inline: span.SetAttr(AttrInputMessages, cc.InputMessages) and the other 3 attributes
+//  ref  → write the body into the artifact store (artifact.DefaultStore().Save(...)),
+//         leaving only the URI on the span: span.SetAttr(AttrInputMessagesRef, "artifact://"+ref.ID) etc.
 //
-// 纪律：
-//   - 只对非空字段处理（空字符串 = 该部分不存在，不写属性也不落盘）；
-//   - 保存失败 / store 为 nil / artifact.Disabled() 时**静默跳过**（遥测是旁路观测，
-//     绝不能因为落正文失败影响业务）—— artifact.Disabled() 时连 *_ref 也不写，
-//     避免 span 上留下指向不存在文件的悬空 URI；
-//   - span 不在记录态（nil / 已 End / 遥测 off 或已 Shutdown）时直接返回，
-//     不在无人消费的 span 上写 artifact（否则 ref 模式会白落一堆盘）。
+// Discipline:
+//   - handle non-empty fields only (an empty string = the part does not exist: no attribute, no file);
+//   - on save failure / a nil store / artifact.Disabled() **skip silently** (telemetry is a side-channel observation,
+//     a failed body write must never affect the business) — with artifact.Disabled() not even *_ref is written,
+//     so no dangling URI pointing at a missing file is left on the span;
+//   - if the span is not recording (nil / already End-ed / telemetry off or Shutdown), return immediately —
+//     do not write artifacts on a span nobody consumes (else ref mode would write a pile of files for nothing).
 //
-// 全函数 panic-safe。
+// The whole function is panic-safe.
 func AttachChatContent(span *telemetry.Span, cc ChatContent) {
 	defer func() { _ = recover() }()
 	if span == nil || !span.IsRecording() {
@@ -93,11 +93,11 @@ func AttachChatContent(span *telemetry.Span, cc ChatContent) {
 		attachInline(span, cc)
 	case telemetry.ContentRef:
 		attachRef(span, cc)
-	default: // ContentOff：不采任何内容属性
+	default: // ContentOff: no content attributes are collected
 	}
 }
 
-// attachInline 是 full 模式：正文直接内联进 span 属性。
+// attachInline is full mode: the body is inlined into span attributes.
 func attachInline(span *telemetry.Span, cc ChatContent) {
 	if cc.InputMessages != "" {
 		span.SetAttr(AttrInputMessages, cc.InputMessages)
@@ -114,14 +114,14 @@ func attachInline(span *telemetry.Span, cc ChatContent) {
 	attachIndexedMessages(span, cc)
 }
 
-// attachIndexedMessages 写 prompt.N / completion.N 这组扁平数组键（agx 读的就是它）。
+// attachIndexedMessages writes the flat prompt.N / completion.N array keys (the ones agx reads).
 //
-// 纪律：role 与 content 成对写，下标对齐 —— 只写一半会让查看器把两条消息错配成一条
-// （agx 的 indexed_messages 只认「同一 N 上 role 与 content 都在」的项）。
-//   - prompt：role 照写（system / user / assistant / tool 全写，agx 自己跳过非 user/assistant），
-//     content 空也写空串（占位，保证下标不错位）；
-//   - completion：content 为空的项**整条跳过**（只回了工具调用时没有正文，写个空壳只会让
-//     查看器多出一个空步）；跳过不影响后续下标（agx 按下标号而不是按序数取值）。
+// Discipline: role and content are written in pairs with aligned indices — writing only half makes viewers
+// mismatch two messages into one (agx's indexed_messages only accepts an item with both role and content at the same N).
+//   - prompt: role is always written (system / user / assistant / tool, agx skips non user/assistant itself),
+//     and content is written even when empty (a placeholder so the indices do not shift);
+//   - completion: items with empty content are **skipped entirely** (a tool-call-only reply has no body, and
+//     an empty shell would just add an empty step to the viewer); skipping does not shift later indices (agx reads by index, not by ordinal).
 func attachIndexedMessages(span *telemetry.Span, cc ChatContent) {
 	for i, n := 0, min(len(cc.PromptRoles), len(cc.PromptContents)); i < n; i++ {
 		span.SetAttr(indexedAttr(AttrPromptPrefix, i, AttrRoleSuffix), cc.PromptRoles[i])
@@ -136,17 +136,17 @@ func attachIndexedMessages(span *telemetry.Span, cc ChatContent) {
 	}
 }
 
-// indexedAttr 拼出「前缀 + 下标 + 后缀」的扁平数组键（gen_ai.prompt.0.role）。
+// indexedAttr builds the flat array key "prefix + index + suffix" (gen_ai.prompt.0.role).
 func indexedAttr(prefix string, i int, suffix string) string {
 	return prefix + strconv.Itoa(i) + suffix
 }
 
-// attachRef 是 ref 模式：正文落 artifact store，span 上只留 artifact://<ID>。
+// attachRef is ref mode: the body lands in the artifact store, the span keeps only artifact://<ID>.
 //
-// projectID 传空串（store 会落到 default 项目目录：遥测正文不属于任何业务项目）。
+// projectID is passed as an empty string (the store falls to the default project directory: telemetry bodies belong to no business project).
 func attachRef(span *telemetry.Span, cc ChatContent) {
 	if artifact.Disabled() {
-		return // kill-switch：artifact 全关时不落正文也不写悬空 URI
+		return // kill-switch: with artifacts disabled, write no body and no dangling URI
 	}
 	st := contentStore()
 	if st == nil {
@@ -158,16 +158,16 @@ func attachRef(span *telemetry.Span, cc ChatContent) {
 		}
 		ref, err := st.SaveWithKind("", contentAgentName, p.kind, p.summary, p.body, artifact.KindTelemetry)
 		if err != nil || ref.ID == "" {
-			continue // 保存失败静默跳过（不得影响业务）
+			continue // save failure is skipped silently (must not affect the business)
 		}
 		span.SetAttr(p.refAttr, contentRefPrefix+ref.ID)
 	}
 }
 
-// ToolCallContent 是一次工具调用的 Opt-In 内容（只有 full 模式才落 span）。
+// ToolCallContent is the Opt-In content of one tool call (only written to the span in full mode).
 //
-// ID 是 provider 侧的调用 ID：查看器（agx）靠它在同一个 span 里把 tool_use 与
-// tool_result 配成一对。Arguments / Result 是原始文本（JSON 串 / 工具输出）。
+// ID is the provider-side call ID: viewers (agx) use it to pair tool_use with
+// tool_result within the same span. Arguments / Result are raw text (a JSON string / the tool output).
 type ToolCallContent struct {
 	ID        string
 	Arguments string
@@ -175,21 +175,21 @@ type ToolCallContent struct {
 }
 
 const (
-	// toolCallContentMaxRunes 是单个工具调用内容属性的字符上限（按 rune 计，不切坏 UTF-8）：
-	// 工具结果动辄几万字符，原样内联会把 trace 文件撑大几个数量级。
+	// toolCallContentMaxRunes is the character cap of a single tool-call content attribute (counted in runes, never breaking UTF-8):
+	// tool results run to tens of thousands of characters, and inlining them verbatim would inflate the trace file by orders of magnitude.
 	toolCallContentMaxRunes = 2000
-	// toolCallTruncatedSuffix 是截断后追加的后缀：明确告诉读者"后面还有，只是没落盘"。
+	// toolCallTruncatedSuffix is the suffix appended after truncation: it tells the reader "there is more, just not written".
 	toolCallTruncatedSuffix = "…[truncated]"
 )
 
-// AttachToolCall 按 telemetry.ContentModeValue()（只有 full 才写）把工具调用内容写进 execute_tool span：
+// AttachToolCall writes the tool-call content into the execute_tool span according to telemetry.ContentModeValue() (only full mode writes):
 //
-//	full → 写 gen_ai.tool.call.id / .arguments / .result（超长按 rune 截断到 2000 并加后缀；
-//	       空值不写 —— 空 result 会让查看器凭空多渲染一个空的 tool_result 步）
-//	ref / off → 什么都不写：工具参数与结果同样是业务正文，ref 模式的隐私口径一并适用
+//  full → write gen_ai.tool.call.id / .arguments / .result (over-long values truncated to 2000 runes plus the suffix;
+//         empty values are not written — an empty result makes the viewer render an extra empty tool_result step)
+//  ref / off → write nothing: tool arguments and results are business bodies too, and ref mode's privacy rule applies
 //
-// 必须在 span.End() 之前调用（End 之后写入是 no-op，属性会被丢掉）。
-// 全函数 panic-safe：遥测失败不得影响业务。
+// Must be called before span.End() (writing after End is a no-op and the attributes are dropped).
+// The whole function is panic-safe: a telemetry failure must not affect the business.
 func AttachToolCall(span *telemetry.Span, tc ToolCallContent) {
 	defer func() { _ = recover() }()
 	if span == nil || !span.IsRecording() {
@@ -209,7 +209,7 @@ func AttachToolCall(span *telemetry.Span, tc ToolCallContent) {
 	}
 }
 
-// truncateToolContent 把工具内容按 rune 截断到 toolCallContentMaxRunes（超限才加后缀）。
+// truncateToolContent cuts tool content to toolCallContentMaxRunes runes (adding the suffix only when over the limit).
 func truncateToolContent(s string) string {
 	if s == "" || utf8.RuneCountInString(s) <= toolCallContentMaxRunes {
 		return s

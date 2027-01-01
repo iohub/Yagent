@@ -8,15 +8,15 @@ import (
 	"yagent/internal/toolspec"
 )
 
-// 本文件是阶段 5a：结构夹具的自动生成、执行结果的形状、以及 grade 棘轮（ADR-9）。
+// This file covers phase 5a: auto-generated structural fixtures, the outcome shape, and the grade ratchet (ADR-9).
 //
-// 分工是叶子约束的必然结果：plasma 只声明 FixtureRunner 窄接口，真正跑脚本与装配
-// 工具面的实现在 internal/agents（`plasma_fixture.go`）。裁决者认识被裁决者的执行
-// 细节，就没有独立判据可言 —— 所以 Outcome 里**不许出现 llm.***，`Script` 用 IR 自己的
-// ScriptStep 表达。
+// The split is forced by the leaf constraint: plasma declares only the narrow FixtureRunner
+// interface, while the real script execution and tool-surface assembly live in internal/agents
+// (`plasma_fixture.go`). A judge that knows the execution details has no independent criterion —
+// so Outcome must not contain `llm.*`, and `Script` is expressed with the IR's own ScriptStep.
 
-// 四个结构夹具的 ID 是稳定契约：测试、诊断与 `yagent plasma test --fixture <id>`
-// 都按 ID 定位，改名会让"哪个夹具红了"这条信息对不上。
+// The four structural fixture IDs are a stable contract: tests, diagnostics and
+// `yagent plasma test --fixture <id>` address them by ID, so renaming breaks "which fixture failed".
 const (
 	FixtureExitContract       = "exit-contract"
 	FixtureStepBudget         = "step-budget"
@@ -24,35 +24,35 @@ const (
 	FixturePaletteContainment = "palette-containment"
 )
 
-// 5a 的 stop_kind 词表与 memory.StopKind*（rollout_types.go）逐字同值。plasma 是叶子包，
-// 白名单不含 memory，所以这里只能写字面量；两侧由 agents 侧
-// TestPlasmaFixtureRunner_StopKindVocabulary 对账 —— 一处改名那里就红。
+// The 5a stop_kind vocabulary is byte-identical to memory.StopKind* (rollout_types.go). plasma is a
+// leaf package whose allow-list excludes memory, so literals are used here; the agents side
+// reconciles both with TestPlasmaFixtureRunner_StopKindVocabulary — a rename turns it red.
 const (
 	FixtureStopKindAgentExit = "agent_exit"
 	FixtureStopKindMaxSteps  = "max_steps"
 )
 
-// exit-contract 的三段固定文本。交付文本必须是**内容级**常量：`deliverableText` 在
-// 回落时返回的是 `{"finished":true,…}` 这段 JSON，只断言"非空"永远为真（设计稿 §4.3）。
+// The three fixed exit-contract texts. The deliverable text must be a content-level constant:
+// `deliverableText` falls back to the `{"finished":true,…}` JSON, so asserting only "non-empty" always passes (§4.3).
 const (
 	FixtureInput             = "structural fixture"
 	FixtureDeliverableBody   = "structural fixture: deliverable body"
 	FixtureExitReason        = "done"
 	FixtureHandoffConclusion = "structural fixture completed"
-	// fixtureThinkingTool 是"只消耗一步、不产生副作用"的工具。降级/超时/装配
-	// 问题都不会让它变成零步：循环按 tool_call 计步，结果成败不影响计数。
+	// fixtureThinkingTool is a tool that "costs one step and has no side effects". Degraded/timeout/
+	// assembly problems never make it zero steps: the loop counts steps per tool_call, result aside.
 	fixtureThinkingTool = "thinking"
 )
 
-// 自动生成夹具的出题谱系。必须与 agent 自己的 lineage.mutation 不同，否则
-// store.checkFixtureProvenance 会按"自己出题自己考"拒收（ADR-5 防 Goodhart）。
+// The provenance of the auto-generated fixture. It must differ from the agent's own lineage.mutation,
+// otherwise store.checkFixtureProvenance rejects it as self-testing (ADR-5, Goodhart guard).
 const (
 	FixtureAuthorAuto      = "plasma-compiler-auto"
 	FixtureLineageCompiler = "compiler"
 )
 
-// Outcome 是一条夹具的观测结果。Reason 在 Passed=false 时**必须**非空且可读：
-// 生成侧要靠它决定下一轮改什么，一句"failed"等于没跑。
+// Outcome is the observation of one fixture. Reason must be non-empty and readable when Passed=false:
+// the generation side depends on it to decide the next change; a bare "failed" is as good as nothing.
 type Outcome struct {
 	FixtureID string
 	Passed    bool
@@ -61,21 +61,21 @@ type Outcome struct {
 	TokensIn  int
 	TokensOut int
 	StopKind  string
-	// Rubric 是出题者给的评审要点，**不是** Go 侧的评分依据：Go 只做能机械判定的
-	// Expect，主观部分交给 judge（P11 的 Python 侧）。放在这里是因为它属于
-	// "这一条夹具的观测"，评分侧要拿到它才知道该说什么。
+	// Rubric is the author's grading guidance, not a Go-side scoring input: Go only checks mechanically
+	// decidable Expect fields, the subjective part goes to the judge (P11 Python). It lives here because it
+	// belongs to "the observation of this fixture" and the scoring side needs it to know what to say.
 	Rubric []string
-	// DeliverableChars 是本次交付文本的字符数。评分侧靠它判 deliverable_nonempty ——
-	// 只传 Passed 的话，judge 只能拿夹具结论当交付质量，而"夹具过了但交付是空"是
-	// 一条真实存在的路径（Expect 里没有 DeliverableContains 时就会这样）。
+	// DeliverableChars is the character count of the delivered text; the scoring side uses it for
+	// deliverable_nonempty — given only Passed, the judge would take the fixture verdict for delivery
+	// quality, yet "fixture passed but delivery is empty" is a real path (when Expect has no DeliverableContains).
 	DeliverableChars int
 }
 
-// Outcomes 是有序的观测集合（顺序 = 夹具声明顺序，诊断按同一顺序发射）。
+// Outcomes is the ordered observation set (order = fixture declaration order; diagnostics follow it).
 type Outcomes []Outcome
 
-// AllPassed 对空集返回 true（全称量化的自然语义）。注意 Ratchet 会**另外**判
-// len==0：空集表示"5a 没跑"，不等于"5a 通过"。
+// AllPassed returns true for the empty set (the natural vacuous truth). Note that Ratchet separately
+// checks len==0: an empty set means "5a did not run", not "5a passed".
 func (o Outcomes) AllPassed() bool {
 	for _, item := range o {
 		if !item.Passed {
@@ -85,7 +85,7 @@ func (o Outcomes) AllPassed() bool {
 	return true
 }
 
-// Failed 返回失败的观测（保持原顺序）。
+// Failed returns the failed observations (original order).
 func (o Outcomes) Failed() []Outcome {
 	out := make([]Outcome, 0, len(o))
 	for _, item := range o {
@@ -96,7 +96,7 @@ func (o Outcomes) Failed() []Outcome {
 	return out
 }
 
-// Get 按夹具 ID 取观测。
+// Get looks up the observation by fixture ID.
 func (o Outcomes) Get(id string) (Outcome, bool) {
 	for _, item := range o {
 		if item.FixtureID == id {
@@ -106,26 +106,26 @@ func (o Outcomes) Get(id string) (Outcome, bool) {
 	return Outcome{}, false
 }
 
-// FixtureRunner 是 5a 的执行接缝。plasma 只声明它，agents 侧实现它
-// （那边才 import tools/executor/scripted）。RunBehavioral 在 P6 里是占位：
-// 5b 属 P11，本阶段不许在这里发起真 LLM 调用。
+// FixtureRunner is the execution seam of 5a. plasma only declares it, the agents side implements it
+// (only that side imports tools/executor/scripted). RunBehavioral is a placeholder in P6:
+// 5b belongs to P11, and no real LLM call may be started from here at this stage.
 type FixtureRunner interface {
 	RunStructural(ctx context.Context, plan *LinkPlan, f Fixture) (Outcome, error)
 	RunBehavioral(ctx context.Context, plan *LinkPlan, f Fixture) (Outcome, error)
 }
 
-// StructuralFixtures 生成 §4.3 的四条结构夹具。
+// StructuralFixtures generates the four structural fixtures of §4.3.
 //
-// 幂等且不读 bundle 之外的任何状态：同样的 bundle（MaxSteps 决定 step-budget 的
-// 脚本长度）永远得到逐字段相同的四条。作者提供的夹具由 ensureStructuralFixtures
-// 保护，不在这里判断（ADR-5：夹具一经落盘即不可变）。
+// Idempotent and reads no state beyond the bundle: the same bundle (MaxSteps decides the
+// step-budget script length) always yields the same four fixtures field by field. Author-provided
+// fixtures are guarded by ensureStructuralFixtures, not decided here (ADR-5: fixtures are immutable once on disk).
 func StructuralFixtures(b *Bundle) []Fixture {
 	if b == nil {
 		return nil
 	}
 	maxSteps := b.Runtime.MaxSteps
 	if maxSteps < MaxStepsMin {
-		// 越界由阶段 3 报 PLS-203；这里只保证生成出来的脚本形状仍然可读。
+		// Out-of-range is reported as PLS-203 by stage 3; here we only keep the generated script shape readable.
 		maxSteps = MaxStepsMin
 	}
 	budgetScript := make([]ScriptStep, 0, maxSteps+1)
@@ -140,10 +140,10 @@ func StructuralFixtures(b *Bundle) []Fixture {
 		{
 			ID:    FixtureExitContract,
 			Input: FixtureInput,
-			// **一条响应**里同时带正文与 agent_exit：执行循环在"没有 tool_calls"时
-			// 直接按纯文本收尾，所以"先文本、后退出"的两步脚本走不到第二步。
-			// 这条形状仍然是 §4.3 要验的那件事：交付文本取自那条 assistant 消息，
-			// 而不是 agent_exit 返回的 {"finished":true,…}。
+			// One response carries both the text and agent_exit: with no tool_calls the loop stops as
+			// plain text, so a two-step "text then exit" script never reaches step two.
+			// This shape is still what §4.3 verifies: the deliverable text comes from that assistant
+			// message, not from the {"finished":true,…} returned by agent_exit.
 			Script: []ScriptStep{
 				{Text: FixtureDeliverableBody, Tool: toolspec.ExitToolName, Args: map[string]interface{}{
 					"reason": FixtureExitReason,
@@ -163,9 +163,9 @@ func StructuralFixtures(b *Bundle) []Fixture {
 		{
 			ID:    FixtureStepBudget,
 			Input: FixtureInput,
-			// 恰好 max_steps+1 步：预算若没被应用（MaxSteps 用了零值或写死的默认值），
-			// 脚本会先耗尽，stop_kind 就不是 max_steps —— 这条夹具因此能抓到"LinkPlan
-			// 的 Config 没被真的读走"。
+			// Exactly max_steps+1 steps: if the budget is not applied (MaxSteps zero or hard-coded),
+			// the script runs out first and stop_kind is not max_steps — so this fixture catches
+			// "LinkPlan's Config was never actually read".
 			Script: budgetScript,
 			Expect: Expect{
 				MaxSteps: maxSteps,
@@ -173,22 +173,22 @@ func StructuralFixtures(b *Bundle) []Fixture {
 			},
 		},
 		{
-			// 静态断言：判据写在 runner 里（要装配真实 Surface，plasma 不认识 tools）。
+			// Static assertion: the criterion lives in the runner (it needs a real Surface, plasma knows no tools).
 			ID:    FixtureToolContainment,
 			Input: FixtureInput,
 		},
 		{
-			// 静态断言：逐个工具查 Effect 是否落在 effective palette 内。
+			// Static assertion: check every tool's Effect against the effective palette.
 			ID:    FixturePaletteContainment,
 			Input: FixtureInput,
 		},
 	}
 }
 
-// ensureStructuralFixtures 只在**为空**时填充结构夹具，作者提供的一条都不覆盖。
+// ensureStructuralFixtures fills the structural fixtures only when empty and never overwrites an author's.
 //
-// 同时补齐 provenance：有夹具而没有出题谱系，store.Put 会直接拒收
-// （checkFixtureProvenance），而"编译能过、存不进去"是最难查的一类失败。
+// It also fills in provenance: a fixture without a lineage makes store.Put reject it
+// (checkFixtureProvenance), and "compiles but cannot be stored" is the hardest failure to diagnose.
 func ensureStructuralFixtures(b *Bundle) {
 	if b == nil {
 		return
@@ -208,10 +208,10 @@ func ensureStructuralFixtures(b *Bundle) {
 	}
 }
 
-// VerifyStructural 逐条执行结构夹具并生成诊断。
+// VerifyStructural runs the structural fixtures one by one and produces diagnostics.
 //
-// 一条失败不影响后续：生成侧要一轮看到**所有**问题，否则每修一条就要一次
-// trampoline 往返（硬约束 6 的同一条理由）。诊断码按夹具 ID 分派，Path 指向夹具下标。
+// One failure does not stop the rest: the generation side needs to see all problems in one round,
+// otherwise each fix costs a trampoline round trip (the same reason as hard constraint 6). Codes dispatch by fixture ID; Path is the fixture index.
 func (c *Compiler) VerifyStructural(ctx context.Context, b *Bundle, plan *LinkPlan, runner FixtureRunner) (Outcomes, *Report) {
 	rep := &Report{}
 	if b == nil || b.Fixtures == nil {
@@ -251,8 +251,8 @@ func (c *Compiler) VerifyStructural(ctx context.Context, b *Bundle, plan *LinkPl
 	return out, rep
 }
 
-// fixtureCode 把夹具 ID 映射到诊断码。新增夹具时要在这里显式落一条，未登记的
-// 一类回落到 PLS-501 —— 诊断码是稳定契约，绝不因为"懒得分类"而共用一条。
+// fixtureCode maps a fixture ID to a diagnostic code. New fixtures must be registered here;
+// an unregistered one falls back to PLS-501 — codes are a stable contract, never shared for convenience.
 func fixtureCode(id string) string {
 	switch id {
 	case FixtureExitContract:
@@ -268,19 +268,19 @@ func fixtureCode(id string) string {
 	}
 }
 
-// Ratchet 是 ADR-9 的三档棘轮：只回答"这份 bundle 本轮最高能拿到哪一档"。
+// Ratchet is ADR-9's three-tier ratchet: it only answers "what is the highest tier this bundle can take this round".
 //
-//   - 编译有错、或 5a 不是全绿、或 5a 根本没跑 → ""（连 provisional 都不到）。
-//     与硬约束 7「编译失败必须清空 Grade」同源：留着 provisional 会让调用方
-//     以为可以装配。
-//   - 仅 5a 通过 → provisional（可人工点名委派，不可自动委派）。
-//   - 5a + 5b 全通过 + 升级已批准 → verified。
-//   - promoted 不在这里判：它要生产样本计数，属 store 侧（CanPromote 只回答"够不够"）。
+//   - compile error, or 5a not all green, or 5a never ran → "" (not even provisional).
+//     Same origin as hard constraint 7 "a compile failure clears Grade": keeping provisional would
+//     let callers think the bundle is assemblable.
+//   - 5a alone passed → provisional (manual delegation by name allowed, auto delegation not).
+//   - 5a + 5b all passed + promotion approved → verified.
+//   - promoted is not decided here: it needs production sample counts, which is store-side (CanPromote only answers "enough?").
 func Ratchet(r *Report, structural Outcomes, behavioral Outcomes, escalationApproved bool) Grade {
 	if r == nil || r.HasErrors() {
 		return ""
 	}
-	// 空集 = 没跑，不是"全通过"：忘了生成夹具必须掉档，而不是白拿 provisional。
+	// Empty set = not run, not "all passed": forgetting to generate fixtures must drop a tier, not win provisional.
 	if len(structural) == 0 || !structural.AllPassed() {
 		return ""
 	}
@@ -293,9 +293,9 @@ func Ratchet(r *Report, structural Outcomes, behavioral Outcomes, escalationAppr
 	return GradeVerified
 }
 
-// CanPromote 回答"verified 的这份够不够 promote"。三个条件都是硬条件：
-// runs=0（还没跑过生产）与 minRuns=0（没配阈值）都不许升 —— 后者会让
-// "配置漏填"变成"自动升级"。
+// CanPromote answers "is this verified bundle ready to promote". All three conditions are hard:
+// runs=0 (never ran in production) and minRuns=0 (no threshold configured) both forbid promotion — the latter
+// would turn "a missing config value" into "auto-promoted".
 func CanPromote(grade Grade, runs, minRuns int) bool {
 	return grade == GradeVerified && runs > 0 && minRuns > 0 && runs >= minRuns
 }

@@ -17,7 +17,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// matchSlashCommand 判定 cmd 是否是 `name` 本体或 `name args...` 并返回剩余参数：只认完全相等或后跟空格（`/plasmafoo` 回落搜索）。
+// matchSlashCommand reports whether cmd is `name` itself or `name args...` and returns the rest: only an exact match or one followed by a space counts (`/plasmafoo` falls back to search).
 func matchSlashCommand(cmd, name string) ([]string, bool) {
 	if cmd == name {
 		return nil, true
@@ -28,44 +28,44 @@ func matchSlashCommand(cmd, name string) ([]string, bool) {
 	return strings.Fields(cmd[len(name):]), true
 }
 
-// processCommand 执行 ":" 命令行内容，或驱动 "/" 搜索；无前缀的裸文本按命令处理。
+// processCommand runs the ":" command line, or drives a "/" search; bare text without a prefix is treated as a command.
 func (m *model) processCommand(cmd string) tea.Cmd {
 	cmd = strings.TrimSpace(cmd)
 	if cmd == "" {
 		return nil
 	}
 
-	// "/" 搜索：真高亮 + 跳转，n/N 在命中之间循环（见 tui_search.go）
+	//   "/" search: real highlight + jump, n/N cycle through the matches (see tui_search.go)
 	if strings.HasPrefix(cmd, "/") {
 		if cmd == "/resume" || cmd == "/rs" {
 			return m.resumeFromCmdline()
 		}
-		// 暂停闸门必须显式列出（否则 /pause 变成搜 "pause"）：/pause 与 /continue 在同一棵 ctx 上停住再走，与 /resume 换 ctx 不同。
+		// The pause gate must be listed explicitly (else /pause becomes a search for "pause"): /pause and /continue stop and resume on the same ctx, unlike /resume which swaps ctx.
 		if cmd == "/pause" {
 			return m.pauseActiveTask()
 		}
 		if cmd == "/continue" || cmd == "/unpause" {
 			return m.continueActiveTask()
 		}
-		// 信息面板同样必须显式列出，否则 /skills 是在搜字符串 "skills"。
+		// The info panel must be listed explicitly too, else /skills searches for the string "skills".
 		if cmd == "/skills" {
 			return m.showSkillsDialog()
 		}
 		if cmd == "/mcp" {
 			return m.showMCPDialog()
 		}
-		// 同样必须显式列出（否则是在搜字符串）；首个 token 精确命中才认，`/plasmafoo` 继续回落搜索。
+		// Also must be listed explicitly (else it searches for the string); only an exact first token matches, `/plasmafoo` keeps falling back to search.
 		if args, ok := matchSlashCommand(cmd, "/plasma"); ok {
 			return m.plasmaCommand(args)
 		}
 		if args, ok := matchSlashCommand(cmd, "/proposals"); ok {
 			return m.proposalsCommand(args)
 		}
-		// 配置档切换：同样必须显式列出，`:profile` 与 `/profile` 指向同一个入口。
+		// Profile switching: must also be listed, `:profile` and `/profile` lead to the same entry point.
 		if args, ok := matchSlashCommand(cmd, "/profile"); ok {
 			return m.profileCommand(args)
 		}
-		// 手打 `/name args` 直接执行技能：首个 token 精确命中技能名才走这条路，否则照旧搜索。
+		// Typing `/name args` runs the skill directly: only an exact first-token skill name takes this path, otherwise it searches as usual.
 		if name, args := splitSlashSkill(cmd); name != "" {
 			if registry := m.assistant.Skills(); registry != nil {
 				if _, ok := registry.Get(name); ok {
@@ -77,7 +77,7 @@ func (m *model) processCommand(cmd string) tea.Cmd {
 		return nil
 	}
 
-	// 带参命令必须在 switch 之前匹配：switch 只认完整命令名，`:profile create work` 落到 default 就是 Unknown command。
+	// Commands with arguments must match before the switch: the switch only knows full command names, so `:profile create work` would hit default and be Unknown command.
 	name := strings.TrimPrefix(cmd, ":")
 
 	if args, ok := matchSlashCommand(name, "profile"); ok {
@@ -91,7 +91,7 @@ func (m *model) processCommand(cmd string) tea.Cmd {
 		m.dialogStack.Push(d)
 
 	case "q!", "quit!":
-		// 强制退出，跳过确认（vim 约定）
+		// force quit, skipping confirmation (vim convention)
 		m.saveAndFlushTaskMemory()
 		m.quitting = true
 		m.cleanupDebounceTimer()
@@ -157,7 +157,7 @@ func (m *model) processCommand(cmd string) tea.Cmd {
 	return nil
 }
 
-// historyFromCmdline 进入历史视图；任务运行中拒绝。
+// historyFromCmdline opens the history view; refused while a task is running.
 func (m *model) historyFromCmdline() tea.Cmd {
 	if m.taskRunning {
 		m.setInfoMsg(langManager.GetText("TabCannotWhileRunning"))
@@ -169,7 +169,7 @@ func (m *model) historyFromCmdline() tea.Cmd {
 	return enterHistoryMode(m)
 }
 
-// resumeFromCmdline 进入恢复视图；任务运行中拒绝。
+// resumeFromCmdline opens the resume view; refused while a task is running.
 func (m *model) resumeFromCmdline() tea.Cmd {
 	if m.taskRunning {
 		m.setInfoMsg(langManager.GetText("TabCannotWhileRunning"))
@@ -181,8 +181,8 @@ func (m *model) resumeFromCmdline() tea.Cmd {
 	return enterResumeMode(m)
 }
 
-// pauseActiveTask 按下当前任务的暂停闸门（A 层）：与 Esc 不同，它不取消 ctx，执行在下一个 step 边界停住、
-// /continue 之后原地往下跑（文案因此说"下一个边界"）。
+// pauseActiveTask engages the current task's pause gate (layer A): unlike Esc it does not cancel the ctx — execution
+// stops at the next step boundary and continues in place after /continue (hence the "next boundary" wording).
 func (m *model) pauseActiveTask() tea.Cmd {
 	gate := m.activeGate()
 	if gate == nil {
@@ -199,7 +199,7 @@ func (m *model) pauseActiveTask() tea.Cmd {
 	return nil
 }
 
-// continueActiveTask 放开闸门；暂停中被取消的任务在本进程里救不回来（跨进程继续是 P2 的 B 层）。
+// continueActiveTask releases the gate; a task cancelled while paused cannot be rescued in this process (cross-process resume is layer B in P2).
 func (m *model) continueActiveTask() tea.Cmd {
 	gate := m.activeGate()
 	if gate == nil {
@@ -216,7 +216,7 @@ func (m *model) continueActiveTask() tea.Cmd {
 	return nil
 }
 
-// activeGate 取当前任务的闸门；返回 nil 也可能是"这个任务的 ctx 没带闸门"——两种都必须拒绝而不是假装停了。
+// activeGate returns the current task's gate; nil can also mean "this task's ctx carries no gate" — both must be refused rather than pretending it paused.
 func (m *model) activeGate() *pause.Gate {
 	if m.currentTask == nil || !m.taskRunning {
 		return nil
@@ -224,7 +224,7 @@ func (m *model) activeGate() *pause.Gate {
 	return m.currentTask.Gate()
 }
 
-// appendStatusLine 写一行状态提示并让 footer 重算（状态栏里的暂停标记就靠这一步）。
+// appendStatusLine writes a status line and makes the footer recompute (the pause marker in the status bar depends on this).
 func (m *model) appendStatusLine(text string) {
 	m.logEntries = append(m.logEntries, logEntry{
 		timestamp: time.Now(),
@@ -235,7 +235,7 @@ func (m *model) appendStatusLine(text string) {
 	m.invalidateFooterCache()
 }
 
-// markTaskPaused / markTaskResumed 只动状态字符串与时间戳：闸门停住不产生 task_complete，绝不能走 handleTaskCompleteMsg（那里会换掉整棵 ctx，闸门就挂在被换掉的那棵上）。
+// markTaskPaused / markTaskResumed only touch the status string and timestamp: the gate stopping produces no task_complete, so handleTaskCompleteMsg must never be used (it would replace the whole ctx the gate hangs on).
 func (m *model) markTaskPaused() {
 	if m.currentTask != nil {
 		m.currentTask.Status = http.TaskStatusPaused
@@ -250,18 +250,18 @@ func (m *model) markTaskResumed() {
 	}
 }
 
-// timeoutTarget 是模型设置面板中"LLM 调用超时"行的哨兵 Target 值（见 tui_update_keys.go 的 AgentSelectDialog 分支）。
+// timeoutTarget is the sentinel Target for the "LLM call timeout" row of the model settings panel (see the AgentSelectDialog branch in tui_update_keys.go).
 const timeoutTarget = "timeout"
 
-// compressionTarget 是模型设置面板中"压缩阈值"行的哨兵 Target 值（同上，选中它弹压缩对话框）。
+// compressionTarget is the sentinel Target for the "compression threshold" row of the model settings panel (same; selecting it opens the compression dialog).
 const compressionTarget = "compression"
 
-// telemetryContentTarget 是模型设置面板中"trace 消息体上报档位"行的哨兵 Target 值（同上，
-// 选中它弹内容档位对话框，而不是 provider 选择器）。
+// telemetryContentTarget is the sentinel Target for the "trace body reporting level" row of the model settings panel (same;
+// selecting it opens the content level dialog, not the provider picker).
 const telemetryContentTarget = "telemetry_content"
 
-// compressionThresholdLabel 把 [compression] context_compression_threshold 渲染成面板上的摘要：
-// <=0 = 文件里没写（或写了 <=0）= 按模型目录窗口自动解析。
+// compressionThresholdLabel renders [compression] context_compression_threshold as the panel summary:
+// <=0 = not written in the file (or written <=0) = resolved automatically from the model catalog window.
 func compressionThresholdLabel(v int) string {
 	if v <= 0 {
 		return "auto"
@@ -269,7 +269,7 @@ func compressionThresholdLabel(v int) string {
 	return strconv.Itoa(v)
 }
 
-// compressionKeepLabel 同上，对应 tool_result_keep_tokens（<=0 = 代码默认 200）。
+// compressionKeepLabel is the same for tool_result_keep_tokens (<=0 = the code default of 200).
 func compressionKeepLabel(v int) string {
 	if v <= 0 {
 		return "default"
@@ -277,10 +277,10 @@ func compressionKeepLabel(v int) string {
 	return strconv.Itoa(v)
 }
 
-// readCompressionRaw 读 [compression] 两键的**原始 TOML 值**（0 = 没写）。
+// readCompressionRaw reads the raw TOML values of the two [compression] keys (0 = not written).
 //
-// 必须读原始文件而不是 client.Config：validate 会把未写的 tool_result_keep_tokens 回填成 200，
-// 读校验后的结构体分不出"用户写了 200"与"用户没写"—— 前者该在面板上显示 200，后者该显示 default。
+// The raw file must be read rather than client.Config: validate backfills an unwritten tool_result_keep_tokens
+// to 200, so the validated struct cannot tell "the user wrote 200" from "the user wrote nothing" — the first should show 200, the second default.
 func readCompressionRaw(path string) (threshold, keepTokens int) {
 	if path == "" {
 		return 0, 0
@@ -298,7 +298,7 @@ func readCompressionRaw(path string) (threshold, keepTokens int) {
 
 // showModelSelectionDialog opens an interactive agent → provider selection dialog
 func (m *model) showModelSelectionDialog() tea.Cmd {
-	// 运行中也能换模型：改的是 Client 的运行时覆盖，正在飞的那次调用不受影响。
+	// The model can be switched while a task runs: it changes the Client's runtime override, so an in-flight call is unaffected.
 	if m.taskRunning {
 		m.logEntries = append(m.logEntries, logEntry{
 			timestamp: time.Now(),
@@ -310,7 +310,7 @@ func (m *model) showModelSelectionDialog() tea.Cmd {
 
 	validAgents := []string{"director", "coding", "repo", "chat", "meta", "devops", "browser"}
 	client := m.assistant.GetClient()
-	// 每个目标当前生效 provider 的上下文窗口，与模型选择器同一套解析（配置优先，目录兜底）
+	// The context window of the provider currently in effect for each target, resolved the same way as the model picker (config first, catalog fallback).
 	ctxWindow := func(prov string) int {
 		if client == nil {
 			return 0
@@ -348,14 +348,14 @@ func (m *model) showModelSelectionDialog() tea.Cmd {
 			})
 		}
 	}
-	// 选中超时项打开超时对话框而非 provider 选择器（见 handleDialogStackKey），当前生效值显示在 model 列。
+	// Selecting the timeout row opens the timeout dialog rather than the provider picker (see handleDialogStackKey); the current value is shown in the model column.
 	entries = append(entries, components.ConfigEntry{
 		Target: timeoutTarget,
 		Group:  components.TargetGroupSettings,
 		Model:  config.FormatLLMTimeout(m.llmEffectiveTimeout()),
 	})
-	// 追加在末尾（不要插到 agents 之前）：tui_model_switch_test.go 依赖 global 之后紧跟 validAgents。
-	// 值读原始 TOML：未设显示 auto / default，而不是 validate 回填出来的 200。
+	// Appended at the end (do not insert before the agents): tui_model_switch_test.go relies on validAgents following global.
+	// Values come from raw TOML: unset shows auto / default rather than the 200 validate would backfill.
 	threshold, keepTokens := 0, 0
 	if client != nil {
 		threshold, keepTokens = readCompressionRaw(client.ConfigPath)
@@ -365,8 +365,8 @@ func (m *model) showModelSelectionDialog() tea.Cmd {
 		Group:  components.TargetGroupSettings,
 		Model:  compressionThresholdLabel(threshold) + " / " + compressionKeepLabel(keepTokens),
 	})
-	// 设置项：OTel trace 消息体上报档位（三态 off / ref / full）。model 列显示**进程内**
-	// 当前生效值（运行期 override 优先，见 telemetry.ContentModeValue 的优先级注释）。
+	// Settings item: OTel trace body reporting level (three states off / ref / full). The model column shows the
+	// in-process value currently in effect (runtime override wins; see the precedence note on telemetry.ContentModeValue).
 	entries = append(entries, components.ConfigEntry{
 		Target: telemetryContentTarget,
 		Group:  components.TargetGroupSettings,
@@ -378,7 +378,7 @@ func (m *model) showModelSelectionDialog() tea.Cmd {
 	return nil
 }
 
-// showRoutingDialog 打开模型自动路由对话框：切换 auto/fixed，并展示 auto 模式三档模型及其 ai_score。
+// showRoutingDialog opens the model auto-routing dialog: switches auto/fixed and lists the three auto-mode tiers with their ai_score.
 func (m *model) showRoutingDialog() tea.Cmd {
 	if m.assistant == nil {
 		m.setInfoMsg("Routing unavailable: assistant not initialized")
@@ -390,7 +390,7 @@ func (m *model) showRoutingDialog() tea.Cmd {
 		Mode:    snap.Mode,
 		Reason:  snap.Reason,
 	}
-	// 按 高智商 → 性价比 → 快速 的展示顺序取档位。
+	// Tiers are listed in the display order high intelligence → cost-effective → fast.
 	for _, want := range []string{"high", "balanced", "fast"} {
 		for _, t := range snap.Tiers {
 			if t.Tier.String() == want {
@@ -409,7 +409,7 @@ func (m *model) showRoutingDialog() tea.Cmd {
 	return nil
 }
 
-// llmTimeoutPresets 是超时对话框的预设选项（全部在 30s ~ 24h 校验范围内）。
+// llmTimeoutPresets are the preset options of the timeout dialog (all within the 30s..24h validation range).
 var llmTimeoutPresets = []components.TimeoutOption{
 	{Value: "1m", Desc: "Fast"},
 	{Value: "2m", Desc: "Short"},
@@ -421,7 +421,7 @@ var llmTimeoutPresets = []components.TimeoutOption{
 	{Value: "2h", Desc: "Maximum"},
 }
 
-// llmEffectiveTimeout 返回当前生效的 LLM 调用超时：全局运行时值 → 内存配置 → 默认值 DefaultLLMCallTimeout。
+// llmEffectiveTimeout returns the LLM call timeout in effect: global runtime value → in-memory config → default DefaultLLMCallTimeout.
 func (m *model) llmEffectiveTimeout() time.Duration {
 	current := config.GlobalLLMTimeout()
 	if current <= 0 && m.assistant != nil {
@@ -435,7 +435,7 @@ func (m *model) llmEffectiveTimeout() time.Duration {
 	return current
 }
 
-// showTimeoutDialog 打开 LLM 调用超时对话框：顶部展示当前生效值，Enter 仅运行时应用、Space 应用并持久化。
+// showTimeoutDialog opens the LLM call timeout dialog: the current value at the top, Enter applies at runtime only, Space applies and persists.
 func (m *model) showTimeoutDialog() tea.Cmd {
 	if m.assistant == nil {
 		m.setInfoMsg("Timeout settings unavailable: assistant not initialized")
@@ -444,7 +444,7 @@ func (m *model) showTimeoutDialog() tea.Cmd {
 	current := m.llmEffectiveTimeout()
 	currentLabel := config.FormatLLMTimeout(current)
 
-	// 游标定位：当前值命中预设时直接定位（按 duration 值比较，保证 CurrentRaw 与选项 Value 一致），否则头部插入 "Current" 项。
+	// Cursor position: jump straight to a preset when the current value matches one (compared by duration so CurrentRaw and the option Value agree), else insert a "Current" row at the top.
 	options := make([]components.TimeoutOption, 0, len(llmTimeoutPresets)+1)
 	currentRaw := ""
 	for _, o := range llmTimeoutPresets {
@@ -470,7 +470,7 @@ func (m *model) showTimeoutDialog() tea.Cmd {
 	return nil
 }
 
-// applyLLMTimeout 按三级动作应用超时并写日志：运行时全局值（atomic）→ 内存配置同步（llm.Client 以 mu 保护）→ persist=true 时持久化到 config.toml。
+// applyLLMTimeout applies the timeout in three steps and logs it: runtime global value (atomic) → in-memory config sync (llm.Client guards it with mu) → persist to config.toml when persist=true.
 func (m *model) applyLLMTimeout(d time.Duration, persist bool) {
 	logStatus := func(kind, content string) {
 		m.logEntries = append(m.logEntries, logEntry{
@@ -485,10 +485,10 @@ func (m *model) applyLLMTimeout(d time.Duration, persist bool) {
 		client = m.assistant.GetClient()
 	}
 
-	// 1) 运行时生效：全局值（唯一写入口，atomic 保证并发安全）+ 内存配置同步
+	// 1) Runtime effect: the global value (single write point, atomic keeps it concurrency-safe) + in-memory config sync
 	if client != nil {
 		if err := client.SetLLMTimeout(d); err != nil {
-			// 兜底：内存配置更新失败时仍保证全局运行时值生效
+			// fallback: keep the global runtime value in effect even if the in-memory config update fails
 			config.SetGlobalLLMTimeout(d)
 			logStatus("error", fmt.Sprintf("Applied timeout %s to runtime globals only: %v", config.FormatLLMTimeout(d), err))
 			return
@@ -497,7 +497,7 @@ func (m *model) applyLLMTimeout(d time.Duration, persist bool) {
 		config.SetGlobalLLMTimeout(d)
 	}
 
-	// 2) persist=false：仅运行时生效（如对话框 Enter），不写 config.toml
+	// 2) persist=false: runtime only (e.g. the dialog's Enter), config.toml is not written
 	if !persist {
 		logStatus("status", fmt.Sprintf("LLM call timeout set to %s (runtime only)", config.FormatLLMTimeout(d)))
 		return
@@ -514,8 +514,8 @@ func (m *model) applyLLMTimeout(d time.Duration, persist bool) {
 	logStatus("status", fmt.Sprintf("LLM call timeout set to %s (runtime only — LLM client not available)", config.FormatLLMTimeout(d)))
 }
 
-// showTelemetryContentDialog 打开 trace 消息体上报档位对话框：游标落在当前生效值上，
-// Enter 仅运行时应用、Space 应用并持久化到 config.toml 的 [telemetry] content。
+// showTelemetryContentDialog opens the trace body level dialog: the cursor lands on the current value,
+// Enter applies at runtime only, Space applies and persists to [telemetry] content in config.toml.
 func (m *model) showTelemetryContentDialog() tea.Cmd {
 	d := components.NewTelemetryContentDialog(telemetry.ContentModeValue().String())
 	d.SetBounds(m.termWidth, m.termHeight)
@@ -523,8 +523,8 @@ func (m *model) showTelemetryContentDialog() tea.Cmd {
 	return nil
 }
 
-// applyTelemetryContent 应用内容档位并写日志：① 运行期生效（telemetry 包的原子 override，
-// 写入点每次调用都查 ContentModeValue()，所以立刻生效）→ ② persist=true 时写回 config.toml。
+// applyTelemetryContent applies the content level and logs it: (1) takes effect at runtime (the telemetry package's atomic override,
+// consulted on every call via ContentModeValue(), so it is immediate) → (2) written back to config.toml when persist=true.
 func (m *model) applyTelemetryContent(mode string, persist bool) {
 	logStatus := func(kind, content string) {
 		m.logEntries = append(m.logEntries, logEntry{
@@ -539,7 +539,7 @@ func (m *model) applyTelemetryContent(mode string, persist bool) {
 		client = m.assistant.GetClient()
 	}
 
-	// 1) 运行时生效：不依赖 client（telemetry 包是全局单例），client 只负责内存配置那一步。
+	// 1) Runtime effect: independent of the client (the telemetry package is a global singleton); the client only does the in-memory config step.
 	if client != nil {
 		if err := client.SetTelemetryContent(mode); err != nil {
 			logStatus("error", fmt.Sprintf("Telemetry content mode not applied: %v", err))
@@ -552,7 +552,7 @@ func (m *model) applyTelemetryContent(mode string, persist bool) {
 		return
 	}
 
-	// 2) persist=false：仅运行时生效（如对话框 Enter），不写 config.toml
+	// 2) persist=false: runtime only (e.g. the dialog's Enter), config.toml is not written
 	if !persist {
 		logStatus("status", fmt.Sprintf("Telemetry trace content set to %s (runtime only)", mode))
 		return
@@ -569,8 +569,8 @@ func (m *model) applyTelemetryContent(mode string, persist bool) {
 	logStatus("status", fmt.Sprintf("Telemetry trace content set to %s (runtime only — LLM client not available)", mode))
 }
 
-// showCompressionDialog 打开 [compression] 两个数值旋钮的对话框：两格按**原始 TOML**现状预填
-// （未设 = 空框），Enter 保存到 config.toml、Esc 取消。
+// showCompressionDialog opens the dialog for the two numeric [compression] knobs: both fields are prefilled from the
+// raw TOML (unset = empty box); Enter saves to config.toml, Esc cancels.
 func (m *model) showCompressionDialog() tea.Cmd {
 	if m.assistant == nil {
 		m.setInfoMsg("Compression settings unavailable: assistant not initialized")
@@ -601,11 +601,11 @@ func (m *model) showCompressionDialog() tea.Cmd {
 	return nil
 }
 
-// applyCompression 把两值写回 config.toml（<=0 = 删键 = 取代码默认）并回显。
+// applyCompression writes both values back to config.toml (<=0 = delete the key = code default) and echoes the result.
 //
-// 压缩选项是**装配期读取**的（compressionOptionsFromConfig 在 director / 各 agent 构造时调用），
-// 没有 timeout 那样的 atomic 运行时全局值，所以这里只有"保存、下次启动生效"这一档 ——
-// 做一个 Enter 的"仅运行时"档只会是假生效。
+// The compression options are read at assembly time (compressionOptionsFromConfig is called when director / each agent
+// is built); there is no atomic runtime global like the timeout, so the only tier here is "save, effective next start" —
+// an Enter "runtime only" tier would be a fake.
 func (m *model) applyCompression(threshold, keepTokens int) {
 	logStatus := func(kind, content string) {
 		m.logEntries = append(m.logEntries, logEntry{
@@ -631,7 +631,7 @@ func (m *model) applyCompression(threshold, keepTokens int) {
 	logStatus("status", fmt.Sprintf("Compression thresholds saved: %s (applies to the next session)", summary))
 }
 
-// showSkillsDialog 列出已加载的技能（名称/描述/来源/front-matter 档）；入栈前必须 SetBounds（弹窗守卫吞 WindowSizeMsg，漏设则按 0×0 渲染）。
+// showSkillsDialog lists the loaded skills (name / description / source / front-matter tier); SetBounds must be called before pushing (the dialog guard swallows WindowSizeMsg, and a missing call renders 0×0).
 func (m *model) showSkillsDialog() tea.Cmd {
 	var rows []components.SkillRow
 	if registry := m.assistant.Skills(); registry != nil {
@@ -650,7 +650,7 @@ func (m *model) showSkillsDialog() tea.Cmd {
 	return nil
 }
 
-// showMCPDialog 列出每个 server 的状态账（与 system prompt 的状态行同源）。
+// showMCPDialog lists each server's status ledger (same source as the status line in the system prompt).
 func (m *model) showMCPDialog() tea.Cmd {
 	var rows []components.MCPServerRow
 	for _, h := range m.assistant.MCPServers() {
@@ -672,7 +672,7 @@ func (m *model) showMCPDialog() tea.Cmd {
 	return nil
 }
 
-// runSkill 把技能正文拼进任务提交：用户显式点了它，就不该再为它付一次 use_skill 往返。
+// runSkill pastes the skill body into the task submission: the user picked it explicitly, so they should not pay another use_skill round trip.
 func (m *model) runSkill(name, args string) tea.Cmd {
 	registry := m.assistant.Skills()
 	if registry == nil {
@@ -685,8 +685,8 @@ func (m *model) runSkill(name, args string) tea.Cmd {
 		return nil
 	}
 	body := skill.Body
-	// 下面这行注入的是**给 LLM 的提示词**（受 [agent] lang 管），不是 TUI 文案 ——
-	// 它跟界面语言无关，这一轮刻意不动。
+	// The line below injects a prompt for the LLM (governed by [agent] lang), not TUI copy —
+	// it is independent of the UI language and deliberately left alone this round.
 	if strings.TrimSpace(args) != "" {
 		body += "\n\n---\n用户上下文: " + args
 	}
@@ -694,7 +694,7 @@ func (m *model) runSkill(name, args string) tea.Cmd {
 	return m.submitTaskWithContent(body)
 }
 
-// firstLine 取一段文本的首行（MCP 面板的详情列只放得下一行）。
+// firstLine takes the first line of a text (the MCP panel's detail column fits one line).
 func firstLine(text string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
 	return line

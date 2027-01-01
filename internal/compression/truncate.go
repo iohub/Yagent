@@ -7,24 +7,24 @@ import (
 	"yagent/internal/tokenutil"
 )
 
-// TruncateToTokenBudget 将文本内容截断至不超过 keepTokens 个 token。
-// 实现策略：先用粗粒度估算（keepTokens*4 字符）裁剪，再用二分/递减微调至精确满足 token 预算。
-// 保证不 panic：长度处理均有边界检查。
+// TruncateToTokenBudget cuts text content to at most keepTokens tokens.
+// Strategy: a coarse estimate first (keepTokens*4 characters), then binary-search / step down to fit the token budget exactly.
+// Guaranteed not to panic: every length computation is bounds-checked.
 func TruncateToTokenBudget(content string, keepTokens int) string {
 	if keepTokens <= 0 {
 		return "[truncated: 内容已截断]"
 	}
-	// 估算目标字符数：粗裁 keepTokens*4 字符作为上界
+	// Estimated target character count: a coarse cut at keepTokens*4 characters as the upper bound
 	candidateLen := keepTokens * 4
 	if len(content) <= candidateLen {
-		// 内容本身就不大，直接估算是否真的超了
+		// the content is not that big; just estimate whether it really exceeds the budget
 		if tokenutil.EstimateTokens(content) <= keepTokens {
 			return content
 		}
 	} else {
 		content = content[:candidateLen]
 	}
-	// 二分查找最大前缀，使其 token 数 ≤ keepTokens
+	// binary search for the longest prefix whose token count is <= keepTokens
 	lo, hi := 0, len(content)
 	for lo < hi {
 		mid := (lo + hi + 1) / 2
@@ -34,7 +34,7 @@ func TruncateToTokenBudget(content string, keepTokens int) string {
 			hi = mid - 1
 		}
 	}
-	// 兜底：lo 可能为 0（连一个 token 都放不下），此时保留少量字符并标记
+	// fallback: lo may be 0 (not even one token fits), in which case keep a few characters and mark it
 	if lo == 0 {
 		if len(content) > 0 {
 			return content[:min(10, len(content))] + "\n\n[truncated: 内容已截断，原始约 1 tokens, 保留 " + fmt.Sprintf("%d", keepTokens) + " tokens]"
@@ -44,9 +44,9 @@ func TruncateToTokenBudget(content string, keepTokens int) string {
 	return content[:lo]
 }
 
-// msgTokens 估算单条消息占用的 token：正文 + 会回灌给 provider 的推理 +
-// assistant 的工具调用参数。逐条与全量共用这一个口径（EstimateMessagesTokens
-// 就是对它求和），截断后的增量记账也靠它。
+// msgTokens estimates the tokens of one message: the content + reasoning that gets fed back to the provider +
+// the assistant's tool-call arguments. Per-message and whole-list share this one measure (EstimateMessagesTokens
+// is just its sum), and incremental accounting after truncation relies on it too.
 func msgTokens(msg *llm.Message) int {
 	total := tokenutil.EstimateTokens(msg.Content)
 	total += tokenutil.EstimateTokens(msg.Reasoning)
@@ -58,45 +58,45 @@ func msgTokens(msg *llm.Message) int {
 	return total
 }
 
-// truncationNote 是截断标记的固定文案：模型要靠它知道正文是被裁过的，
-// 而不是"文件里就只有这些"。生产与测试基线共用这一份，改文案不至于让等价性测试误报。
+// truncationNote is the fixed truncation marker text: the model needs it to know the body was cut,
+// not that "this is all the file has". Production and the test baseline share this one copy, so a copy change cannot make the equivalence test fail spuriously.
 func truncationNote(originalTokens, keepTokens int) string {
 	return fmt.Sprintf("\n\n[truncated: 内容已截断，原始 %d tokens, 保留 %d tokens]", originalTokens, keepTokens)
 }
 
-// Prefix 是"provider 已经替我们数过的那一段"：Tokens 来自上一步响应的
-// Usage.TotalInputTokens（跨 provider 的统一口径 —— OpenAI 的 prompt_tokens 已含缓存，
-// Anthropic 的 input_tokens 不含，引擎侧已归一），Len 是那个数覆盖到的消息条数。
+// Prefix is "the part the provider already counted for us": Tokens comes from the previous response's
+// Usage.TotalInputTokens (normalized across providers — OpenAI's prompt_tokens already includes cache,
+// Anthropic's input_tokens does not), and Len is how many messages that number covers.
 //
-// 用它而不是本地全量估算有两个理由：本地估算从不计工具声明（各 Agent 每步实际发出去
-// 1.8k–5k token），而且每步要扫两遍全量 tiktoken。
+// Using it instead of a full local estimate has two reasons: the local estimate never counts tool declarations
+// (each agent really sends 1.8k–5k tokens per step), and it would scan the whole list with tiktoken twice per step.
 type Prefix struct {
-	Tokens int64 // 0 = 没有可用计量
-	Len    int   // 该计量覆盖 messages 的前 Len 条
-	// LastInput 是 provider **最近一次成功响应**报的 TotalInputTokens。它与 Tokens 的区别是生命周期：
-	// 即便后面那一步网关没报 usage（Tokens/Len 置零回落本地估算）、或消息列表被改写变短让 usable
-	// 变 false，LastInput 也不清零 —— 只在压缩把列表整段重写之后由调用方显式重置 Prefix{}。
-	// 它给判定做 floor：本地估算（尤其 tiktoken 降级成 len/4 时）会系统性低估，
-	// 有了它，"provider 已经报过超阈"就不可能被一个偏低的本地估算放行。
+	Tokens int64 // 0 = no usable measurement
+	Len    int   // that measurement covers the first Len messages
+	// LastInput is the TotalInputTokens reported by the provider's most recent successful response. It differs from Tokens in lifetime:
+	// even when a later step's gateway reports no usage (Tokens/Len zeroed, falling back to the local estimate) or the
+	// message list shrinks so usable becomes false, LastInput is not cleared — it is reset only by an explicit Prefix{} after compaction rewrote the list.
+	// It acts as a floor for the decision: the local estimate (especially when tiktoken degrades to len/4) systematically underestimates,
+	// so with it, "the provider already reported over-threshold" cannot be let through by a low local estimate.
 	LastInput int64
 }
 
-// usable 报告这份增量计量对当前消息列表是否还可用（只影响 Total 的算法选择，
-// 判定还要叠加 Effective 的 LastInput floor —— 两处共用这一个条件，免得写漂）。
+// usable reports whether this incremental measurement still applies to the current message list (it only affects how Total is computed;
+// the decision also applies Effective's LastInput floor — both use this one condition so they cannot drift apart).
 func (p Prefix) usable(messages []llm.Message) bool {
 	return p.Tokens > 0 && p.Len > 0 && p.Len <= len(messages)
 }
 
-// Total 返回本次请求的 prompt token 数：计量打底 + 此后新增消息的本地估算。
-// 那个"此后"是关键：只用 Tokens 会漏掉本步新增的工具结果（一次 read_file 就能塞进
-// 几万 token），触发会晚一步，极端情况直接撞窗口。
+// Total returns the prompt token count for this request: the measurement as a base + a local estimate of the messages added since.
+// The "since" is the point: using only Tokens would miss this step's new tool results (one read_file can add tens
+// of thousands of tokens), delaying the trigger by a step and in the extreme hitting the window.
 //
-// 没有可用计量（没报 usage、还没跑过一步、或消息列表被压缩重写变短了）就回落到全量
-// 本地估算 —— 与 Prefix 出现之前的行为逐字相同。
+// Without a usable measurement (no usage reported, no step run yet, or the list was rewritten shorter by compaction), fall back to a full
+// local estimate — byte for byte the behaviour before Prefix existed.
 //
-// 偏差一律偏大（更早触发）：送出去的列表被 NormalizeMessages 改写过、Director 那份
-// 还多附了便签索引、provider 的数含工具声明、两边分词器不同。
-// 所以这个数只用于"是否超阈值"这一个判断，不得当精确预算 —— stats 一律用本地口径。
+// The bias is always upward (trigger earlier): the sent list is rewritten by NormalizeMessages, Director's copy also carries
+// the note index, the provider's number includes tool declarations, and the tokenizers differ.
+// So this number is only for the one decision "over threshold or not", never as an exact budget — stats always use the local measure.
 func (p Prefix) Total(messages []llm.Message) int {
 	if !p.usable(messages) {
 		return EstimateMessagesTokens(messages)
@@ -104,9 +104,9 @@ func (p Prefix) Total(messages []llm.Message) int {
 	return int(p.Tokens) + EstimateMessagesTokens(messages[p.Len:])
 }
 
-// Effective 是"是否超阈"的唯一判定数：增量计量 Total 与 provider 最近一次实测 LastInput 取大。
-// Total 本身的语义不动（它仍是"这一版消息列表"的估算，stats 与 TUI 面板都用它）；
-// floor 只在判定层生效 —— LastInput 可能比当前列表大（列表被改写变短、或缺了 usage 那一步）。
+// Effective is the single number deciding "over threshold": the larger of the incremental Total and the provider's last measured LastInput.
+// Total's own semantics are unchanged (it is still the estimate of this message list, used by stats and the TUI panel);
+// the floor applies only at the decision layer — LastInput may exceed the current list (list rewritten shorter, or the step with no usage).
 func (p Prefix) Effective(messages []llm.Message) int {
 	total := p.Total(messages)
 	if floor := int(p.LastInput); floor > total {
@@ -115,33 +115,33 @@ func (p Prefix) Effective(messages []llm.Message) int {
 	return total
 }
 
-// OverThreshold 是触发判定的唯一实现：严格大于（等于阈值不触发）。
-// 两个循环的四个判定点都走这里，不要再抄一份 `EstimateMessagesTokens(...) > threshold`
-// —— 抄开的表现是"子 Agent 与 Director 的触发时机不一致"。
+// OverThreshold is the single implementation of the trigger decision: strictly greater than (equal does not trigger).
+// All four decision points in the two loops go through here; do not copy `EstimateMessagesTokens(...) > threshold`
+// — a copy shows up as "the sub-agent and Director trigger at different times".
 func OverThreshold(messages []llm.Message, prefix Prefix, threshold int) bool {
 	return prefix.Effective(messages) > threshold
 }
 
-// Diag 是一次压缩/计量判定的诊断快照，落进 rollout 供事后取证。
+// Diag is a diagnostic snapshot of one compaction / measurement decision, written to the rollout for later forensics.
 type Diag struct {
-	PrefixTokens    int64   // provider 最近一次实测的输入 token
-	EstimatedTokens int     // 整份消息列表的本地估算
-	Bias            float64 // provider 实测 / 本地估算；任一侧 ≤0 时留 0
+	PrefixTokens    int64   // provider's last measured input tokens
+	EstimatedTokens int     // local estimate of the whole message list
+	Bias            float64 // provider measured / local estimate; 0 when either side is <=0
 }
 
-// Diagnose 取当前测量口径的诊断快照。
-//   - PrefixTokens：上一步计量优先（Tokens），计量不可用时用 LastInput floor；
-//   - EstimatedTokens：整份消息列表的本地估算；
-//   - Bias：provider 实测 / 本地估算，估算 ≤0 或 provider ≤0 时留 0（"没有可比的数"）。
+// Diagnose takes a diagnostic snapshot of the current measurement basis.
+//   - PrefixTokens: the previous step's measurement wins (Tokens), with the LastInput floor when it is unusable;
+//   - EstimatedTokens: the local estimate of the whole message list;
+//   - Bias: provider measured / local estimate, 0 when either is <=0 ("no comparable numbers").
 //
-// ⚠️ 它会扫一遍全量 tiktoken：只在"真的要做判定/记账"处调用（压缩写点、token_count），
-// 别在每一步的循环顶部无条件调用。手里已经有估算值（如 *_stats.OriginalTokens）时用 DiagFor。
+// ⚠️ It scans the whole list with tiktoken: call it only where a decision or accounting really happens (compaction sites, token_count),
+// not unconditionally at the top of every step's loop. When the estimate is already at hand (e.g. *_stats.OriginalTokens), use DiagFor.
 func Diagnose(p Prefix, messages []llm.Message) Diag {
 	return DiagFor(p, EstimateMessagesTokens(messages))
 }
 
-// DiagFor 与 Diagnose 同义，但直接接收已经算好的本地估算值 ——
-// 压缩三档各自手里都有 OriginalTokens，不必为诊断再扫一遍全量 tiktoken。
+// DiagFor means the same as Diagnose but takes the already computed local estimate directly —
+// the three compaction tiers each hold OriginalTokens, so no extra full tiktoken scan is needed for the diagnostic.
 func DiagFor(p Prefix, estimated int) Diag {
 	prefixTokens := p.Tokens
 	if prefixTokens <= 0 {
@@ -154,13 +154,13 @@ func DiagFor(p Prefix, estimated int) Diag {
 	return d
 }
 
-// Refresh 按一次调用的结果推进计量口径，两个循环（及其重试路径）共用这一条规则：
+// Refresh advances the measurement basis from one call's result; both loops (and their retry paths) share this one rule:
 //
-//   - 调用失败 → 原样保留：重试发的是同一份 messages，旧基数只会偏大（更早触发）；
-//   - 成功但网关没报 usage（或报了 0）→ 迭代计量作废（Tokens/Len 置零，回落到全量本地估算），
-//     但 LastInput 保留：它是 provider 最近一次实测的规模，floor 不能因为这一次没报 usage 就凭空消失；
-//   - 成功且带回 usage → 以 sentLen 为新边界，LastInput 同步刷新。sentLen 必须是**这次送出去的
-//     外层消息条数**，在追加 assistant 回复与工具结果之前取。
+//   - call failed → keep as is: the retry sends the same messages, and the old base only errs high (trigger earlier);
+//   - succeeded but the gateway reported no usage (or 0) → the incremental measurement is invalidated (Tokens/Len zeroed, back to the
+//     full local estimate), but LastInput is kept: it is the scale the provider last measured, and the floor must not vanish
+//     because this one call reported no usage;
+//   - succeeded with usage → sentLen becomes the new boundary, LastInput refreshed too. sentLen must be the number of outer messages sent this time, taken before appending the assistant reply and tool results.
 func (p Prefix) Refresh(resp *llm.Response, callErr error, sentLen int) Prefix {
 	if callErr != nil {
 		return p
@@ -171,9 +171,9 @@ func (p Prefix) Refresh(resp *llm.Response, callErr error, sentLen int) Prefix {
 	return Prefix{Tokens: resp.Usage.TotalInputTokens, Len: sentLen, LastInput: resp.Usage.TotalInputTokens}
 }
 
-// EstimateMessagesTokens 遍历消息列表，累加各消息的 token 估算值。
-// 对 assistant 消息，除 Content 外还将 ToolCalls[].Function.Arguments 文本计入。
-// Reasoning 同样计入：thinking/reasoning_content 会被原样回灌给 provider，漏算会让压缩触发过晚。
+// EstimateMessagesTokens walks the message list and accumulates each message's token estimate.
+// For assistant messages it also counts ToolCalls[].Function.Arguments, not just Content.
+// Reasoning is counted too: thinking/reasoning_content is fed back to the provider verbatim, and missing it would trigger compaction too late.
 func EstimateMessagesTokens(messages []llm.Message) int {
 	total := 0
 	for i := range messages {

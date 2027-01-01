@@ -7,72 +7,72 @@ import (
 	"time"
 )
 
-// 本文件是设计稿 §5.1 的结构层持有者，也是 §14 并发表里的三行：
-// 派生 goroutine 是**唯一写者**（整份快照构造完后 atomic.Pointer 一次替换），
-// 注入与 read_blueprint 只 Load()（不加锁、不阻塞、不等派生，I15），
-// 落盘钩子只写文档、不碰快照。
+// This file holds the structural layer owner of §5.1 and the three concurrency rows of §14:
+// the derivation goroutine is the single writer (an atomic.Pointer swap once the whole snapshot is built),
+// injection and read_blueprint only Load() (no lock, no blocking, no waiting on derivation, I15),
+// and the persist hook writes only the document, never the snapshot.
 //
-// 快照必须是不变值，否则 atomic.Pointer 只是把数据竞争换成可见性问题 ——
-// 这条由 scan_types.go 顶部"所有字段只在 Scan 装配时赋值"的纪律保证。
+// The snapshot must be immutable, otherwise atomic.Pointer only trades a data race for a visibility problem —
+// guaranteed by the discipline at the top of scan_types.go: all fields are assigned only while Scan assembles it.
 
-// 渲染预算的兜底常数（§10：配置只有 5 个键，其余是常数）。
-// config 的 [blueprint] 默认值与这两个数**必须相等**，由
-// internal/config/blueprint_defaults_test.go 钉住（坑 18：同形两份只有一边会漂走）。
+// Fallback constants for the render budget (§10: the config has only 5 keys, the rest are constants).
+// The [blueprint] defaults in config must equal these two numbers, pinned by
+// internal/config/blueprint_defaults_test.go (pitfall 18: two copies of the same shape drift on one side).
 const (
 	DefaultIndexMaxTokens    = 1000
 	DefaultProseBudgetTokens = 1500
 )
 
-// DeriveBudget 是 §5.1 的成本自适应分界：扫一次低于它就**每轮重派生**（无缓存、
-// 无失效判据、无一致性问题——没有缓存就少一整类 bug），高于它才启用
-// "缓存 + 仓库读数变化才失效"。
+// DeriveBudget is the cost-adaptive boundary of §5.1: a scan below it re-derives every round (no cache, no
+// invalidation criterion, no consistency problem — no cache means a whole class of bugs gone); above it,
+// "cache + invalidate when the repo reading changes" is enabled.
 //
-// 这条推翻**有到期条件**：一旦某个仓库扫描超过 150ms（5 万文件量级），
-// 缓存 + sha 锚定增量刷新重新变成正解。写下到期条件是为了让实施者
-// 不把推翻当信念，也不要偷偷加回来而不说触发条件。
+// This overrides **conditionally**: once a repo scan exceeds 150ms (50k files), cache + sha-anchored
+// incremental refresh becomes the right answer again. The expiry condition is written down so implementers
+// do not treat the override as a belief, and do not silently re-add caching without stating the trigger.
 const DeriveBudget = 150 * time.Millisecond
 
-// deriveBudget 是上面那条常量的测试 seam（与 datamanager.taskFlushDebounce、
-// agents.stepRetryBackoffBase 同族）：模式判据不能用"真扫一个慢仓库"来测 ——
-// 那会把 150ms 算进测试时长，还是测不出"只看第一次取样"这条。
+// deriveBudget is the test seam for that constant (same family as datamanager.taskFlushDebounce and
+// agents.stepRetryBackoffBase): the mode criterion cannot be tested by really scanning a slow repo —
+// that would add 150ms to the test and still not test "the decision only looks at the first sample".
 var deriveBudget = DeriveBudget
 
-// DeriveSpec 是派生层的输入。
+// DeriveSpec is the input of the derivation layer.
 type DeriveSpec struct {
 	ProjectPath string
 	Scan        Options
 
-	// RepoToken 是一个"仓库动了就会变"的廉价读数：git HEAD 的 sha；
-	// 非 git 仓库由调用方退化成项目根 mtime（§5.1）。只在缓存模式下被调用。
+	// RepoToken is a cheap reading that changes when the repo moves: the git HEAD sha;
+	// for a non-git repo the caller degrades it to the project root mtime (§5.1). Only used in cached mode.
 	//
-	// 做成参数而不是 import gitinfo：本包是 leaf 包，而"怎么读到 HEAD"是装配层的事
-	// （gitinfo 会 fork 子进程，不该由一个数据层包决定）。返回 "" 按"读数缺失"处理，
-	// 缓存模式下等于不重扫 —— 所以装配层必须给一个真有退化值的实现（I9）。
+	// A parameter rather than an import of gitinfo: this package is a leaf, and "how to read HEAD" belongs to
+	// the assembly layer (gitinfo forks a subprocess; a data-layer package should not decide that). "" means
+	// a missing reading, which in cached mode means no rescan — so the assembly layer must supply a real fallback (I9).
 	RepoToken func() string
 
-	// ScanFn 是扫描入口的 seam，默认取 Scan。
-	// 存在的理由只有一个：成本自适应（DeriveBudget 分界）不能用真扫一次慢仓库来测，
-	// 那会把 150ms 变成测试时长，也会让"模式判定只看第一次取样"这条断言无从下笔。
+	// ScanFn is the seam for the scan entry point, defaulting to Scan.
+	// Its only reason to exist: cost adaptation (the DeriveBudget boundary) cannot be tested by really scanning a
+	// slow repo, which would turn 150ms into test time and leave "the mode decision only looks at the first sample" untestable.
 	ScanFn func(projectPath string, opts Options) (*Snapshot, error)
 }
 
-// Status 是派生层的账目，供 read_blueprint 的 header 与 `/blueprint` 回答
-// "这一轮为什么没有索引"。
+// Status is the derivation layer's ledger, answering "why is there no index this round" for the
+// read_blueprint header and `/blueprint`.
 type Status struct {
 	Ready      bool
 	Scanning   bool
-	CachedMode bool          // false = 每轮重派生（默认形态）
-	Cost       time.Duration // 最近一次扫描耗时
-	Head       string        // 最近一次扫描时的 RepoToken
+	CachedMode bool          // false = re-derive every round (the default shape)
+	Cost       time.Duration // duration of the last scan
+	Head       string        // RepoToken at the last scan
 	Modules    int
 	LastErr    string
-	// Requests/Skips 是缓存模式的账目：请求了几次、其中几次因为"仓库没动"被跳过。
-	// 没有这两个数，"仓库没变时不重扫"就只能靠 sleep 之后数一数，那正是永远绿不过的测试。
+	// Requests/Skips are the cached-mode ledger: how many were requested and how many were skipped because "the repo did not move".
+	// Without these two numbers, "do not rescan when the repo is unchanged" could only be shown by sleeping and counting — a test that never goes green.
 	Requests int
 	Skips    int
 }
 
-// Deriver 持有当前快照。零值不可用，必须经 NewDeriver。
+// Deriver holds the current snapshot. The zero value is unusable; go through NewDeriver.
 type Deriver struct {
 	spec DeriveSpec
 
@@ -80,19 +80,19 @@ type Deriver struct {
 
 	mu     sync.Mutex
 	status Status
-	// firstSample 记下"成本模式已经取样过没有"。它放在 Deriver 上而不是 Status 上：
-	// Status 是给调用方打印的账目，不是一个可以倒回去改的状态机。
+	// firstSample records whether the cost mode has already sampled. It lives on Deriver rather than Status:
+	// Status is a ledger for the caller to print, not a state machine that can be rewound.
 	firstSample bool
 
-	// wake 容量 1：Request 非阻塞发送，所以"扫描期间到达的多次请求"自然合并成
-	// 一次后续扫描，不需要额外的 pending 标志位。
+	// wake has capacity 1: Request sends without blocking, so several requests arriving during a scan
+	// naturally coalesce into one follow-up scan, with no extra pending flag.
 	wake   chan struct{}
 	quit   chan struct{}
 	once   sync.Once
 	closed atomic.Bool
 }
 
-// NewDeriver 建一个还没起跑的派生层。
+// NewDeriver builds a derivation layer that has not started yet.
 func NewDeriver(spec DeriveSpec) *Deriver {
 	if spec.RepoToken == nil {
 		spec.RepoToken = func() string { return "" }
@@ -107,14 +107,14 @@ func NewDeriver(spec DeriveSpec) *Deriver {
 	}
 }
 
-// Run 是 §14 的唯一写者循环：**阻塞**，由调用方决定它跑在哪条 goroutine 上
-// （生产走 supervise.From(ctx).Go，测试里可以直接 DeriveOnce 或不起线程）。
-// ctx 取消或 Close 即退出，返回时不留任何后台工作 —— `--prompt` 那条一次性路径
-// 全靠这一点才能干净收尾。
+// Run is the single-writer loop of §14: it blocks, and the caller decides which goroutine it runs on
+// (production uses supervise.From(ctx).Go; tests can call DeriveOnce directly or not start a goroutine).
+// It exits on ctx cancellation or Close and leaves no background work behind — that is what lets the
+// one-shot `--prompt` path finish cleanly.
 func (d *Deriver) Run(ctx context.Context) {
-	// 起跑那一次也走同一条失效判据：没就绪时 needsRescan 恒真，
-	// 而已经就绪（例如装配层先同步派生过一次）时不许无条件重扫 ——
-	// 两条入口各有各的判据就是第二份事实，而那正是"同一轮扫两遍"的来源。
+	// The first run goes through the same invalidation criterion: while not ready needsRescan is always true,
+	// and once ready (e.g. the assembly layer derived synchronously first) it must not rescan unconditionally —
+	// two entry points with two criteria would be a second source of truth, and that is what causes "scanning twice in one round".
 	if d.needsRescan() {
 		d.derive(ctx)
 	}
@@ -137,14 +137,14 @@ func (d *Deriver) Run(ctx context.Context) {
 	}
 }
 
-// DeriveOnce 同步跑一次派生（CLI `yagent blueprint`、测试、以及"注入侧发现还没就绪
-// 且这是第一次"的兜底）。与 Run 共用同一份存储路径，所以两者可以并存而不产生第二写者：
-// 快照是不可变值，替换的只是指针。
+// DeriveOnce runs one derivation synchronously (CLI `yagent blueprint`, tests, and the fallback for "the
+// injection side found it not ready yet and this is the first time"). It shares the storage path with Run, so
+// both can coexist without a second writer: the snapshot is immutable, only the pointer is replaced.
 func (d *Deriver) DeriveOnce(ctx context.Context) error {
 	return d.derive(ctx)
 }
 
-// Request 请求"看一眼仓库有没有动"。永不阻塞、永不失败（I15）。
+// Request asks to "take a look at whether the repo moved". Never blocks, never fails (I15).
 func (d *Deriver) Request() {
 	if d.closed.Load() {
 		return
@@ -155,18 +155,18 @@ func (d *Deriver) Request() {
 	}
 }
 
-// Snapshot 返回当前快照；还没扫完时返回 nil（调用方据此渲染 ScanningLine）。
+// Snapshot returns the current snapshot; nil while the first scan is still running (the caller renders ScanningLine from that).
 func (d *Deriver) Snapshot() *Snapshot { return d.snap.Load() }
 
-// CurrentStatus 返回账目快照。
+// CurrentStatus returns a snapshot of the ledger.
 func (d *Deriver) CurrentStatus() Status {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.status
 }
 
-// Close 让 Run 退出并停止接受新请求。重复调用安全（sync.Once）。
-// （"等它真退了"由 supervise 的 Drain 负责，本包不再造第二个 WaitGroup。）
+// Close makes Run exit and stops accepting new requests. Safe to call repeatedly (sync.Once).
+// ("wait until it has really exited" is supervise's Drain; this package does not create a second WaitGroup.)
 func (d *Deriver) Close() {
 	d.closed.Store(true)
 	d.once.Do(func() { close(d.quit) })
@@ -194,8 +194,8 @@ func (d *Deriver) derive(ctx context.Context) error {
 	snap, err := d.spec.ScanFn(d.spec.ProjectPath, d.spec.Scan)
 	cost := time.Since(start)
 	if err != nil {
-		// 扫描失败**不清空旧快照**：一次 git 读数失败或临时 IO 错误
-		// 不该让整个索引消失（§5.2"指纹不符不删除"是同一条理由）。
+		// A failed scan does not clear the old snapshot: one failed git reading or a transient IO error
+		// should not make the whole index disappear (same reason as §5.2 "a fingerprint mismatch does not delete").
 		d.mu.Lock()
 		d.status.LastErr = err.Error()
 		d.status.Scanning = false
@@ -207,8 +207,8 @@ func (d *Deriver) derive(ctx context.Context) error {
 	d.snap.Store(snap)
 
 	d.mu.Lock()
-	// 模式只在**第一次取样**时定：之后来回翻转会让"要不要缓存"随两次扫描的抖动变化，
-	// 而那正是最难复现的一类失效（§5.1 的到期条件说的是仓库形状，不是单次抖动）。
+	// The mode is decided only at the first sample: flipping it back and forth later would make "cache or not"
+	// follow two scans' jitter, which is the hardest class of failure to reproduce (§5.1's expiry condition is about repo shape, not single-scan jitter).
 	if !d.firstSample {
 		d.status.CachedMode = cost >= deriveBudget
 		d.firstSample = true
@@ -223,8 +223,8 @@ func (d *Deriver) derive(ctx context.Context) error {
 	return nil
 }
 
-// needsRescan 是缓存模式的失效判据：读数变了才重扫。
-// cheap 模式恒为真 —— 那才是"没有缓存就没有失效判据"的形态。
+// needsRescan is the invalidation criterion of cached mode: rescan only when the reading changed.
+// In cheap mode it is always true — that is the shape of "no cache, no invalidation criterion".
 func (d *Deriver) needsRescan() bool {
 	d.mu.Lock()
 	cached, head, ready := d.status.CachedMode, d.status.Head, d.status.Ready

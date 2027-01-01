@@ -1,18 +1,18 @@
-// plan.go — thinklink 的 <thought> 块计划 → ACP 结构化 plan 通知。
+// plan.go — thinklink's <thought> block plan -> ACP structured plan notification.
 //
-// 数据源是 Director 每步发布的 thinklink_entry（kind=thought_plan、Source=director，
-// 内容就是模型写的那段 <thought> 原文）。解析复用 thinklink.ParseThoughtPlan：TUI /
-// plasma lint / 压缩器都用它，这里不再另写一套正则 —— 格式演进只改一处。
+// The data source is the thinklink_entry Director publishes every step (kind=thought_plan, Source=director,
+// whose content is the raw <thought> text the model wrote). Parsing reuses thinklink.ParseThoughtPlan: TUI /
+// plasma lint / the compressor all use it, so no second regex set — format evolution touches one place.
 //
-// 两条发送路径（由 Initialize 协商出来的能力决定）：
-//   - client 在 Initialize 里声明了 clientCapabilities.plan → plan_update（带 planId，
-//     同一 id 反复全量替换）+ plan_removed（计划被清空时）。两个都还是 SDK 的
-//     UNSTABLE 变体，只发给声明过支持的 client。
-//   - 否则 → 稳定的 plan 变体（acpsdk.UpdatePlan，全量 entries 数组；协议本身
-//     的语义就是"客户端用这一份替换整个计划"）。
+// Two send paths (chosen by the capability negotiated in Initialize):
+//   - client declared clientCapabilities.plan → plan_update (with planId, the same id replaced wholesale
+//     on every send) + plan_removed (when the plan becomes empty). Both are SDK UNSTABLE variants,
+//     sent only to clients that declared support.
+//   - otherwise → the stable plan variant (acpsdk.UpdatePlan, a full entries array; the protocol
+//     meaning is "the client replaces the whole plan with this one").
 //
-// 计划是**会话级**状态（跨步、跨轮演进），"上次发了什么"记在 Session 上；
-// 事件发送仍走 Agent.sessionUpdate —— 这个文件不碰 conn。
+// The plan is session-level state (evolving across steps and turns); "what was last sent" is kept on
+// Session. Events still go out through Agent.sessionUpdate — this file never touches conn.
 package acp
 
 import (
@@ -27,23 +27,23 @@ import (
 	"yagent/internal/thinklink"
 )
 
-// sessionPlanID 是本适配器给"这个会话那一份计划"的固定 id。
+// sessionPlanID is the fixed id this adapter gives "this session's plan".
 //
-// 固定而不是随机：plan_update / plan_removed 都是按 id 全量替换/删除，同一会话反复发
-// 同一个 id 才是在更新那一份计划；每次换新 id 会在 IDE 里堆出一串孤儿计划，旧的那份
-// 永远停在过时的状态上。
+// Fixed rather than random: plan_update / plan_removed replace or delete wholesale by id, so resending
+// the same id is what updates that plan; a new id each time piles orphan plans in the IDE and
+// leaves the old one stuck in a stale state.
 const sessionPlanID = "yagent-plan"
 
-// planContentFromEvent 判定一条总线事件是不是"Director 的一份计划"，并取出 thought_plan
-// 的原文（解析失败/空串交给调用方按空计划处理）。
+// planContentFromEvent decides whether a bus event is "a Director plan" and extracts the thought_plan
+// text (parse failures / empty strings are left to the caller as an empty plan).
 //
-// 判据只认 evt.Source == "director"，**不看** payload 里的 agent 字段：Director 发布
-// thinklink_entry 时 payload["agent"] 是 "Director"（首字母大写，给 TUI 显示用），只有
-// Source 才是统一的来源标识（director/planner_llm.go、planner_run.go 的 Publish 第三参）。
+// The criterion is only evt.Source == "director"; the payload's agent field is ignored: when Director
+// publishes thinklink_entry, payload["agent"] is "Director" (capitalized, for TUI display) and only
+// Source is the unified origin tag (third Publish argument in planner_llm.go / planner_run.go).
 //
-// 子 Agent（Coding / Repo / DevOps / Browser …）也发 thinklink_entry
-// （internal/agents/executor.go），但 ACP 里只有一个 plan 展示位 —— 把子 Agent 的计划
-// 塞进去会让 IDE 的计划面板在 Director 与子 Agent 之间来回跳，所以一并丢弃。
+// Sub-agents (Coding / Repo / DevOps / Browser …) also publish thinklink_entry
+// (internal/agents/executor.go), but ACP has a single plan slot — putting a sub-agent's plan
+// there would make the IDE plan panel jump between Director and sub-agents, so they are dropped too.
 func planContentFromEvent(evt *messaging.MessageEvent) (string, bool) {
 	if evt == nil || string(evt.Type) != "thinklink_entry" {
 		return "", false
@@ -55,17 +55,17 @@ func planContentFromEvent(evt *messaging.MessageEvent) (string, bool) {
 	if m == nil {
 		return "", false
 	}
-	// kind 用 thinklink 自己的 String() 而不是字面量 "thought_plan"：这条字符串是
-	// 事件协议的一部分，改了这里也要跟着改，写死会静默漏发。
+	// kind uses thinklink's own String() rather than the literal "thought_plan": that string is part of
+	// the event protocol, so a hard-coded value would silently drop events after a rename.
 	if stringField(m, "kind") != thinklink.KindThoughtPlan.String() {
-		return "", false // user_input 之类的条目不是计划
+		return "", false // entries such as user_input are not a plan
 	}
 	return stringField(m, "content"), true
 }
 
-// planEntryStatus 把 thinklink 的三态标记映射到 ACP 的 PlanEntryStatus —— 一一对应、
-// 没有歧义：[ ] → pending、[>] → in_progress、[x] → completed。认不出来的状态退回
-// pending（宁可显示成"还没做"，也不能谎报成已完成）。
+// planEntryStatus maps thinklink's three states onto ACP's PlanEntryStatus — one to one, no
+// ambiguity: [ ] → pending, [>] → in_progress, [x] → completed. Unknown states fall back to
+// pending (better to show "not done yet" than to claim it is complete).
 func planEntryStatus(s thinklink.PlanStatus) acpsdk.PlanEntryStatus {
 	switch s {
 	case thinklink.PlanCurrent:
@@ -77,10 +77,10 @@ func planEntryStatus(s thinklink.PlanStatus) acpsdk.PlanEntryStatus {
 	}
 }
 
-// planEntryPriority 是"哪一条最要紧"的判据。yagent 的 <thought> 格式里没有优先级
-// 字段，唯一的结构化信号是状态：所以"进行中"那一条（格式约定一个块内至多一条）
-// 标 high，其余一律 medium。不猜 low —— 待办与已完成在一份计划里同等重要，降权
-// 只会让 IDE 把还没做的条目排到看不见的地方。
+// planEntryPriority is the "which one matters most" criterion. yagent's <thought> format has no
+// priority field; the only structured signal is status, so the in-progress entry (at most one per
+// block by convention) is marked high and everything else medium. Never low — pending and done
+// entries are equally important in a plan, and down-ranking would push undone items out of sight.
 func planEntryPriority(s thinklink.PlanStatus) acpsdk.PlanEntryPriority {
 	if s == thinklink.PlanCurrent {
 		return acpsdk.PlanEntryPriorityHigh
@@ -88,11 +88,11 @@ func planEntryPriority(s thinklink.PlanStatus) acpsdk.PlanEntryPriority {
 	return acpsdk.PlanEntryPriorityMedium
 }
 
-// planEntries 把 thought_plan 的原文解析成 ACP 的完整 entries 数组。
+// planEntries parses the raw thought_plan text into a full ACP entries array.
 //
-// 返回空（len==0）表示"这一块里没有可用的计划条目"：旧自由 markdown 块、只有
-// goal/step 没有 plan 列表的块、以及空文本条目都归到这里 —— 由调用方决定是否要
-// 把客户端上那份计划清掉。
+// Empty (len==0) means "no usable plan entries in this block": old free-form markdown blocks,
+// blocks with only goal/step and no plan list, and empty-text entries all land here — the caller
+// decides whether the plan on the client should be cleared.
 func planEntries(content string) []acpsdk.PlanEntry {
 	tp := thinklink.ParseThoughtPlan(content)
 	if len(tp.Plan) == 0 {
@@ -102,7 +102,7 @@ func planEntries(content string) []acpsdk.PlanEntry {
 	for _, it := range tp.Plan {
 		text := strings.TrimSpace(it.Text)
 		if text == "" {
-			continue // 空文本条目在 IDE 里是一个没有内容的空行，直接丢
+			continue // an empty-text entry is a blank line in the IDE, so drop it
 		}
 		entries = append(entries, acpsdk.PlanEntry{
 			Content:  text,
@@ -113,11 +113,11 @@ func planEntries(content string) []acpsdk.PlanEntry {
 	return entries
 }
 
-// planDigest 是对 entries 的稳定摘要（content / status / priority 用 NUL 分隔后 sha256）。
+// planDigest is a stable digest of the entries (content / status / priority joined by NUL, then sha256).
 //
-// 用它而不是"存上一份 entries 再逐字段比"：摘要只要一个字符串字段，且 SDK 的
-// PlanEntry 以后加字段（比如别的 Meta）也不会影响去重判据 —— 去重只关心"IDE 上
-// 看到的计划变没变"。NUL 分隔是为了不让相邻字段的拼接产生歧义。
+// Using a digest instead of storing the previous entries and comparing field by field: the digest is a
+// single string field, and future PlanEntry fields (other Meta) will not affect the dedupe criterion —
+// dedupe only cares whether "the plan the IDE sees changed". NUL separators keep adjacent fields unambiguous.
 func planDigest(entries []acpsdk.PlanEntry) string {
 	h := sha256.New()
 	for _, e := range entries {
@@ -131,8 +131,8 @@ func planDigest(entries []acpsdk.PlanEntry) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// planIDValue 返回本会话的 plan 标识（plan_update / plan_removed 都指向它）。
-// 空值兜底成默认 id：测试里裸构造的 Session 没走 newSession。
+// planIDValue returns this session's plan id (plan_update / plan_removed both point at it).
+// An empty value falls back to the default id: a bare Session built in tests never ran newSession.
 func (s *Session) planIDValue() acpsdk.PlanId {
 	id := s.planID
 	if id == "" {
@@ -141,14 +141,14 @@ func (s *Session) planIDValue() acpsdk.PlanId {
 	return acpsdk.PlanId(id)
 }
 
-// planNotification 是"这条 thinklink_entry 事件要不要发一条 plan 通知"的全部判据。
+// planNotification is the whole criterion for "should this thinklink_entry event send a plan notification".
 //
-// 它读写 Session 上的计划状态，所以不是纯函数；但除了 s.mu 之外不碰任何东西
-// （IO 由 HandleEvent 在释放锁之后走 agent.sessionUpdate），因此 plan_test.go 里
-// 拿一个裸 Session 就能表驱动钉住。
+// It reads and writes session plan state, so it is not pure; but it touches nothing beyond s.mu
+// (IO is done by HandleEvent after releasing the lock, via agent.sessionUpdate), so plan_test.go
+// can pin it table-driven on a bare Session.
 //
-// 返回 ok=false 表示这条事件不产生任何出站更新（不是计划事件、内容没变、或者没有
-// 可清空的计划）。
+// ok=false means this event produces no outbound update (not a plan event, content unchanged, or
+// no plan to clear).
 func (s *Session) planNotification(evt *messaging.MessageEvent) (acpsdk.SessionUpdate, bool) {
 	content, ok := planContentFromEvent(evt)
 	if !ok {
@@ -160,30 +160,30 @@ func (s *Session) planNotification(evt *messaging.MessageEvent) (acpsdk.SessionU
 	defer s.mu.Unlock()
 
 	if len(entries) == 0 {
-		// 这一块里没有可用的计划条目（旧自由 markdown / 只有 goal/step）：把客户端
-		// 上那份清掉。之前从没发过就什么都不发 —— 客户端手里本来就没有计划，发一条
-		// 删除通知只会让它困惑。
+		// No usable plan entries in this block (old free markdown / only goal/step): clear the plan on the
+		// client. If nothing was ever sent, send nothing — the client has no plan, so a delete
+		// notification would only confuse it.
 		if !s.planSent {
 			return acpsdk.SessionUpdate{}, false
 		}
 		s.planSent = false
 		s.planDigest = ""
 		if s.planCapable {
-			// plan_removed 是 UNSTABLE 变体，只发给在 Initialize 里声明过
-			// clientCapabilities.plan 的 client。
+			// plan_removed is an UNSTABLE variant, sent only to clients that declared
+			// clientCapabilities.plan in Initialize.
 			return acpsdk.SessionUpdate{PlanRemoved: &acpsdk.SessionUpdatePlanRemoved{
 				PlanId: s.planIDValue(),
 			}}, true
 		}
-		// 降级路径：稳定 plan 变体的语义是"客户端用这一份全量替换"，空数组即清空。
-		// 传空 slice 而不是 nil —— nil 会序列化成 "entries":null，不是 schema 要的数组。
+		// Fallback path: the stable plan variant means "the client replaces everything with this", so an empty array clears it.
+		// Pass an empty slice, not nil — nil serializes as "entries":null, which is not the schema's array.
 		return acpsdk.UpdatePlan([]acpsdk.PlanEntry{}...), true
 	}
 
 	digest := planDigest(entries)
 	if s.planSent && digest == s.planDigest {
-		// Director 每一步都会把同一份 <thought> 块再发一遍（计划常常没变），
-		// 不去重就是 IDE 里刷屏。
+		// Director re-publishes the same <thought> block every step (the plan rarely changes),
+		// so without dedupe the IDE would flood.
 		return acpsdk.SessionUpdate{}, false
 	}
 	s.planSent = true
@@ -197,11 +197,11 @@ func (s *Session) planNotification(evt *messaging.MessageEvent) (acpsdk.SessionU
 	return acpsdk.UpdatePlan(entries...), true
 }
 
-// handleThinklinkEntry 是 thinklink_entry 事件在 ACP 侧的入口（HandleEvent 分流过来）。
+// handleThinklinkEntry is the ACP-side entry for thinklink_entry events (dispatched by HandleEvent).
 //
-// 与 ai_chunk 一样进不了纯函数 eventToUpdate：计划的判据要读会话级状态（发过没有、
-// 上次发的是什么、client 支持哪种变体）。状态在 planNotification 里更新（锁内），
-// 发送在锁外走 Agent.sessionUpdate —— 全程不持有 s.mu 去碰 conn。
+// Like ai_chunk it cannot go into the pure eventToUpdate: the plan criterion reads session-level state
+// (sent before?, what was last sent, which variant the client supports). State updates in planNotification
+// (under the lock), sending goes out via Agent.sessionUpdate outside it — s.mu is never held across conn.
 func (s *Session) handleThinklinkEntry(evt *messaging.MessageEvent) {
 	update, ok := s.planNotification(evt)
 	if !ok {

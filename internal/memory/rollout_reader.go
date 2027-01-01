@@ -61,8 +61,8 @@ type RolloutTokenTotals struct {
 	LastContextTokens int64
 }
 
-// CompactionRecord 是一次上下文压缩的恢复用摘要。
-// 与 Compaction 读取选项无关：任何模式都会收集，TUI 的 ⧉ 压缩段靠它重建。
+// CompactionRecord is the recovery summary of one context compaction.
+// Independent of the Compaction read option: collected in every mode, used by the TUI's ⧉ compaction section.
 type CompactionRecord struct {
 	Kind         string // "rule" | "emergency" | "ultimate"
 	Saved        int64
@@ -99,15 +99,15 @@ type RolloutInfo struct {
 	CWD       string
 	Model     string
 	TaskID    string
-	// BoardID 是这次会话用的便签板（session_meta.board_id）。board 是 session 级的，
-	// 一块板横跨多个 task，/resume 只有拿到它才能续上便签；存量 rollout 里是空串。
+	// BoardID is the note board this session used (session_meta.board_id). The board is session-level:
+	// one board spans several tasks, and /resume needs it to continue the notes; empty in older rollouts.
 	BoardID    string
 	Originator string
 	Source     string
 	GitBranch  string
 	GitSHA     string
-	// GitOrigin 是 session_meta.git.origin_url。恢复时用它判断"这份 rollout 属于哪个仓库"：
-	// projectID 含绝对路径哈希，换机器/换目录就对不上，而 origin 认的是仓库本身。
+	// GitOrigin is session_meta.git.origin_url. On resume it answers "which repo does this rollout belong to":
+	// projectID contains a hash of the absolute path and breaks across machines/directories, while origin identifies the repo itself.
 	GitOrigin string
 
 	StartedAt time.Time
@@ -121,9 +121,9 @@ type RolloutInfo struct {
 	SkippedSystemMessages int
 	SyntheticOutputs      int
 	DroppedOrphanOutputs  int
-	// SupersededOutputs 是同一 call_id 后到的输出覆盖前一条的次数。恢复路径会为一次委派
-	// 写出两条 function_call_output（取消时那条 "Error:" 与重放完成后的真实结果），
-	// 与 llm.repairToolCallPairs 的 map 语义一致：**后者胜出**。
+	// SupersededOutputs counts how many times a later output for the same call_id overrode an earlier one. The resume path
+	// writes two function_call_output records for one delegation (the "Error:" one on cancel and the real result after replay),
+	// matching llm.repairToolCallPairs' map semantics: the later one wins.
 	SupersededOutputs int
 
 	Finished            bool
@@ -138,13 +138,13 @@ type RolloutInfo struct {
 	LastUserInput       string
 	DanglingToolCalls   []DanglingToolCall
 	EndsWithFinalAnswer bool
-	// Checkpoint 是文件里最后一条 agent_checkpoint 坐标；没有则为 nil
-	// （崩溃、存量文件，或这一层根本没走到终止路径）。
+	// Checkpoint is the coordinates of the last agent_checkpoint in the file; nil if there is none
+	// (crash, legacy file, or this layer never reached a termination path).
 	Checkpoint *AgentCheckpoint
 
 	Tokens RolloutTokenTotals
 
-	// Compressions 是历次上下文压缩的恢复用摘要（§8.2），与 Compaction 读取选项无关。
+	// Compressions is the recovery summary of every context compaction (§8.2), independent of the Compaction read option.
 	Compressions []CompactionRecord
 
 	ThinklinkEntries []RolloutThinklinkEntry
@@ -182,8 +182,8 @@ func (i RolloutInfo) FinishState() RolloutFinishState {
 	}
 }
 
-// ErrThinklinkOrdinalOutOfRange 是 ReadRolloutMemoryToThinklink 的切点越界信号：
-// ordinal 为负，或扫到文件末尾仍凑不出 ordinal+1 条 thinklink_entry。
+// ErrThinklinkOrdinalOutOfRange is the cut-point overflow signal of ReadRolloutMemoryToThinklink:
+// a negative ordinal, or fewer than ordinal+1 thinklink_entry records before EOF.
 var ErrThinklinkOrdinalOutOfRange = errors.New("thinklink ordinal out of range")
 
 func ReadRolloutMemory(path string, opts RolloutReadOptions) (*ConversationMemory, RolloutInfo, error) {
@@ -195,23 +195,23 @@ func ReadRolloutMemory(path string, opts RolloutReadOptions) (*ConversationMemor
 	return p.finish(path)
 }
 
-// ReadRolloutMemoryToThinklink 读 rollout 的一个**前缀**：解析逻辑与 ReadRolloutMemory 逐行相同，
-// 但在处理完第 ordinal 个（0-based）thinklink_entry 事件之后立即停止解析后续行 —— 该行本身照样
-// 解析并计入 info.ThinklinkEntries，它后面的每一行都被忽略。然后照常走 finalize
-// （含 normalizeToolPairing 与 Messages/AssistantTurns 记账）。
+// ReadRolloutMemoryToThinklink reads a prefix of a rollout: parsing is line by line the same as ReadRolloutMemory,
+// but stops immediately after the ordinal-th (0-based) thinklink_entry event — that line itself is still
+// parsed and counted in info.ThinklinkEntries, and every line after it is ignored. Then finalize runs
+// as usual (including normalizeToolPairing and Messages/AssistantTurns bookkeeping).
 //
-// 唯一用途：TUI 的 thinklink 全屏按 b 键 fork 新会话时，把"截至该节点"的历史喂给新会话。
-// 不设切点时继续用 ReadRolloutMemory —— 它的签名与默认行为不因本函数改变。
+// Sole purpose: when the TUI's thinklink fullscreen forks a new session with the b key, feed the
+// history up to that node into the new session. Without a cut point, ReadRolloutMemory is used instead — its signature and default behaviour are unchanged.
 //
-// 越界（ordinal < 0，或整份文件不足 ordinal+1 条 thinklink_entry）返回裸哨兵
-// ErrThinklinkOrdinalOutOfRange（errors.Is 与 == 都认）；此时第二个返回值仍是已解析到的
-// 那部分 info，方便调用方报一句人话。
+// Out of range (ordinal < 0, or fewer than ordinal+1 thinklink_entry records in the file) returns the bare
+// sentinel ErrThinklinkOrdinalOutOfRange (errors.Is and == both work); the second return value is still
+// whatever info was parsed, so the caller can print a human-readable message.
 //
-// 切点命中但**前缀里一条消息都没有**不是错误：返回一份空的 ConversationMemory（Size()==0）、
-// info 与 nil error。真实 rollout 里 Director 先写 thinklink_entry(user_input)、再写 human 的
-// response_item（agents/director/planner_run.go 的 AddUserInput → seedHumanInput），所以停在
-// node #0 时前缀确实是空的 —— 那条用户输入自己就在切点行上。调用方（TUI 的 fork）拿切点节点的
-// Content 把它补回会话，于是"fork 第一个节点"才不是必然失败。
+// A cut point that matches with no messages in the prefix is not an error: return an empty ConversationMemory
+// (Size()==0), the info and a nil error. In a real rollout Director writes thinklink_entry(user_input) before the
+// human response_item (AddUserInput → seedHumanInput in agents/director/planner_run.go), so stopping at
+// node #0 indeed leaves an empty prefix — that user input is itself on the cut line. The caller (the TUI fork)
+// restores the node's Content into the session, so forking the first node does not necessarily fail.
 func ReadRolloutMemoryToThinklink(path string, ordinal int, opts RolloutReadOptions) (*ConversationMemory, RolloutInfo, error) {
 	if ordinal < 0 {
 		return nil, RolloutInfo{}, ErrThinklinkOrdinalOutOfRange
@@ -222,36 +222,36 @@ func ReadRolloutMemoryToThinklink(path string, ordinal int, opts RolloutReadOpti
 	if err := p.stream(path); err != nil {
 		return nil, p.info, err
 	}
-	// 切点没落到的唯一情形就是文件里没有这么多条：判据是 stopped（读循环的跳出原因），
-	// 不是 "len(ThinklinkEntries) == ordinal+1" —— 扫到文件末尾时那个数同样可能恰好相等。
+	// The cut point fails to land only when the file has fewer records than that: the criterion is `stopped` (why the
+	// read loop exited), not "len(ThinklinkEntries) == ordinal+1" — that count can also match exactly at EOF.
 	if !p.stopped {
 		return nil, p.info, ErrThinklinkOrdinalOutOfRange
 	}
 	mem, info, err := p.finish(path)
 	if err != nil {
-		// 切点已命中却没有消息：合法结果，只报一份空记忆（见上面的说明）。
-		// 用 errors.Is 判 —— errNoRolloutMessages 是被 fmt.Errorf("%w") 包着出来的。
+		// The cut point matched with no messages: a legal result, just report an empty memory (see above).
+		// Test with errors.Is — errNoRolloutMessages comes wrapped by fmt.Errorf("%w").
 		if errors.Is(err, errNoRolloutMessages) {
 			return NewConversationMemory(0), info, nil
 		}
 		return nil, info, err
 	}
-	// fork 出来的会话还要继续追加，而 Replace 装载不裁剪、Append/Add* 立刻按 MaxSize 裁。
-	// MaxSize 停在默认的 300 时，用户在 fork 会话里第一次提交就会把刚恢复的早期上下文按条数
-	// 丢掉。抬到 len+余量（留一段追加空间）—— 只在这条新路径上做，/resume 的行为不动。
-	// 此刻这份记忆还是本函数的局部对象（没有任何人持有它），所以改 MaxSize 不需要锁，
-	// 与 memory.go 里 ConversationMemory.MaxSize 的说明一致。
+	// A forked session keeps appending, and Replace does not trim while Append/Add* trim by MaxSize immediately.
+	// With MaxSize left at the default 300, the user's first submit in the forked session would drop the
+	// restored early context by count. Raise it to len + headroom — only on this new path, /resume is untouched.
+	// At this moment the memory is a local object of this function (nobody else holds it), so changing MaxSize
+	// needs no lock, consistent with the ConversationMemory.MaxSize note in memory.go.
 	if mem.Size() > mem.MaxSize {
 		mem.MaxSize = mem.Size() + forkMemoryAppendHeadroom
 	}
 	return mem, info, nil
 }
 
-// forkMemoryAppendHeadroom 是 fork 记忆抬高 MaxSize 时给后续追加留的余量（条）。
+// forkMemoryAppendHeadroom is the headroom (in entries) added to MaxSize for a forked memory's later appends.
 const forkMemoryAppendHeadroom = 300
 
-// finish 是两条读路径共用的收尾：finalize → 装 ConversationMemory → 回填 info.Messages。
-// 切点读也走它，免得整读侧以后往 finalize 里加的东西（配对修复、SubAgent 标记）只有一半路径有。
+// finish is the tail shared by both read paths: finalize → build ConversationMemory → backfill info.Messages.
+// The cut-point read uses it too, so additions to finalize (pairing repair, SubAgent marks) do not exist on only one path.
 func (p *rolloutParser) finish(path string) (*ConversationMemory, RolloutInfo, error) {
 	msgs, err := p.finalize()
 	info := p.info
@@ -302,11 +302,11 @@ type rolloutParser struct {
 	lastTs                  time.Time
 	metaSeen                bool
 	pendingReasoningSummary string
-	// stopThinklinkOrdinal 是"读到第 N 个 thinklink_entry 就停"的切点（0-based）；
-	// -1 = 不设切点（ReadRolloutMemory 的默认行为，逐字不变）。
+	// stopThinklinkOrdinal is the "stop at the Nth thinklink_entry" cut point (0-based);
+	// -1 = no cut point (ReadRolloutMemory's default behaviour, byte for byte unchanged).
 	stopThinklinkOrdinal int
-	// stopped 是切点已命中的事实：两条扫行路径据此跳出，而不是靠 len(ThinklinkEntries)
-	// 反推 —— 扫到文件末尾时那个数同样会等于 ordinal+1。
+	// stopped records that the cut point matched: both line-scanning paths break on it rather than inferring
+	// from len(ThinklinkEntries) — that count also equals ordinal+1 at EOF.
 	stopped bool
 }
 
@@ -334,7 +334,7 @@ func (p *rolloutParser) stream(path string) error {
 	for scanner.Scan() {
 		p.handleLine(scanner.Text())
 		if p.stopped {
-			break // 切点命中：后面的行一概不解析（ReadRolloutMemory 恒不命中）
+			break // cut point matched: ignore all following lines (ReadRolloutMemory never matches)
 		}
 	}
 	scanErr := scanner.Err()
@@ -365,7 +365,7 @@ func (p *rolloutParser) streamWithReader(path string) error {
 		line, readErr := reader.ReadString('\n')
 		p.handleLine(line)
 		if p.stopped {
-			return nil // 与 scanner 那条路同一条判据：切点命中即停
+			return nil // same criterion as the scanner path: stop as soon as the cut point matches
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
@@ -469,9 +469,9 @@ func (p *rolloutParser) handleEnvelope(line []byte) {
 			return
 		}
 		p.info.Entries++
-		// 最后一条为准：一次会话可以暂停-继续多轮，每轮各写一条停点坐标。
-		// 整读侧也要看得见它，否则尾读（列表）与整读（恢复侧）会对同一个文件
-		// 给出不同判据 —— 表现是"列表说可原样重放、弹框说不能"。
+		// The last one wins: a session can pause and resume several times, each writing one checkpoint coordinate.
+		// The full-read side must see it too, otherwise the tail read (list) and the full read (resume) would
+		// apply different criteria to the same file — the symptom being "the list says it can replay as is, the dialog says it cannot".
 		kept := cp
 		p.info.Checkpoint = &kept
 
@@ -508,8 +508,8 @@ func (p *rolloutParser) handleEventMsg(em EventMsg) {
 			Content: em.Text,
 			Step:    em.StepNumber,
 		})
-		// 切点读（ReadRolloutMemoryToThinklink）：第 ordinal 条落地即停，本条已经进了
-		// info.ThinklinkEntries —— 用户选中的那个节点必须留在结果里。
+		// Cut-point read (ReadRolloutMemoryToThinklink): stop once the ordinal-th entry lands, since this record is
+		// already in info.ThinklinkEntries — the node the user picked must stay in the result.
 		if p.stopThinklinkOrdinal >= 0 && len(p.info.ThinklinkEntries) > p.stopThinklinkOrdinal {
 			p.stopped = true
 		}
@@ -672,8 +672,8 @@ func (p *rolloutParser) addToolOutput(item ResponseItem, ts time.Time) {
 }
 
 func (p *rolloutParser) handleCompacted(cp CompactedPayload, ts time.Time) {
-	// 压缩摘要必须先于 Compaction 选项收集：fixed/rebuild 模式同样要能重建 ⧉ 段，
-	// 把它放在下面那个 return 之后就等于把它删了。
+	// Compaction summaries must be collected before the Compaction option is applied: fixed/rebuild modes must
+	// be able to rebuild the ⧉ section too, and putting this after that return would delete it.
 	if rec, ok := compactionRecordFrom(cp); ok {
 		p.info.Compressions = append(p.info.Compressions, rec)
 	}
@@ -694,15 +694,15 @@ func (p *rolloutParser) handleCompacted(cp CompactedPayload, ts time.Time) {
 	p.pendingReasoningSummary = ""
 }
 
-// compactionRecordFrom 把一条 compacted 记录归一成 CompactionRecord。
+// compactionRecordFrom normalizes one compacted record into a CompactionRecord.
 //
-// 老 rollout 没有 kind/saved_tokens：kind 从 Summary 前缀判定，认不出来就整条跳过
-// （宁可少一档统计，也不把它猜成 rule）；saved 用 before-after 回落 —— 对 T1 会偏大
-// （T1 的 saved_tokens 只算被截断的工具结果之和），但 T1 是"省了多少"最不重要的一档。
+// Older rollouts have no kind/saved_tokens: kind is inferred from the Summary prefix, and an unrecognized
+// record is skipped entirely (better to lose one tier of stats than guess it is rule); saved falls back to
+// before-after — an overestimate for T1 (whose saved_tokens counts only truncated tool results), but T1 is the tier where "how much was saved" matters least.
 func compactionRecordFrom(cp CompactedPayload) (CompactionRecord, bool) {
 	kind := cp.Kind
 	if !isCompactionKind(kind) {
-		// 没有 kind，或 kind 是将来某个新版本写来的陌生值：退回前缀判定。
+		// No kind, or a kind written by some future version: fall back to the prefix check.
 		switch {
 		case strings.HasPrefix(cp.Summary, "tool-result truncation"):
 			kind = CompactionKindRule
@@ -844,11 +844,11 @@ func normalizeToolPairing(messages []ChatMessage, info *RolloutInfo) []ChatMessa
 	}
 	var openCalls []openCall
 	openSet := make(map[string]int)
-	// emittedAt: call_id → 该 call 的输出在 out 中的下标。后到的同 id 输出**原位覆盖**，
-	// 与 llm.repairToolCallPairs / validateAndRepairToolCallPairs 的 map 语义一致
-	// （两处都是后写胜出）。以前这里是 first-wins + 丢弃其余，于是同一份 rollout 在
-	// "进程内直接喂模型"和"/resume 后喂模型"两条路径下会得到不同对话 —— 而委派被暂停后
-	// 恢复正会写出第二条同 id 输出（取消时一条 "Error:"，重放完成后一条真实结果）。
+	// emittedAt: call_id → index of that call's output in out. A later output with the same id overwrites in place,
+	// matching the map semantics of llm.repairToolCallPairs / validateAndRepairToolCallPairs
+	// (both are last-write-wins). This used to be first-wins with the rest dropped, so the same rollout
+	// produced different conversations on the two paths "feed the model in-process" and "feed the model after /resume"
+	// — and resuming a paused delegate really does write a second output with the same id (an "Error:" on cancel, the real result after replay).
 	emittedAt := make(map[string]int)
 
 	flushOpen := func(out []ChatMessage) []ChatMessage {
@@ -878,7 +878,7 @@ func normalizeToolPairing(messages []ChatMessage, info *RolloutInfo) []ChatMessa
 		}
 		openCalls = nil
 		openSet = make(map[string]int)
-		// 闭组后不再有"可覆盖的目标"：此后同 id 的输出属于已闭合的组，按孤儿处理。
+		// Once the group is closed there is no target to overwrite: later outputs for the same id belong to a closed group and are orphans.
 		emittedAt = make(map[string]int)
 		return out
 	}

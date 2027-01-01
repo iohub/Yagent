@@ -7,144 +7,144 @@ import (
 	"strings"
 )
 
-// 本文件是 R2 扫描器的输出契约：Snapshot 及其子类型（设计稿 §3.1 的派生层形状）。
+// This file is the output contract of the R2 scanner: Snapshot and its subtypes (the derivation shape of §3.1).
 //
-// 不可变语义（I15 的 v1 形态）：所有字段只在 Scan 装配时一次性赋值，无任何 setter；
-// 每次 Scan 返回全新副本，消费方只读。R3 用 atomic.Pointer 做快照替换时依赖这条。
-// 不设时间戳/随机字段 —— 两次扫描同一仓库必须 DeepEqual（确定性测试钉这条）。
+// Immutability (the v1 form of I15): every field is assigned once while Scan assembles it, there are no setters,
+// each Scan returns a brand-new copy, and consumers only read. R3 relies on this when swapping snapshots with atomic.Pointer.
+// No timestamps or random fields — two scans of the same repo must be DeepEqual (a determinism test pins this).
 
-// Edge 是一条模块级依赖边（§4.3 的目录→目录边聚合到模块级的产物）。
-// From/To 是片路径（相对 POSIX，根片为 "."）；Imports 是聚合的 import 条数 ——
-// 渲染层据此写 `+N`（I3/I4：截断必须被说出来）。
+// Edge is one module-level dependency edge (directory-to-directory edges aggregated to module level, §4.3).
+// From/To are slice paths (relative POSIX, the root slice being "."); Imports is the aggregated import count —
+// the render layer writes `+N` from it (I3/I4: truncation must be spoken).
 type Edge struct {
 	From    string
 	To      string
 	Imports int
-	// Source 标明这条边怎么来的（§4.3：`*_source` 必须原样渲染，"猜的"与"AST 验的"混写
-	// 是蓝图最自我否定的失效模式）。v1 只实现 Go 抽取，恒为 SourceAST。
+	// Source says where this edge came from (§4.3: `*_source` must be rendered verbatim; mixing "guessed" with "AST-verified"
+	// is the most self-defeating failure mode of a blueprint). v1 only implements Go extraction, so it is always SourceAST.
 	Source string
 }
 
-// 事实来源三态（§4.3 的 `*_source`）。
+// The three fact-source states (§4.3's `*_source`).
 const (
-	SourceAST      = "ast"                // go/parser 验证过
-	SourceManifest = "manifest"           // Cargo.toml / package.json 声明
-	SourceFilename = "filename-heuristic" // 文件名存在性（Makefile target / build.sh）
+	SourceAST      = "ast"                // verified by go/parser
+	SourceManifest = "manifest"           // declared in Cargo.toml / package.json
+	SourceFilename = "filename-heuristic" // file name existence (Makefile target / build.sh)
 )
 
-// Entry 是一个入口/命令事实（§4.3）。只列名字，绝不执行。
+// Entry is one entry-point/command fact (§4.3). Names only, never executed.
 type Entry struct {
 	Kind   string // go-main / node-main / node-bin / node-script / cargo-bin
 	Name   string
 	Source string
 }
 
-// Leaf 是一片模块：§4.2 emit 的单位，`## Modules/<path>` 子节的数据源。
-// 片路径（Dir）用相对 POSIX 路径；根片为 "."。
+// Leaf is one module slice: the emit unit of §4.2, the data source of `## Modules/<path>`.
+// The slice path (Dir) is a relative POSIX path; the root slice is ".".
 type Leaf struct {
 	Dir string
-	// Submodule 表示这片是 .gitmodules 声明的子模块：整片一张 leaf、不递归（§4.1 实测
-	// bug：把这条写在文件分支会多出 14 片假模块），Files 恒空。
+	// Submodule marks this slice as a submodule declared in .gitmodules: the whole slice is one leaf, not recursed (§4.1)
+	// measured bug: putting this check in the file branch produced 14 fake modules), and Files is always empty.
 	Submodule bool
 
-	// Files 是该片覆盖范围内保留的代码文件（含测试、不含生成物），相对 POSIX 路径，
-	// 按显示截断。FilesTotal/OmittedFiles/Oversize 三者把截断说出来（§4.2 结论 2）。
+	// Files are the code files kept in this slice's coverage (tests included, generated files excluded), relative POSIX paths,
+	// truncated for display. FilesTotal/OmittedFiles/Oversize speak the truncation (§4.2 conclusion 2).
 	Files        []string
 	FilesTotal   int
 	OmittedFiles int
 	Oversize     bool
 
-	// TestsCount：*_test.go / tests/ 段 / test_*.py 的数量 —— 计入此处，不计阈值
-	// （§4.1：1:1 配测试的仓库否则永远拆不完）。
+	// TestsCount: the count of *_test.go / tests/ segments / test_*.py — counted here, not against the threshold
+	// (§4.1: repos with 1:1 tests would otherwise never finish splitting).
 	TestsCount int
-	// GeneratedCount：生成物数量 —— 计此数、不进 Files（生成物不是"这片负责什么"的证据）。
+	// GeneratedCount: number of generated files — counted here, not in Files (generated files are not evidence of "what this slice is responsible for").
 	GeneratedCount int
 
-	// DocsByKind 是文档/配置类计数，如 {md:7, yaml:1}（§4.1：渲染层单列一行 `docs: 7 md`）。
+	// DocsByKind is the doc/config count, e.g. {md:7, yaml:1} (§4.1: the render layer puts it on its own line `docs: 7 md`).
 	DocsByKind map[string]int
-	// LangHistogram 是保留代码文件的扩展语言直方图。
+	// LangHistogram is the extension-language histogram of the retained code files.
 	LangHistogram map[string]int
 
-	// EdgesOut/EdgesIn 是模块级出/入边，按 To/From 排序后按 EdgeCap 截断显示；
-	// Total 字段是未截断总数。指纹用的是全量（见 scan_fingerprint.go）。
+	// EdgesOut/EdgesIn are the module-level outgoing/incoming edges, sorted by To/From then truncated to EdgeCap for display;
+	// the Total fields are the untruncated counts. The fingerprint uses the full sets (see scan_fingerprint.go).
 	EdgesOut      []Edge
 	EdgesOutTotal int
 	EdgesIn       []Edge
 	EdgesInTotal  int
 
-	// Entries 是入口/命令事实（cap 后）；EntriesTotal 是未截断数。
+	// Entries are the entry-point/command facts (after the cap); EntriesTotal is the untruncated count.
 	Entries      []Entry
 	EntriesTotal int
 
-	// MissingExtractors 是直方图里没有对应边抽取器的语言（§4.3：其他语言渲染
-	// `edges: (no extractor for rust)` 之类，不留空 —— 空读起来像"确实没有依赖"，那是假事实）。
+	// MissingExtractors are the languages in the histogram with no edge extractor (§4.3: other languages render
+	// `edges: (no extractor for rust)` rather than leaving it blank — a blank reads as "there really are no dependencies", a false fact).
 	MissingExtractors []string
 
-	// Fingerprint 是 §5.2(a) 的结构指纹：sha256(排序后的文件列表 + 语言直方图 + 出边 + 入边)。
-	// R3 写进 front-matter 的 module_fingerprints；两次扫描间逐位相同（确定性）。
+	// Fingerprint is the structural fingerprint of §5.2(a): sha256 of the sorted file list + language histogram + outgoing + incoming edges.
+	// R3 writes it into the front-matter's module_fingerprints; identical bit for bit between two scans (deterministic).
 	Fingerprint string
 }
 
-// Module 是 Leaf 的别名 —— 蓝图文档与 R6 校验用的是"模块"这个词，
-// 代码里的单位是片；两者是同一个实体，别再分裂出第三种叫法。
+// Module is an alias for Leaf — the blueprint document and R6 validation use the word "module",
+// while the code's unit is a slice; they are the same entity, so do not split off a third name.
 type Module = Leaf
 
-// CommandFacts 是仓库根的构建/测试命令事实（§4.3 最后一行）。
-// 只列名字，绝不执行 —— 蓝图派生层永不在任务关键路径上跑构建。
+// CommandFacts are the build/test command facts of the repo root (the last line of §4.3).
+// Names only, never executed — the blueprint derivation layer never runs builds on the task's critical path.
 type CommandFacts struct {
 	MakeTargets          []string
 	MakeTargetsTruncated bool
 	HasBuildSh           bool
-	Source               string // 恒 SourceFilename
+	Source               string // always SourceFilename
 }
 
-// Snapshot 是一次扫描的完整派生结果：R3 渲染与 R6 证据映射的唯一数据源。
-// 消费方只读；每次 Scan 返回全新副本。
+// Snapshot is the complete derivation result of one scan: the single data source for R3 rendering and R6 evidence mapping.
+// Consumers only read; each Scan returns a brand-new copy.
 type Snapshot struct {
-	Root string // 清洗后的绝对项目根
+	Root string // cleaned absolute project root
 
-	// ModulePath 是 go.mod 的 module 值（边抽取的包前缀）；非 Go 仓库为空。
-	// 它的 *_source 恒为 SourceManifest（来自 go.mod 文本，非 AST）。
+	// ModulePath is the module value from go.mod (the package prefix for edge extraction); empty for non-Go repos.
+	// Its *_source is always SourceManifest (from go.mod text, not the AST).
 	ModulePath string
 
-	// Leaves 按 Dir 排序。
+	// Leaves sorted by Dir.
 	Leaves []Leaf
 
-	// TotalEntries 是 walk 访问的条目总数（预算消耗的账目）。
+	// TotalEntries is the total number of entries the walk visited (the budget ledger).
 	TotalEntries int
 
-	// Truncated/TruncReason/TruncAt 把"没看完"说出来（§4.1：超限停在当前层，
-	// 宁可说没看完，不可静默少一片）。TruncReason ∈ {"", "entries", "deadline"}。
+	// Truncated/TruncReason/TruncAt speak "not everything was seen" (§4.1: over the limit we stop at the current level —
+	// better to say it was not finished than to silently drop a slice). TruncReason ∈ {"", "entries", "deadline"}.
 	Truncated   bool
 	TruncReason string
 	TruncAt     string
 
-	// RejectedSymlinks 是被拒入的符号链接条目数（I6：一次 ln -s / 就能把扫描器带出项目根）。
+	// RejectedSymlinks is the number of symlink entries refused (I6: one ln -s / can take the scanner outside the project root).
 	RejectedSymlinks int
 
-	// OrphanDocs 是没有任何片覆盖的文档数（根 own==0 且多 children 时的顶层文档）。
+	// OrphanDocs is the number of docs covered by no slice (top-level docs when the root owns nothing and has several children).
 	OrphanDocs       int
 	OrphanDocsByKind map[string]int
 
-	// Commands 是根 Makefile/build.sh 事实。
+	// Commands are the root Makefile/build.sh facts.
 	Commands CommandFacts
 
-	// dirIndex 是"覆盖目录 → 片路径"的索引，Scan 装配时冻结 ——
-	// ModuleOf/EvidenceModules 依赖它，消费方不可见也不可改。
+	// dirIndex is the "covering directory -> slice path" index, frozen while Scan assembles it —
+	// ModuleOf/EvidenceModules depend on it; it is invisible and immutable to consumers.
 	dirIndex map[string]string
 }
 
-// ModuleOf 把一个文件路径映射到覆盖它的片（R6 证据映射的原子操作）。
-// filePath 接受相对 POSIX 路径或以 Root 为前缀的绝对路径；先 Clean 归一，
-// 再按"目录精确命中 → 逐级上溯"查 dirIndex。未命中返回 ("", false)。
+// ModuleOf maps a file path to the slice covering it (the atomic operation of R6 evidence mapping).
+// filePath takes a relative POSIX path or an absolute path prefixed by Root; it is Clean-ed first,
+// then looks up dirIndex as "exact directory hit -> walk up level by level". A miss returns ("", false).
 //
-// 为什么上溯：证据路径常常是文件（scan.go），而 dirIndex 记的是目录（internal/blueprint）。
+// Why walk up: evidence paths are often files (scan.go) while dirIndex records directories (internal/blueprint).
 func (s *Snapshot) ModuleOf(filePath string) (string, bool) {
 	if s == nil || len(s.dirIndex) == 0 || filePath == "" {
 		return "", false
 	}
 	p := filepath.ToSlash(filePath)
-	// 绝对路径剥 Root 前缀（R6 拿到的证据常是绝对路径）。
+	// absolute paths have the Root prefix stripped (R6 evidence is often absolute)
 	if s.Root != "" {
 		root := filepath.ToSlash(s.Root)
 		if p == root {
@@ -155,7 +155,7 @@ func (s *Snapshot) ModuleOf(filePath string) (string, bool) {
 	}
 	p = path.Clean(p)
 	if p == ".." || strings.HasPrefix(p, "../") {
-		return "", false // 越出项目根的证据不映射（I6 同源）
+		return "", false // evidence outside the project root is not mapped (same origin as I6)
 	}
 	for {
 		if leaf, ok := s.dirIndex[p]; ok {
@@ -168,9 +168,9 @@ func (s *Snapshot) ModuleOf(filePath string) (string, bool) {
 	}
 }
 
-// EvidenceModules 把"本次 run 真打开过的文件"映射到派生模块集（R6 校验
-// "module ∈ 派生模块集合"的入参）。去重、排序（确定性）；未命中项静默丢弃 ——
-// 证据路径越出项目根时它本来就不属于任何派生模块。
+// EvidenceModules maps "the files this run actually opened" onto the derived module set (the input to R6's
+// check "module ∈ derived module set"). Deduped, sorted (deterministic); misses are dropped silently —
+// a path outside the project root does not belong to any derived module anyway.
 func (s *Snapshot) EvidenceModules(files []string) []string {
 	if s == nil || len(files) == 0 {
 		return nil
