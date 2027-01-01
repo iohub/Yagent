@@ -11,6 +11,7 @@ import (
 
 	"yagent/internal/config"
 	"yagent/internal/llm"
+	"yagent/internal/telemetry"
 	"yagent/internal/toolspec"
 )
 
@@ -83,7 +84,29 @@ func NewSurface(profile toolspec.Profile, deps *toolspec.Deps, opts SurfaceOptio
 		deps.PTC = nil
 	}
 	s.rebuild()
+	// 漏斗第一档（只加埋点，不改装配）：装配完才判得出这次 PTC 落在 disabled / unavailable /
+	// exposed 哪一档 —— 没开、开了但前置条件不满足、还是模型真的看得到 ptc_run，三种情况
+	// 对"采纳率低"的解释完全不同，指标不拆开就没法区分。
+	telemetry.RecordPTCSurface(s.ptcStage(), profile.Agent)
 	return s
+}
+
+// ptcStage 把这次装配在 PTC 漏斗上的位置归一成三档之一：
+//   - disabled：   [tools.ptc].enabled = false（上一段已把 deps.PTC 置 nil，六个工具全被判否）；
+//   - unavailable：enabled 但前置条件不满足（python3 不在 PATH / 脚本根不可用），六个工具
+//     一起进了 Skipped()；
+//   - exposed：    enabled 且 ptc_run 真的在工具面上。
+//
+// 只读 s.adapters：本方法只由 NewSurface 在构造收尾调用，此刻没有并发读者，不为一次
+// 计数去拷一份 Names()（那要分配 + 排序）。
+func (s *Surface) ptcStage() string {
+	if !config.GlobalPTC().Enabled {
+		return telemetry.PTCStageDisabled
+	}
+	if _, ok := s.adapters["ptc_run"]; ok {
+		return telemetry.PTCStageExposed
+	}
+	return telemetry.PTCStageUnavailable
 }
 
 // NewSurfaceFromAdapters 组装一个只装给定适配器的工具面：不查注册表、不分 deferred

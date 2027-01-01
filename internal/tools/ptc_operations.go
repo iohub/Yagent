@@ -10,6 +10,7 @@ import (
 
 	"yagent/internal/config"
 	"yagent/internal/ptc"
+	"yagent/internal/telemetry"
 	"yagent/internal/toolspec"
 )
 
@@ -56,6 +57,63 @@ func ptcLimits() ptc.Limits {
 		MemoryLimitMB:    c.MemoryLimitMB,
 		Python:           c.Python,
 	}
+}
+
+// ---------- 调用埋点 ----------
+
+// traced 给六个工具包一层埋点：调用结束按结果记一次 yagent.ptc.tool_calls_total。
+//
+// 包在 Build 的返回值上而不是逐个方法里写 defer：六个工具共用一行，漏一个的后果是
+// "那次调用根本没进指标"，而这种缺失在数据里看不出来（只会显得那个工具没人用）。
+// 只读返回值判成败，不碰 out / err 本身 —— 埋点绝不改变工具行为。
+// 标签只有工具名与结果两维：脚本名 / 脚本正文 / 入参 / 路径一律不进标签（低基数纪律）。
+func (t *ptcTools) traced(tool string, fn toolspec.ToolFunc) toolspec.ToolFunc {
+	return func(ctx context.Context, params map[string]interface{}) (interface{}, error) {
+		out, err := fn(ctx, params)
+		telemetry.RecordPTCToolCall(tool, ptcOutcome(out, err))
+		return out, err
+	}
+}
+
+// ptcOutcome 判定一次 ptc_* 调用的成败：
+//   - 返回 Go error（runner 起不来 / 磁盘故障）→ error；
+//   - 结果是 {ok:false, error:{...}}（可预期的失败或参数 Invalid）→ error；
+//   - 其余 → ok。ptc_help / ptc_read 的成功形状里没有 ok 字段，缺字段即成功 —— 它们不谈
+//     "写没写成"，只有"没出错"这一层。
+func ptcOutcome(out interface{}, err error) string {
+	if err != nil {
+		return telemetry.PTCOutcomeError
+	}
+	if m, ok := out.(map[string]interface{}); ok {
+		if ok2, has := m["ok"].(bool); has && !ok2 {
+			return telemetry.PTCOutcomeError
+		}
+	}
+	return telemetry.PTCOutcomeOK
+}
+
+// recordPTCCheckFailure 在静态检查没过时记一次 yagent.ptc.check_failures_total，
+// 标签是首个诊断的 kind（telemetry 侧归一成受控枚举，不在枚举里的落 other）。
+// "没过却一条诊断也没有"是异常形状，kind 传空串（同样落 other）—— 不能因为拿不到 kind
+// 就不记，那样恰恰把最该看见的那种失败丢掉。
+func recordPTCCheckFailure(d ptc.Diagnostics) {
+	kind := ""
+	if len(d.Issues) > 0 {
+		kind = d.Issues[0].Kind
+	}
+	telemetry.RecordPTCCheckFailure(kind)
+}
+
+// recordPTCRunStats 给一次成功的 ptc_run 记两个观测量：脚本内工具回调次数与 emit 载荷字节数。
+// emit 字节数取 emitted 的 JSON 长度（RunResult 没有这个字段，而 emitted 正是回灌给模型的
+// 那个载荷，量它最有意义；它受 MaxEmitBytes 约束，这点 marshal 开销可以接受）。
+// 只在成功时记：失败那次的 ToolCalls 是"没跑完的计数"，混进直方图会把分布拉向 0。
+func recordPTCRunStats(res ptc.RunResult) {
+	emitBytes := 0
+	if data, err := json.Marshal(res.Emitted); err == nil {
+		emitBytes = len(data)
+	}
+	telemetry.RecordPTCRunStats(res.Stats.ToolCalls, emitBytes)
 }
 
 // ---------- 六个工具 ----------
@@ -113,6 +171,10 @@ func (t *ptcTools) write(_ context.Context, params map[string]interface{}) (inte
 	if err != nil {
 		return ptcErrorResult(err)
 	}
+	// 落盘成功但静态校验没过：这次的失败要进 check_failures_total（write 本身仍算 ok）。
+	if !res.Check.OK {
+		recordPTCCheckFailure(res.Check.Diagnostics)
+	}
 	return map[string]interface{}{
 		"ok":     res.OK,
 		"name":   res.Name,
@@ -142,6 +204,10 @@ func (t *ptcTools) edit(_ context.Context, params map[string]interface{}) (inter
 	res, err := ptc.EditScript(t.deps.ProjectPath, name, baseSHA, edits, ptcLimits(), t.manifest())
 	if err != nil {
 		return ptcErrorResult(err)
+	}
+	// 改是改成了（applied 已生效）但改完仍然过不了校验：这一次失败要进 check_failures_total。
+	if !res.Check.OK {
+		recordPTCCheckFailure(res.Check.Diagnostics)
 	}
 	return map[string]interface{}{
 		"ok":      res.OK,
@@ -193,6 +259,9 @@ func (t *ptcTools) check(ctx context.Context, params map[string]interface{}) (in
 	if err != nil {
 		return ptcErrorResult(err)
 	}
+	if !res.OK {
+		recordPTCCheckFailure(res.Diagnostics)
+	}
 	return map[string]interface{}{
 		"ok":          res.OK,
 		"sha256":      res.SHA256,
@@ -236,6 +305,10 @@ func (t *ptcTools) run(ctx context.Context, params map[string]interface{}) (inte
 	}
 	if res.Error != nil {
 		out["error"] = res.Error
+	}
+	// run_stats 只在成功时记：失败那次的 stats 是"没跑完的计数"。
+	if res.OK {
+		recordPTCRunStats(res)
 	}
 	return out, nil
 }

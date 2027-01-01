@@ -21,6 +21,9 @@ import (
 //     授权判据在 WorkspaceGuard.checkPtc（受 [tools.ptc].require_auth 控制）。
 //
 // 实现全在 ptc_operations.go；这里只管声明与可用性判据。
+//
+// 每个 Build 返回的都包了一层 t.traced(...)：调用埋点（yagent.ptc.tool_calls_total）只写在
+// 那一处，六个工具不可能漏掉某一个 —— 逐个方法里写 defer 的漏网之鱼在数据里看不出来。
 func init() {
 	toolspec.MustRegister(toolspec.Spec{
 		Name:      "ptc_help",
@@ -34,7 +37,7 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
-			return t.help, nil
+			return t.traced("ptc_help", t.help), nil
 		},
 	})
 
@@ -52,7 +55,7 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
-			return t.write, nil
+			return t.traced("ptc_write", t.write), nil
 		},
 	})
 
@@ -70,7 +73,7 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
-			return t.edit, nil
+			return t.traced("ptc_edit", t.edit), nil
 		},
 	})
 
@@ -86,7 +89,7 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
-			return t.read, nil
+			return t.traced("ptc_read", t.read), nil
 		},
 	})
 
@@ -102,7 +105,7 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
-			return t.check, nil
+			return t.traced("ptc_check", t.check), nil
 		},
 	})
 
@@ -121,7 +124,7 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
-			return t.run, nil
+			return t.traced("ptc_run", t.run), nil
 		},
 	})
 }

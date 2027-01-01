@@ -12,6 +12,7 @@ import (
 
 	"yagent/internal/browserctl"
 	"yagent/internal/config"
+	"yagent/internal/telemetry"
 
 	"yagent/internal/util"
 )
@@ -115,11 +116,22 @@ func (g *WorkspaceGuard) checkBrowserEval(params map[string]interface{}) (bool, 
 //
 // 只有 ptc_run 声明了 NeedsAuth=true，所以这里必然只被它走到；"本 session 允许过"
 // 的缓存（sessionAllowed）与项目级授权沿用 Check 的既有语义，不在这里另开一条。
+//
+// 埋点（yagent.ptc.auth_total）：判据的两个结论各记一次，标签 ptc_outcome 取
+//   - not_required: [tools.ptc].require_auth=false，闸门被显式关掉、直接放行；
+//   - required:     判据拦下本次调用，必须经用户确认才能执行。
+//
+// 不记 granted / denied：判据自己并不做放行或拒绝的决定（它只回答"要不要问用户"），
+// 用户真正的 allow / deny 发生在随后的 RequestAuth 里 —— 把"要求授权"记成 denied 会让
+// 指标说谎（用户可能接着放行）。这一对取值直接读得出"闸门拦下了多少次"。
+// 标签里不带脚本名：脚本名来自模型（ptc_run 的 name 参数），进标签就是无界基数。
 func (g *WorkspaceGuard) checkPtc(params map[string]interface{}) (bool, string) {
 	if !config.GlobalPTC().RequireAuth {
+		telemetry.RecordPTCAuth(telemetry.PTCOutcomeNotRequired)
 		return false, ""
 	}
 	name, _ := params["name"].(string)
+	telemetry.RecordPTCAuth(telemetry.PTCOutcomeRequired)
 	return true, fmt.Sprintf("执行 PTC 脚本 %s：脚本可通过工具调用与本地代码执行操作本机，请确认是否允许", name)
 }
 
