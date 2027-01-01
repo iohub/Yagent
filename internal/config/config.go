@@ -20,7 +20,7 @@ type ProviderConfig struct {
 	ContextWindow int     `toml:"context_window"`
 	APIBaseURL    string  `toml:"api_base_url"`
 	APIKey        string  `toml:"api_key"`
-	// 替代明文 api_key（多机共用配置 / 不想让密钥进 git）；展开只发生在 validate() 一处，见 ApplyAPIKeyEnv。
+	// Alternative to a plaintext api_key (shared multi-machine config / keeping secrets out of git); the expansion happens in exactly one place, validate(), see ApplyAPIKeyEnv.
 	APIKeyEnv string `toml:"api_key_env,omitempty"`
 
 	ReasoningEffort string `toml:"reasoning_effort,omitempty"`
@@ -34,7 +34,7 @@ func (p *ProviderConfig) IsAnthropic() bool {
 	return strings.EqualFold(p.ApiFormat, "anthropic")
 }
 
-// 展开只在这一处，两个引擎与 NewClient 读的都是同一个字段；变量没设返回错误，是否致命由 validate 按生效 provider 定。
+// The expansion happens only here, so both engines and NewClient read the same field; a missing variable returns an error, and whether that is fatal is decided by validate per the effective provider.
 func (p *ProviderConfig) ApplyAPIKeyEnv() error {
 	if p.APIKeyEnv == "" {
 		return nil
@@ -75,15 +75,16 @@ type FallbackProvider struct {
 	Weight   int    `toml:"weight"`
 }
 
-// UnmarshalTOML 是 fallback_providers 两种写法的唯一解码入口：
+// UnmarshalTOML is the single decode entry point for both spellings of fallback_providers:
 //
-//	fallback_providers = ["deepseek_v4_pro"]                          # 短写：裸字符串
-//	fallback_providers = [{ provider = "deepseek_v4_pro", weight = 10 }] # 全写：内联表
+//	fallback_providers = ["deepseek_v4_pro"]                          # short form: bare string
+//	fallback_providers = [{ provider = "deepseek_v4_pro", weight = 10 }] # long form: inline table
 //
-// toml.Decoder 里 Unmarshaler 优先于 encoding.TextUnmarshaler，所以短写字符串也会走到
-// 这里（data 是 string）——直接复用 UnmarshalText，短写的解析只有那一处。
-// 不实现本方法时全写会解码失败："TOML value has type map[string]any; destination has
-// type primitive (string-like)"（TextUnmarshaler 被套到了内联表上）。
+// In toml.Decoder, Unmarshaler takes precedence over encoding.TextUnmarshaler, so the short
+// string form also lands here (data is a string) and reuses UnmarshalText directly; the short
+// form is parsed in that one place only. Without this method the long form fails to decode:
+// "TOML value has type map[string]any; destination has type primitive (string-like)"
+// (TextUnmarshaler got applied to the inline table).
 func (fp *FallbackProvider) UnmarshalTOML(v any) error {
 	switch x := v.(type) {
 	case string:
@@ -117,8 +118,9 @@ func (fp *FallbackProvider) UnmarshalTOML(v any) error {
 	}
 }
 
-// fallbackWeight 把 TOML 解出来的整数归一成 int。toml 库给的是 int64；int 留给
-// 程序里手工构造的 map（测试 / 上一版 UnmarshalTOML 的调用方）。
+// fallbackWeight normalizes the integer decoded from TOML to int. The toml library hands out
+// int64; the int case is for maps built by hand in the program (tests / callers of the previous
+// UnmarshalTOML).
 func fallbackWeight(raw any) (int, bool) {
 	switch w := raw.(type) {
 	case int64:
@@ -145,47 +147,55 @@ type AgentConfig struct {
 	RepoMaxSteps     int  `toml:"repo_max_steps"`
 	DevOpsMaxSteps   int  `toml:"devops_max_steps"`
 	BrowserMaxSteps  int  `toml:"browser_max_steps"`
-	// MetaRetryCount 两层含义共用同一个数字：Meta 的「非法 JSON 后重试」与 plasma 的「编译失败后重生成」。
+	// MetaRetryCount serves two meanings with the same number: Meta's "retry after invalid JSON" and plasma's "regenerate after a compile failure".
 	MetaRetryCount int `toml:"meta_retry_count"`
 
 	DelegateIdleTimeout time.Duration `toml:"delegate_idle_timeout" json:"delegate_idle_timeout" yaml:"delegate_idle_timeout"`
 
-	// DelegateTotalTimeout 是一次委派的总时长上限（不可被 activity 心跳续期）。
-	// 三态：0/未配 = 取 DefaultDelegateTotalTimeout(20m)；负值 = 显式禁用（无限等待，validate 告警）；
-	// 正数 = 用配置值。执行期有 30s 心跳，idle 看门狗会被一直续期，所以总上限是唯一能收口
-	// "永不收尾的子 Agent" 的闸门。
+	// DelegateTotalTimeout is the total duration cap for one delegation (activity heartbeats
+	// cannot renew it). Three states: 0/unset = DefaultDelegateTotalTimeout(20m); negative =
+	// explicitly disabled (wait forever, validate warns); positive = use the configured value.
+	// Execution sends a 30s heartbeat, so the idle watchdog keeps being renewed and this total
+	// cap is the only gate that closes out a sub-agent that never finishes.
 	DelegateTotalTimeout time.Duration `toml:"delegate_total_timeout" json:"delegate_total_timeout" yaml:"delegate_total_timeout"`
 
-	// DelegateQueueTimeout 是一次 delegate_* 调用在并发槽上的排队上限（默认 10m，折叠在
-	// agents.NormalizeDelegateQueueTimeout 里）。0/未配 = 取默认；负数在 validate() 里钳成 0。
-	// 它只管"排队等槽"：超时只让这一次调用失败回模型，已经在跑的委派继续跑完。
-	// 与 delegate_total_timeout 不同，0 在这里不是"不限"—— 无限排队正是它要修的病。
+	// DelegateQueueTimeout is the queueing cap for one delegate_* call waiting on a concurrency
+	// slot (default 10m, folded into agents.NormalizeDelegateQueueTimeout). 0/unset = default;
+	// a negative value is clamped to 0 in validate(). It only governs "queueing for a slot":
+	// a timeout fails just this call back to the model, while delegations already running
+	// finish. Unlike delegate_total_timeout, 0 here does not mean "unlimited" -- unlimited
+	// queueing is exactly the disease it cures.
 	DelegateQueueTimeout time.Duration `toml:"delegate_queue_timeout" json:"delegate_queue_timeout" yaml:"delegate_queue_timeout"`
 
 	MaxParallelReadOnlyTools int `toml:"max_parallel_readonly_tools" json:"max_parallel_readonly_tools" yaml:"max_parallel_readonly_tools"`
 
-	// 与 max_parallel_readonly_tools 同一套约定：1 = 严格串行，≤0 = 没配（取默认 2），>8 钳到 8。
+	// Same convention as max_parallel_readonly_tools: 1 = strictly serial, <=0 = unset (default 2), >8 is clamped to 8.
 	MaxParallelDelegations int `toml:"max_parallel_delegations" json:"max_parallel_delegations" yaml:"max_parallel_delegations"`
 
-	// MaxExitPayloadBytes 是 agent_exit 原始参数的字节上限（默认 32768，折叠在
-	// agents.NormalizeMaxExitPayloadBytes 里）。0 = 没配（取默认）；负数在 validate() 里钳成 0。
-	// 没有"关掉"的语义：关掉等于让收尾重新成为唯一没有预算的通道。
+	// MaxExitPayloadBytes is the byte cap for agent_exit's raw arguments (default 32768, folded
+	// into agents.NormalizeMaxExitPayloadBytes). 0 = unset (default); a negative value is clamped
+	// to 0 in validate(). There is no "turn it off" semantics: turning it off would make the
+	// exit path the only channel left without a budget.
 	MaxExitPayloadBytes int `toml:"max_exit_payload_bytes" json:"max_exit_payload_bytes" yaml:"max_exit_payload_bytes"`
 
-	// ToolResultMaxTokens 是单条工具结果进入 messages / rollout 的 token 预算（默认 4000，
-	// 见 DefaultToolResultMaxTokens）。**0 = 不限制**（回退零闸门的旧行为，是显式的逃生口）；
-	// 负数在 validate() 里归一成 0 并告警。"这个键写没写"由 raw 层的指针表达
-	// （rawAgent.ToolResultMaxTokens：nil = 没写 → normalizeAgent 补 DefaultToolResultMaxTokens，
-	// 显式写 0 就照抄 0），与 max_in_flight_requests 同一个坑 26；
-	// 这里读到的已经是归一后的生效值，事后不再有存在性歧义。
+	// ToolResultMaxTokens is the token budget for a single tool result entering messages /
+	// rollout (default 4000, see DefaultToolResultMaxTokens). **0 = no limit** (falls back to
+	// the old zero-gate behavior, an explicit escape hatch); a negative value is normalized to 0
+	// in validate() with a warning. Whether the key was written is expressed by the raw-layer
+	// pointer (rawAgent.ToolResultMaxTokens: nil = absent -> normalizeAgent fills in
+	// DefaultToolResultMaxTokens, an explicit 0 is copied as 0), the same pitfall 26 as
+	// max_in_flight_requests; what is read here is already the normalized effective value, so
+	// there is no leftover existence ambiguity.
 	ToolResultMaxTokens int `toml:"tool_result_max_tokens" json:"tool_result_max_tokens" yaml:"tool_result_max_tokens"`
 
-	// MaxDelegationsPerTurn 是一个 Director turn 里能**真正发起**的 delegate_* 次数上限。
-	// **0 = 不限制**（DefaultMaxDelegationsPerTurn，保持既有行为：一个 turn 想委派多少次都行），
-	// 所以"没写这个键"与"显式写 0"同义，不需要键存在性判定（与 tool_result_max_tokens 不同）。
-	// **负数在 validate() 里直接返回 error，不钳成 0** —— 与 tool_result_max_tokens 的"负数
-	// 钳 0"刻意相反，理由写在 validate 的那一段里：0 在这里同样表示"不限制"，把笔误钳成 0
-	// 等于把一次静默的"闸门整体失效"发给用户。
+	// MaxDelegationsPerTurn caps how many delegate_* calls a Director turn may **actually
+	// launch**. **0 = no limit** (DefaultMaxDelegationsPerTurn, keeping the existing behavior:
+	// a turn may delegate as often as it likes), so "key absent" and "explicit 0" mean the same
+	// thing and no key-existence check is needed (unlike tool_result_max_tokens).
+	// **A negative value returns an error directly in validate(), it is not clamped to 0** --
+	// deliberately opposite to tool_result_max_tokens' "clamp negatives to 0"; the reason is
+	// written in that section of validate: 0 also means "no limit" here, so clamping a typo to 0
+	// would silently hand the user a total gate failure.
 	MaxDelegationsPerTurn int `toml:"max_delegations_per_turn" json:"max_delegations_per_turn" yaml:"max_delegations_per_turn"`
 
 	SpeakLang string `toml:"lang"`
@@ -220,14 +230,14 @@ type AgentsLLMConfig struct {
 	Chat        *AgentLLMOverride `toml:"chat,omitempty"`
 	Meta        *AgentLLMOverride `toml:"meta,omitempty"`
 	DevOps      *AgentLLMOverride `toml:"devops,omitempty"`
-	// 第七个 Agent：以前 [agents.llm.browser] 是 undecoded 键、被静默忽略，Browser 只能靠 agents.llm.use_provider 或全局默认换 provider。
+	// The seventh agent: [agents.llm.browser] used to be an undecoded key that was silently ignored, so Browser could only switch provider through agents.llm.use_provider or the global default.
 	Browser *AgentLLMOverride `toml:"browser,omitempty"`
 }
 
 type ToolLLMOverride struct {
 	UseProvider string `toml:"use_provider"`
 
-	// Timeout 是本工具一次 LLM 调用的预算；0 = 没配，由 CogToolTimeout 回落。
+	// Timeout is the budget for one LLM call of this tool; 0 = unset, falls back to CogToolTimeout.
 	Timeout time.Duration `toml:"timeout"`
 }
 
@@ -250,11 +260,13 @@ type AgentsConfig struct {
 type ToolsConfig struct {
 	LLM      ToolsLLMConfig      `toml:"llm"`
 	Deferred DeferredToolsConfig `toml:"deferred"`
-	// PTC 是程序化工具调用（docs/ptc-design.md §14）的开关与预算。
-	// 放在 [tools] 下面而不是顶层：它是工具面的属性，与 [tools.deferred] 同族。
+	// PTC is the switch and budget for Programmatic Tool Calling (docs/ptc-design.md section 14).
+	// It lives under [tools] rather than at top level: it is a property of the tool surface, in
+	// the same family as [tools.deferred].
 	PTC PTCConfig `toml:"ptc"`
-	// Sandbox 是 run_bash / PTC 的 OS 级隔离配置（docs/sandbox-implementation-design.md §7.1）。
-	// 同属工具面：它约束的正是 [tools.deferred]/[tools.ptc] 这两条代码执行面。
+	// Sandbox is the OS-level isolation config for run_bash / PTC
+	// (docs/sandbox-implementation-design.md section 7.1). Also a tool-surface concern: it
+	// constrains exactly the two code-execution surfaces [tools.deferred] and [tools.ptc].
 	Sandbox SandboxConfig `toml:"sandbox"`
 }
 
@@ -269,35 +281,36 @@ type LLMConfig struct {
 
 	CircuitBreakerResetTimeout time.Duration `toml:"circuit_breaker_reset_timeout" json:"circuit_breaker_reset_timeout" yaml:"circuit_breaker_reset_timeout"`
 
-	// EnableFallback 是 provider 级 failover 的总闸门（llm.Client 的 getOrCreateEngine 读它）。
-	// **没有 toml tag**：TOML 键 [llm] enable_fallback 已删除，值由 raw 层根据「任一 provider
-	// 是否配了非空 fallback_providers」推导（raw.go 的 anyFallbackProviders），
-	// 留着 toml tag 只会让人以为还能从 TOML 配。
+	// EnableFallback is the master gate for provider-level failover (llm.Client's
+	// getOrCreateEngine reads it). **No toml tag**: the TOML key [llm] enable_fallback was
+	// removed, and the value is derived by the raw layer from "does any provider have a
+	// non-empty fallback_providers" (anyFallbackProviders in raw.go); keeping a toml tag would
+	// only suggest it can still be configured from TOML.
 	EnableFallback bool `json:"enable_fallback" yaml:"enable_fallback"`
 
 	FallbackMaxRetries int `toml:"fallback_max_retries" json:"fallback_max_retries" yaml:"fallback_max_retries"`
 
-	// 全进程同时在飞的 provider 调用上限（429 是 provider 的全局属性，不是某个引擎的）。**显式写 0 = 不限**，而"没写这个键"解析出来也是 0 —— 判定必须看键的存在性（§11 坑 26）。
+	// Cap on provider calls in flight at once across the whole process (429 is a global provider property, not per engine). **Explicit 0 = unlimited**, yet "key absent" also parses to 0 -- the decision must look at key existence (section 11 pitfall 26).
 	MaxInFlightRequests int `toml:"max_in_flight_requests" json:"max_in_flight_requests" yaml:"max_in_flight_requests"`
 
-	// 流内空闲看门狗：超过这么久没有任何 chunk / SSE 事件就中止请求（<=0 或 <1s 按默认）。**不能关** —— 关掉即"连接被静默丢弃后永久阻塞"。运行期可改。
+	// In-stream idle watchdog: abort the request after this long without any chunk / SSE event (<=0 or <1s falls back to the default). **Cannot be turned off** -- off means "a silently dropped connection blocks forever". Adjustable at runtime.
 	StreamIdleTimeout time.Duration `toml:"stream_idle_timeout" json:"stream_idle_timeout" yaml:"stream_idle_timeout"`
 
-	// 首字节（响应头）超时，落在 http.Transport.ResponseHeaderTimeout 上；<=0 或 <1s 按默认。**改它要重启**（Transport 在引擎构造期建）。
+	// First-byte (response header) timeout, applied to http.Transport.ResponseHeaderTimeout; <=0 or <1s falls back to the default. **Changing it needs a restart** (the Transport is built when the engine is constructed).
 	FirstByteTimeout time.Duration `toml:"first_byte_timeout" json:"first_byte_timeout" yaml:"first_byte_timeout"`
 
-	// 单次尝试的总墙钟上限（外层兜底，看门狗是主力）：**0 = 不限制**，负值/<1s 按 0 处理；流式请留 0（它同样会砍掉健康的长流）。
+	// Total wall-clock cap for a single attempt (outer safety net, the watchdog is the real workhorse): **0 = no limit**, negative/<1s is treated as 0; leave 0 for streaming (it would equally cut off healthy long streams).
 	RetryAttemptTimeout time.Duration `toml:"retry_attempt_timeout" json:"retry_attempt_timeout" yaml:"retry_attempt_timeout"`
 }
 
 type RoutingConfig struct {
-	// Mode 为 "auto"（默认，空值等同 auto）或 "fixed"（关闭路由，沿用各 provider 配置）。
+	// Mode is "auto" (default; empty means auto) or "fixed" (routing off, using each provider's own config).
 	Mode string `toml:"mode"`
-	// Baselines 覆盖各 agent 的角色基线档位，键为 agent 名，值为 "fast"|"balanced"|"high"。
+	// Baselines overrides each agent's role baseline tier; keys are agent names, values are "fast"|"balanced"|"high".
 	Baselines map[string]string `toml:"baselines"`
 }
 
-// IsAuto 报告是否启用自动路由（空 Mode 默认按 auto 处理）。
+// IsAuto reports whether automatic routing is enabled (an empty Mode is treated as auto).
 func (r RoutingConfig) IsAuto() bool {
 	return !strings.EqualFold(strings.TrimSpace(r.Mode), "fixed")
 }
@@ -319,50 +332,57 @@ type Config struct {
 
 	Blackboard BlackboardConfig `toml:"blackboard"`
 
-	// Artifact 是 read_artifact 分页预算（token）；read_max_tokens=0 = 退回旧 rune 行为。
+	// Artifact is the read_artifact paging budget (tokens); read_max_tokens=0 = fall back to the old rune behavior.
 	Artifact ArtifactConfig `toml:"artifact"`
 
-	// Resume 是"停止/继续"（检查点重放）的预算与开关。
+	// Resume is the budget and switch for "stop / continue" (checkpoint replay).
 	Resume ResumeConfig `toml:"resume"`
 
-	// Blueprint 是仓库蓝图（目录级导航 + Repo 提交的散文）的开关与预算。
+	// Blueprint is the switch and budget for the repository blueprint (directory-level navigation + prose submitted by Repo).
 	Blueprint BlueprintConfig `toml:"blueprint"`
 
-	// MCP 是通用 MCP server（含内建 codeseek）的配置面。
+	// MCP is the config surface for generic MCP servers (including the built-in codeseek).
 	MCP MCPConfig `toml:"mcp"`
 
-	// Skills 是用户技能目录与注入预算。
+	// Skills is the user skill directory and the injection budget.
 	Skills SkillsConfig `toml:"skills"`
 
-	// Plasma 是生成式 Agent 编译器（docs/plasma-architecture.md §7.4）的开关与预算。
+	// Plasma is the switch and budget for the generative Agent compiler (docs/plasma-architecture.md section 7.4).
 	Plasma PlasmaConfig `toml:"plasma"`
 
 	EnhancedCommander EnhancedCommanderConfig `toml:"enhanced_commander" json:"enhanced_commander"`
 
 	TUI TUIConfig `toml:"tui"`
 
-	// Telemetry 是 OTel trace 的消息体上报档位（[telemetry] content）。
+	// Telemetry is the message-body reporting level for OTel traces ([telemetry] content).
 	Telemetry TelemetryConfig `toml:"telemetry"`
 }
 
-// TelemetryConfig 对应 [telemetry] 段。
-// Content 的有效值是 "off" | "ref" | "full"；"" = 文件里没写（或写了非法值），
-// 此时落回 env YAGENT_TELEMETRY_CONTENT，再默认 off。
+// TelemetryConfig maps to the [telemetry] section.
+// Content's valid values are "off" | "ref" | "full"; "" = not written in the file (or an invalid
+// value was written), in which case it falls back to the env YAGENT_TELEMETRY_CONTENT, then off.
 type TelemetryConfig struct {
 	Content string `toml:"content"`
 }
 
-// 注意：Config 上的 12 个非导出 presence 字段（*SectionDefined / *KeyDefined）已随
-// raw 解码层（raw.go）一起删除 —— 「这个键写了没有」现在只由 raw 里的指针表达，
-// 值本身在 normalizeConfig 里就已经归一化好，事后读字段不会再歧义。
+// Note: the 12 unexported presence fields on Config (*SectionDefined / *KeyDefined) were deleted
+// together with the raw decode layer (raw.go) -- "was this key written" is now expressed only by
+// pointers in raw, and the value itself is already normalized in normalizeConfig, so reading a
+// field afterwards is unambiguous.
 
-// 已删除的 TOML 路径 → 该改写什么（空串 = 功能已不存在），判据是解码器的 Undecoded()；键名一律小写，且只登记**会出现的最长路径**——父表本身不进 Undecoded()，子键靠向上归并落到父表这一行。
+// Removed TOML path -> what to write instead (empty string = the feature no longer exists),
+// detected via the decoder's Undecoded(); keys are always lowercase, and only the **longest path
+// that will appear** is registered -- the parent table itself never shows up in Undecoded(), so
+// child keys are folded upward onto the parent row.
 //
-// schema v2（[llm] 合并 / [compression] / 大批预算键删除）之后，被删的键分两类：
-//   - 整段搬家或被删掉的父表（global / agents / routing / codeseek / artifact /
-//     enhanced_commander / tools.llm）只登记父表一行，子键靠向上归并命中；
-//   - 仍存在的段里被删掉的键：键太多时登记父表（提示里列出「只剩哪几个键」），
-//     改名类与"有替代写法"的键单独登记，让最长前缀命中给出可操作的改写建议。
+// After schema v2 ([llm] merge / [compression] / mass budget-key removal), removed keys fall
+// into two kinds:
+//   - wholly moved or deleted parent tables (global / agents / routing / codeseek / artifact /
+//     enhanced_commander / tools.llm) register only the parent row, and child keys hit it by
+//     upward folding;
+//   - keys removed from sections that still exist: when there are too many, register the parent
+//     (the hint lists "only these keys are left"); renamed keys and keys with a replacement
+//     spelling get their own entry so the longest-prefix hit yields an actionable suggestion.
 var removedKeyHints = map[string]string{
 	"app.enable_streaming":                       "两个引擎恒走流式，这个键从来没有读者",
 	"keywords.default_path":                      "词典路径固定为 ~/.yagent/keywords.txt 与 <project>/.yagent/keywords.txt",
@@ -380,7 +400,7 @@ var removedKeyHints = map[string]string{
 	"codeseek.knowledge":                         "知识注入/整理机制已整体删除，仓库级知识只走 blueprint",
 	"tui.keybindings.command.toggle_token_panel": "已并入 alt+d：仪表盘折叠时底部 token 面板直接以单行最小化呈现",
 
-	// ── 整段搬家 / 整段删除 ──────────────────────────────────────────────
+	// -- Whole-section moves / whole-section removals ----------------------------------
 	"global":             "provider 配置移到 [llm]（use_provider / timeout / …）与 [llm.providers.<name>]",
 	"agents":             "[agents.llm.<agent>] 改为 [llm.agents] 的 map：director = \"provider\"",
 	"tools.llm":          "改为 [llm.tools] 的 map：deepthinking = \"provider\"（timeout 键已删除）",
@@ -390,7 +410,7 @@ var removedKeyHints = map[string]string{
 	"task_timeout":       "移到 [llm] 的 task_timeout",
 	"enhanced_commander": "改写成 [compression] level = \"off\" | \"soft\" | \"full\"",
 
-	// ── [llm] 里被删掉的韧性键 ───────────────────────────────────────────
+	// -- Resilience keys removed from [llm] --------------------------------------------
 	"llm":                               "use_provider / timeout / max_retries / max_in_flight_requests / stream_idle_timeout / task_timeout / providers / agents / tools / routing / codeseek",
 	"llm.step_retries":                  "已删除：重试策略只剩 max_retries",
 	"llm.circuit_breaker_threshold":     "已删除：熔断器整体移除",
@@ -402,7 +422,7 @@ var removedKeyHints = map[string]string{
 	"llm.providers":                     "[llm.providers.<name>] 只认 model / api_base_url / api_key / api_key_env / temperature / max_tokens / reasoning_effort / api_format / fallback_providers",
 	"llm.codeseek":                      "[llm.codeseek] 只剩 binary_path（mcp_args / request_timeout / ready_timeout 已删除，固定取代码默认值）",
 
-	// ── [agent] 里被删掉的键 ────────────────────────────────────────────
+	// -- Keys removed from [agent] -----------------------------------------------------
 	"agent.full_yolo_mode":           "yolo_mode 改为枚举：off | workspace | full",
 	"agent.director_max_steps":       "改写成 [agent.max_steps] director = 100",
 	"agent.coding_max_steps":         "改写成 [agent.max_steps] coding = 150",
@@ -415,13 +435,13 @@ var removedKeyHints = map[string]string{
 	"agent.max_exit_payload_bytes":   "已删除：退出载荷上限固定取代码默认值",
 	"agent.max_delegations_per_turn": "已删除：一个 turn 内的 delegate_* 次数不再设闸门",
 
-	// ── 改名 / 反义 ────────────────────────────────────────────────────
+	// -- Renames / inversions ----------------------------------------------------------
 	"tools.deferred.disable": "改名 enable（反向）：enable = true 就是以前的 disable = false（缺省 true）",
 	"tools.ptc.enabled":      "改名 enable",
 	"browser.enabled":        "改名 enable",
 	"git_checkpoint.enabled": "改名 enable",
 
-	// ── 仍存在但被删掉大部分键的段：只登记父表，提示里点名"只剩哪几个键" ──
+	// -- Sections that survive but lost most of their keys: register the parent only, and let the hint name "which keys are left" --
 	"tools.deferred": "只剩 enable（旧键 disable 的反义）与 budget_tokens",
 	"tools.ptc":      "只剩 enable（旧键 enabled）与 python；其余键已删除，固定取代码默认值",
 	"browser":        "只剩 enable（旧键 enabled）/ binary_path / chrome_path / mode / cdp_url / dialog_policy / allowed_domains / denied_domains；其余键已删除",
@@ -442,7 +462,7 @@ var removedProviderKeyHints = map[string]string{
 	"context_window": "已删除：上下文窗口由模型目录（models catalog）解析，不再按 provider 配置",
 }
 
-// 命中父表（如整段删掉的 [codeseek.knowledge]）时其子键不再重复报；单独可调用是为了让测试能真的断言"这条键被点名了"——只写进 slog 就没有测试能让它失败。
+// When a parent table is hit (e.g. the wholly removed [codeseek.knowledge]) its child keys are no longer reported; it is separately callable so tests can actually assert "this key was named" -- writing only to slog would leave nothing for a test to fail on.
 func removedKeyReports(md toml.MetaData) []string {
 	reported := make(map[string]bool)
 	var lines []string
@@ -454,8 +474,9 @@ func removedKeyReports(md toml.MetaData) []string {
 		var hint string
 		var path string
 		var ok bool
-		// provider 表里的键单独一张表：[global.llm.providers.<name>.<key>]（旧路径）与
-		// [llm.providers.<name>.<key>]（新路径）之外没有别的层，命中不了就退回通用前缀表。
+		// Provider-table keys have their own table: outside [global.llm.providers.<name>.<key>]
+		// (old path) and [llm.providers.<name>.<key>] (new path) there is no other layer, so a
+		// miss falls back to the generic prefix table.
 		switch {
 		case len(lower) >= 4 && lower[0] == "llm" && lower[1] == "providers":
 			hint, ok = removedProviderKeyHints[lower[3]]
@@ -614,18 +635,19 @@ func LoadFromFile(path string) (*Config, error) {
 	}
 	warnRemovedKeys(md)
 
-	// 解码 → 归一化出完整的 *Config（所有默认值在这一步已经填好，
-	// 后续读取不再需要判断"这个键写了没有"）。
+	// Decode -> normalize into a complete *Config (all defaults are filled in at this step, so
+	// reads afterwards never need to ask "was this key written").
 	cfg := normalizeConfig(raw)
 
-	// 全局单例与配置对象必须同源：各消费方（执行循环深处、TUI、装配层）读的是下面这些
-	// SetGlobalXxx，而不是把 Config 一路穿参数。Section / 键的存在性一律由 raw 结构体
-	// 与指针算出（nil = 没写），类型与签名保持不变。
+	// The global singletons and the config object must share one source: consumers (deep in the
+	// execution loop, the TUI, the assembly layer) read the SetGlobalXxx calls below instead of
+	// threading Config through as a parameter. Section / key existence is always computed from
+	// the raw structs and their pointers (nil = not written); types and signatures stay as they are.
 	SetGlobalBlackboard(cfg.Blackboard, BlackboardPresence{
 		Section:       raw.Blackboard != nil,
 		IndexMaxNotes: raw.Blackboard.indexMaxNotesSet(),
 	})
-	// [artifact] 整节已删除：永远走整表缺省（预算固定取 DefaultArtifactConfig）。
+	// The whole [artifact] section was removed: it always uses the table default (the budget is fixed to DefaultArtifactConfig).
 	SetGlobalArtifact(cfg.Artifact, ArtifactPresence{})
 	SetGlobalResume(cfg.Resume, ResumePresence{
 		Section: raw.Resume != nil,
@@ -644,30 +666,34 @@ func LoadFromFile(path string) (*Config, error) {
 		Section: raw.Skills != nil,
 		Enable:  raw.Skills.enableSet(),
 	})
-	// 归一化会拒收非法时长与非法 grade：错误必须传出去，否则拼错的 auto_delegate_min_grade 会静默变成默认档。
+	// Normalization rejects invalid durations and invalid grades: the error must be propagated, otherwise a misspelled auto_delegate_min_grade would silently become the default tier.
 	if err := SetGlobalPlasma(cfg.Plasma, PlasmaPresence{
 		Section: raw.Plasma != nil,
 		Enable:  raw.Plasma.enableSet(),
 	}); err != nil {
 		return nil, fmt.Errorf("config validation failed: %w", err)
 	}
-	// [tools.ptc] 必须在**这里**灌：schematic/工具面装配（internal/tools 的 NewSurface 与
-	// WorkspaceGuard）并不经过 internal/llm 的加载路径，只靠那条路径会让 enabled 恒为 false。
+	// [tools.ptc] must be loaded **here**: the schematic / tool-surface assembly (NewSurface and
+	// WorkspaceGuard in internal/tools) does not go through internal/llm's loading path, and that
+	// path alone would leave enabled permanently false.
 	SetGlobalPTC(cfg.Tools.PTC, PTCPresence{})
-	// [tools.sandbox] 同理必须在**这里**灌：run_bash 与 PTC 的 spawn 都发生在装配层，
-	// 它们不经过 internal/llm 的加载路径，只靠那条路径会让 enabled 恒为 false（全局缺省）。
-	// presence 由 raw 层的三层指针算出：只有显式写了 enabled 才承认传入值。
+	// [tools.sandbox] likewise must be loaded **here**: the spawns from run_bash and PTC both
+	// happen in the assembly layer, which does not go through internal/llm's loading path; that
+	// path alone would leave enabled permanently false (the global default). presence is computed
+	// from the raw layer's three-level pointers: only an explicitly written enabled is honored.
 	SetGlobalSandbox(cfg.Tools.Sandbox, SandboxPresence{Enabled: raw.sandboxEnabledSet()})
 	SetGlobalDeferredTools(cfg.Tools.Deferred)
-	// 三个超时旋钮同样在这里灌一次：LoadFromFile 是所有加载路径（CLI / TUI / HTTP）的
-	// 共同入口，值本身已在 normalize 里归一化成正数（SetGlobal* 拒收非正值）。
+	// The three timeout knobs are loaded here too, once: LoadFromFile is the common entry point
+	// of every loading path (CLI / TUI / HTTP), and the values are already normalized to positive
+	// numbers in normalize (SetGlobal* rejects non-positive values).
 	SetGlobalLLMTimeout(cfg.LLM.Timeout)
 	SetGlobalStreamIdleTimeout(cfg.LLM.StreamIdleTimeout)
 	SetGlobalFirstByteTimeout(cfg.LLM.FirstByteTimeout)
-	// [telemetry] content：trace 的消息体上报档位。显式写了合法值 → 盖过 env
-	// YAGENT_TELEMETRY_CONTENT；没写（或写了非法值，normalize 已置 ""）→ 清掉覆盖回落
-	// 到 env / 默认 off。只能走运行期 override 原子，不能用 telemetry.Init 重建 state
-	// （那会 flush 并停掉旧 store/exporter）。
+	// [telemetry] content: the message-body reporting level for traces. An explicit valid value
+	// -> overrides the env YAGENT_TELEMETRY_CONTENT; absent (or invalid, normalize has set "")
+	// -> clear the override and fall back to env / the off default. Only the runtime override
+	// atomic may be used, never rebuilding state with telemetry.Init (that flushes and stops the
+	// old store/exporter).
 	if m, ok := telemetry.ParseContentMode(cfg.Telemetry.Content); ok {
 		telemetry.SetContentMode(m)
 	} else {
@@ -703,12 +729,12 @@ func (c *Config) validate() error {
 		return fmt.Errorf("no providers configured in LLM section")
 	}
 
-	// MCP server 的名字要进工具名前缀（mcp__<name>__<tool>），拼错一个字符的后果是"工具名对不上"而不是报错，所以在这里拒收、不能等到装配期。
+	// An MCP server's name goes into the tool name prefix (mcp__<name>__<tool>); a one-character typo yields "the tool name does not match" rather than an error, so reject it here and not at assembly time.
 	if err := validateMCPServers(c.MCP); err != nil {
 		return err
 	}
 
-	// api_key_env 在唯一一处展开成 APIKey，之后无需区分来源；生效 provider 缺变量 = 启动失败（点名变量名），其它 provider 只告警。
+	// api_key_env is expanded into APIKey in exactly one place, after which the source no longer matters; a missing variable on the effective provider = startup failure (naming the variable), on other providers it only warns.
 	providerNames := make([]string, 0, len(c.Global.LLM.Providers))
 	for name := range c.Global.LLM.Providers {
 		providerNames = append(providerNames, name)
@@ -724,7 +750,7 @@ func (c *Config) validate() error {
 				"provider", name, "error", err)
 			continue
 		}
-		// map 的值是拷贝，展开结果必须写回去，否则后面的 GetProvider 拿到的还是空 key。
+		// Map values are copies, so the expanded result must be written back; otherwise GetProvider later still sees an empty key.
 		c.Global.LLM.Providers[name] = p
 	}
 
@@ -737,7 +763,7 @@ func (c *Config) validate() error {
 		return fmt.Errorf("model must be specified for provider '%s'", effectiveProvider)
 	}
 
-	// api_key/api_base_url 对所有 provider 一视同仁（无 Bedrock 豁免，§11 坑 14）；这里绝不能提前 return —— 下面是缺省值归一化，提前返回会让 max steps、[browser] 缺省、TUI 键位全停在零值。
+	// api_key/api_base_url are treated the same for every provider (no Bedrock exemption, section 11 pitfall 14); never return early here -- default normalization follows, and an early return would leave max steps, [browser] defaults and the TUI keybindings stuck at zero values.
 	if activeProvider.APIKey == "" {
 		return fmt.Errorf("api_key must be specified for provider '%s' (or point api_key_env at an environment variable) — every provider needs a base_url + key; there is no Bedrock-specific client here", effectiveProvider)
 	}
@@ -772,12 +798,13 @@ func (c *Config) validate() error {
 	if c.Agent.DelegateIdleTimeout < 0 {
 		c.Agent.DelegateIdleTimeout = 0
 	}
-	// delegate_total_timeout 三态：0/未配 → 回填 DefaultDelegateTotalTimeout(20m)；
-	// 负值 → **显式禁用总上限**（原样保留，运行侧 agents.NewDirectorAgent 折成 0 = 不限）；
-	// 正数 → 用配置值。
+	// delegate_total_timeout has three states: 0/unset -> fill in DefaultDelegateTotalTimeout(20m);
+	// negative -> **explicitly disable the total cap** (kept as is; agents.NewDirectorAgent folds
+	// it to 0 = no limit); positive -> use the configured value.
 	//
-	// 负值不许再钳成 0（P1-B 之前是钳 0 的）：0 现在有"取默认 20m"的语义，钳成 0 既会
-	// 静默给"我要无限等"的人加上一个 20m 上限，也让"没配"与"显式禁用"再也分不开。
+	// A negative value must not be clamped to 0 any more (it was before P1-B): 0 now means "use
+	// the 20m default", so clamping would silently put a 20m cap on someone asking to wait
+	// forever and would also make "unset" and "explicitly disabled" indistinguishable.
 	switch {
 	case c.Agent.DelegateTotalTimeout < 0:
 		slog.Warn("delegate_total_timeout 为负：显式禁用委派总上限（委派将无限等待，只剩空闲看门狗兜底）",
@@ -786,36 +813,44 @@ func (c *Config) validate() error {
 	case c.Agent.DelegateTotalTimeout == 0:
 		c.Agent.DelegateTotalTimeout = DefaultDelegateTotalTimeout
 	}
-	// delegate_queue_timeout 的 0 有语义（取默认 10m，见 agents.NormalizeDelegateQueueTimeout），
-	// 负数没有：按"没配"处理并留一条 warn，别让它变成一个当场到期的排队上限。
+	// delegate_queue_timeout's 0 has meaning (use the 10m default, see
+	// agents.NormalizeDelegateQueueTimeout); a negative value has none: treat it as "unset" with
+	// a warning, lest it turn into a queue cap that expires immediately.
 	if c.Agent.DelegateQueueTimeout < 0 {
 		slog.Warn("delegate_queue_timeout 为负，按未配置处理（取默认 10m）",
 			"delegate_queue_timeout", c.Agent.DelegateQueueTimeout)
 		c.Agent.DelegateQueueTimeout = 0
 	}
-	// agent_exit 载荷上限：负数按"没配"处理（0 由 agents.NormalizeMaxExitPayloadBytes 折成默认 32 KiB）。
-	// 不做向上钳制：32 KiB 是默认值而不是安全上限，调大是显式选择。
+	// agent_exit payload cap: a negative value is treated as "unset" (0 is folded to the 32 KiB
+	// default by agents.NormalizeMaxExitPayloadBytes). No upper clamp: 32 KiB is a default, not a
+	// safety limit, and raising it is an explicit choice.
 	if c.Agent.MaxExitPayloadBytes < 0 {
 		slog.Warn("max_exit_payload_bytes 为负，按未配置处理（取默认 32768）",
 			"max_exit_payload_bytes", c.Agent.MaxExitPayloadBytes)
 		c.Agent.MaxExitPayloadBytes = 0
 	}
-	// tool_result_max_tokens 的 0 有语义（不限制），缺省值 4000 已在 normalizeConfig 里填好
-	// （「没写这个键」= raw 指针 nil → DefaultToolResultMaxTokens），所以这里只剩脏值钳制。
+	// tool_result_max_tokens' 0 has meaning (no limit), and the 4000 default is already filled in
+	// by normalizeConfig ("key absent" = raw pointer nil -> DefaultToolResultMaxTokens), so only
+	// dirty-value clamping is left here.
 	if c.Agent.ToolResultMaxTokens < 0 {
 		slog.Warn("tool_result_max_tokens 为负，按 0（不限制）处理",
 			"tool_result_max_tokens", c.Agent.ToolResultMaxTokens,
 			"hint", "删掉该键取默认 4000，或显式写 0 表示不做写入侧预算")
 		c.Agent.ToolResultMaxTokens = 0
 	}
-	// max_delegations_per_turn 的负数**拒收**（返回 error），与紧邻的 tool_result_max_tokens
-	// 的"负数钳成 0 并告警"刻意不同，不是漏了归一化：
-	//   - 两个键的 0 都表示"不限制"，但 tool_result_max_tokens 还有 DefaultToolResultMaxTokens(4000)
-	//     这个"程序保证默认值"兜底，钳成 0 只是退回一个显式存在的旧行为；
-	//   - max_delegations_per_turn 是**唯一**能收口"一个 turn 无限委派"的预算，没有任何默认
-	//     闸门（默认就是 0 = 不限）。把 -1 静默钳成 0，等于把一次配置笔误变成"限额整体失效"
-	//     且不留任何信号 —— 那正是这个键要消灭的形态（现场一个 turn 委派了 13 次）。
-	// 报错要求用户在"删掉键（=不限）"与"写正数"之间做一次显式选择。
+	// max_delegations_per_turn **rejects** a negative value (returns an error), deliberately
+	// unlike the neighboring tool_result_max_tokens' "clamp negatives to 0 and warn"; this is not a
+	// missing normalization:
+	//   - both keys' 0 means "no limit", but tool_result_max_tokens still has
+	//     DefaultToolResultMaxTokens(4000) as a code-guaranteed default, so clamping to 0 only
+	//     falls back to an existing, explicit behavior;
+	//   - max_delegations_per_turn is the **only** budget that closes out "unlimited delegation in
+	//     one turn" and has no default gate at all (the default is 0 = no limit). Silently
+	//     clamping -1 to 0 turns one config typo into a total gate failure with no signal at all
+	//     -- exactly the shape this key exists to eliminate (a live incident delegated 13 times in
+	//     one turn).
+	// The error asks the user to make an explicit choice between "delete the key (= no limit)"
+	// and "write a positive number".
 	if c.Agent.MaxDelegationsPerTurn < 0 {
 		return fmt.Errorf("[agent] max_delegations_per_turn must be >= 0 (0 = unlimited, i.e. the old behaviour), got %d",
 			c.Agent.MaxDelegationsPerTurn)
@@ -826,10 +861,12 @@ func (c *Config) validate() error {
 			"llm_timeout", c.LLM.Timeout,
 		)
 	}
-	// 总上限小于派生 idle 时告警（只告警不改值：把用户写的数悄悄改掉，事后没人说得清
-	// 生效的到底是哪一个）。注意上面刚回填的默认 20m 也走这条判据：默认 llm timeout 10m
-	// → 派生 idle 15m < 20m 不告警；一旦 [llm] timeout > 15m（派生 idle > 20m）就会告警，
-	// 那时确实该由用户显式把 delegate_total_timeout 调大 —— 提示里已经带了两个数。
+	// Warn when the total cap is smaller than the derived idle timeout (warn only, never change
+	// the value: silently rewriting a user's number makes it impossible to tell afterwards which
+	// one took effect). Note the 20m default just filled in above goes through this same rule: the
+	// default llm timeout of 10m -> derived idle 15m < 20m, no warning; once [llm] timeout > 15m
+	// (derived idle > 20m) it warns, and then the user really should raise delegate_total_timeout
+	// explicitly -- the message already carries both numbers.
 	if c.Agent.DelegateTotalTimeout > 0 {
 		idleThreshold := c.Agent.DelegateIdleTimeout
 		if idleThreshold == 0 {
@@ -842,14 +879,14 @@ func (c *Config) validate() error {
 			)
 		}
 	}
-	// [tools.llm.<slot>.timeout] 的负时长按"没配"处理（会让 ctx 当场过期）；归一化与看门狗告警只做在真正消费该字段的 cogToolSlots 上（CogToolTimeout 是唯一解析点）。
+	// A negative [tools.llm.<slot>.timeout] is treated as "unset" (it would expire the ctx on the spot); normalization and the watchdog warning happen only in cogToolSlots, the actual consumer of the field (CogToolTimeout is the single parse point).
 	for _, slot := range cogToolSlots {
 		if override := c.getToolOverride(slot); override != nil && override.Timeout < 0 {
 			slog.Warn("[tools.llm] 的 timeout 为负，按未配置处理", "tool", slot, "timeout", override.Timeout)
 			override.Timeout = 0
 		}
 	}
-	// thinking / micro_agent 也接受 timeout 键但不读它（预算来自外层 ctx）：设了就是静默无效，点名说出来。
+	// thinking / micro_agent also accept a timeout key but never read it (the budget comes from the outer ctx): setting it is silently ineffective, so name it explicitly.
 	if override := c.Tools.LLM.Thinking; override != nil && override.Timeout != 0 {
 		slog.Warn("[tools.llm.thinking].timeout 无效：thinking 不发起 LLM 调用", "timeout", override.Timeout)
 	}
@@ -862,7 +899,7 @@ func (c *Config) validate() error {
 			if override == nil || override.Timeout <= c.Agent.DelegateIdleTimeout {
 				continue
 			}
-			// 执行期有 activity 心跳所以 idle 不会判死，真正先到的是不可续期的 delegate_total_timeout。
+			// Execution sends activity heartbeats so idle will not kill it; what actually arrives first is the non-renewable delegate_total_timeout.
 			slog.Warn("认知工具的 LLM 预算大于 delegate_idle_timeout：idle 看门狗已被心跳续期，但 delegate_total_timeout 不会被续期，委派可能在工具跑完前被总上限杀掉",
 				"tool", slot, "timeout", override.Timeout,
 				"delegate_idle_timeout", c.Agent.DelegateIdleTimeout,
@@ -881,8 +918,9 @@ func (c *Config) validate() error {
 	if c.LLM.MaxRetries == 0 {
 		c.LLM.MaxRetries = llmDefaults.MaxRetries
 	}
-	// max_in_flight_requests 的 0 有语义（"不限"），缺省 8 已在 normalizeConfig 里填好
-	// （「没写这个键」= raw 指针 nil）；负数没有语义，按"没写"处理。
+	// max_in_flight_requests' 0 has meaning ("unlimited") and the default 8 is already filled in
+	// by normalizeConfig ("key absent" = raw pointer nil); a negative value has no meaning, so
+	// treat it as absent.
 	if c.LLM.MaxInFlightRequests < 0 {
 		c.LLM.MaxInFlightRequests = llmDefaults.MaxInFlightRequests
 	}
@@ -897,8 +935,9 @@ func (c *Config) validate() error {
 	if c.EnhancedCommander.ToolResultKeepTokens == 0 {
 		c.EnhancedCommander.ToolResultKeepTokens = 200
 	}
-	// 两个压缩开关已由 [compression] level 在 normalizeConfig 里折算成布尔（缺省 full =
-	// 两个都开），所以这里只剩一条可观测性告警 —— 别让"压缩为什么没生效"变成事后猜谜。
+	// The two compression switches have already been folded into booleans by [compression] level
+	// in normalizeConfig (default full = both on), so only an observability warning remains here
+	// -- do not let "why did compression not take effect" become a guessing game afterwards.
 	if !c.EnhancedCommander.EnableContextCompression {
 		slog.Warn("主动上下文压缩已禁用（[compression] level = \"off\"），仅保留超限兜底",
 			"key", "compression.level",
@@ -917,8 +956,9 @@ func (c *Config) validate() error {
 		c.Browser.CommandTimeout = c.Browser.CDPTimeout + 10*time.Second
 	}
 
-	// 整段默认值已在 normalizeConfig 里填好，bool 一律尊重用户的零值；这里只兜两个前缀
-	// （空的 agent_branch_prefix 会拼出 "/<session>" 这种坏分支名）。
+	// The section defaults are already filled in by normalizeConfig and booleans always respect
+	// the user's zero value; only the two prefixes are covered here (an empty agent_branch_prefix
+	// would produce a broken branch name like "/<session>").
 	gitCfgDefaults := DefaultGitCheckpointConfig()
 	if c.GitCheckpoint.AgentBranchPrefix == "" {
 		c.GitCheckpoint.AgentBranchPrefix = gitCfgDefaults.AgentBranchPrefix
@@ -1028,38 +1068,45 @@ func (c *Config) validate() error {
 }
 
 type EnhancedCommanderConfig struct {
-	// 对应新 schema 的 [compression] level（off | soft | full，缺省 full）：
-	//   full  → (EnableContextCompression=true,  EnableUltimateCompression=true)
-	//   soft  → (true,  false)
-	//   off   → (false, false)
-	// 两个布尔由 normalizeConfig 折算好，读字段就是读生效值，不再需要存在性标记。
+	// Mirrors the new schema's [compression] level (off | soft | full, default full):
+	//   full  -> (EnableContextCompression=true,  EnableUltimateCompression=true)
+	//   soft  -> (true,  false)
+	//   off   -> (false, false)
+	// Both booleans are folded by normalizeConfig, so reading the field reads the effective value
+	// and no existence marker is needed any more.
 	EnableContextCompression bool `toml:"enable_context_compression" json:"enable_context_compression"`
 
-	// 以下两个键在 [compression] 段里（与 level 同段，raw 层就地解码；0 或没写 = "取代码默认"）：
-	// 0 时阈值由 compression.ResolveThresholdInfo 按模型目录窗口解析，
-	// ToolResultKeepTokens 由 validate 回填 200。这两项在 alt+m 模型设置面板的 compression 行设置
-	// （留空 = 删键 = 取代码默认，保存后下次启动生效）。
+	// The two keys below live in the [compression] section (same section as level, decoded in
+	// place by the raw layer; 0 or absent = "use the code default"): at 0 the threshold is
+	// resolved by compression.ResolveThresholdInfo from the model catalog window, and
+	// ToolResultKeepTokens is backfilled with 200 by validate. Both are set in the compression row
+	// of the alt+m model settings panel (blank = delete the key = use the code default; takes
+	// effect on the next start after saving).
 	ContextCompressionThreshold int `toml:"context_compression_threshold" json:"context_compression_threshold"`
 
 	ToolResultKeepTokens int `toml:"tool_result_keep_tokens" json:"tool_result_keep_tokens"`
 
-	// EnableUltimateCompression 是第三档（终极压缩）开关；它不保留数量上限，
-	// 默认保留全部 Thought & Plan 块（超预算时由 ApplyUltimate 的循环保护递减）。
+	// EnableUltimateCompression is the third tier (ultimate compression) switch; it keeps no
+	// count cap and by default retains every Thought & Plan block (over budget, ApplyUltimate's
+	// loop guard trims them down).
 	EnableUltimateCompression bool `toml:"enable_ultimate_compression" json:"enable_ultimate_compression"`
 
-	// compressionLevelDefined 记录 [compression] level 是否已经被 normalizeCompression 折算成
-	// 上面两个布尔。未导出：它不是一个可配置项，只是存在性标记（BurntSushi/toml 忽略未导出字段）。
+	// compressionLevelDefined records whether [compression] level has already been folded into the
+	// two booleans above by normalizeCompression. Unexported: it is not a configurable item, just an
+	// existence marker (BurntSushi/toml ignores unexported fields).
 	//
-	// 为什么还需要它：零值 false 分不出"整段 [compression] 都没写（缺省 full）"与
-	// `level = "off"`。没走 LoadFromFile 的路径（直接构造 EnhancedCommanderConfig 的装配点、
-	// 测试夹具）只有零值，必须按缺省 full 解释 —— 与重构前 enable_context_compression
-	// 缺省为开是同一条语义。
+	// Why it is still needed: the false zero value cannot tell "the whole [compression] section is
+	// absent (default full)" from `level = "off"`. Paths that never went through LoadFromFile
+	// (assembly points that construct EnhancedCommanderConfig directly, test fixtures) only have
+	// the zero value and must be read as the full default -- the same semantics as
+	// enable_context_compression defaulting to on before the refactor.
 	compressionLevelDefined bool
 }
 
-// ContextCompressionEnabled 是主动上下文压缩总开关的**唯一**读取口径：
-// 经过归一化的配置读 [compression] level 折算出的布尔；没经过归一化的零值
-// （compressionLevelDefined=false）按缺省 level = "full" → 启用。
+// ContextCompressionEnabled is the **single** read path for the proactive context compression
+// master switch: a normalized config reads the boolean folded from [compression] level; an
+// unnormalized zero value (compressionLevelDefined=false) is read as the default level = "full"
+// -> enabled.
 func (e EnhancedCommanderConfig) ContextCompressionEnabled() bool {
 	if !e.compressionLevelDefined {
 		return true
@@ -1067,8 +1114,8 @@ func (e EnhancedCommanderConfig) ContextCompressionEnabled() bool {
 	return e.EnableContextCompression
 }
 
-// ContextCompressionExplicitlyDisabled 报告配置里是否把主动压缩关掉了
-// （诊断用：把"用户主动关掉"与"缺省启用"分开记）。
+// ContextCompressionExplicitlyDisabled reports whether the config turned proactive compression
+// off (for diagnostics: to record "the user turned it off" separately from "enabled by default").
 func (e EnhancedCommanderConfig) ContextCompressionExplicitlyDisabled() bool {
 	return e.compressionLevelDefined && !e.EnableContextCompression
 }
@@ -1077,40 +1124,40 @@ type CodeSeekConfig struct {
 	BinaryPath     string   `toml:"binary_path"`
 	MCPArgs        []string `toml:"mcp_args"`
 	RequestTimeout int      `toml:"request_timeout"`
-	// ReadyTimeout 是**单次** initialize 握手的预算（秒，≤0 → mcp 包 120s 兜底）：冷启动建索引要几分钟，用请求上限 request_timeout 去等会把健康的 server 判成握手失败。
+	// ReadyTimeout is the budget for the **single** initialize handshake (seconds, <=0 -> the mcp package falls back to 120s): building the index on a cold start takes minutes, and waiting with the request cap request_timeout would declare a healthy server a handshake failure.
 	ReadyTimeout int `toml:"ready_timeout"`
 }
 
-// 上游内部 CDP 超时必须覆盖最长 wait（browser_wait 上限 60s），外层单次调用超时又要比它更大，否则抢在内层之前把进程杀掉，模型只看到"命令超时"。
+// The upstream internal CDP timeout must cover the longest wait (browser_wait caps at 60s), and the outer single-call timeout must be larger still; otherwise it kills the process before the inner one fires and the model only sees "command timed out".
 const (
 	MinBrowserCDPTimeout     = 65 * time.Second
 	MinBrowserCommandTimeout = 75 * time.Second
 )
 
-// Go 侧不直接讲 CDP：所有浏览器动作都是 exec 一次外部 browser-control CLI 子命令。
+// The Go side does not speak CDP directly: every browser action execs one external browser-control CLI subcommand.
 type BrowserConfig struct {
 	Enabled bool `toml:"enabled"`
 
-	// BinaryPath 为空时按 ~/.yagent/bin/browser-control → $PATH 依次查找。
+	// When BinaryPath is empty, look it up as ~/.yagent/bin/browser-control, then $PATH.
 	BinaryPath string `toml:"binary_path"`
-	// ChromePath 透传给 BROWSER_CONTROL_CHROME；为空则由 CLI 自动探测 Chrome/Chromium。
+	// ChromePath is passed through as BROWSER_CONTROL_CHROME; when empty the CLI auto-detects Chrome/Chromium.
 	ChromePath string `toml:"chrome_path"`
 
-	// Mode: headless | headful | attach。attach 表示只连 CDPURL，不启动浏览器。
+	// Mode: headless | headful | attach. attach means connecting to CDPURL only, without starting a browser.
 	Mode string `toml:"mode"`
-	// CDPURL 是 attach 模式要连的端点，如 http://127.0.0.1:9222。
+	// CDPURL is the endpoint attach mode connects to, e.g. http://127.0.0.1:9222.
 	CDPURL string `toml:"cdp_url"`
-	// 自启端口起点，递增找空闲；刻意避开 9222/9223：上游在没有任何 CDP 环境变量时会硬扫这两个端口，会串到别的浏览器实例上。
+	// Starting port for self-started instances, incremented to find a free one; deliberately avoids 9222/9223: with no CDP env var set, upstream hard-scans those two ports and would cross over to another browser instance.
 	CDPPortBase int `toml:"cdp_port_base"`
 
-	CDPTimeout     time.Duration `toml:"cdp_timeout"`     // → BROWSER_CONTROL_TIMEOUT（上游默认仅 15s）
-	CommandTimeout time.Duration `toml:"command_timeout"` // 单次 CLI 调用上限
+	CDPTimeout     time.Duration `toml:"cdp_timeout"`     // -> BROWSER_CONTROL_TIMEOUT (upstream defaults to only 15s)
+	CommandTimeout time.Duration `toml:"command_timeout"` // cap for a single CLI call
 
-	IdleTTL   time.Duration `toml:"idle_ttl"`   // 空闲超过它就关掉我们自己启动的 Chrome
-	MaxChrome int           `toml:"max_chrome"` // 进程内 Chrome 实例上限
+	IdleTTL   time.Duration `toml:"idle_ttl"`   // shut down the Chrome we started once idle for this long
+	MaxChrome int           `toml:"max_chrome"` // cap on in-process Chrome instances
 
-	WorkspaceRoot string        `toml:"workspace_root"` // 空 → ~/.yagent/data/browser
-	WorkspaceTTL  time.Duration `toml:"workspace_ttl"`  // 过期工作区清理
+	WorkspaceRoot string        `toml:"workspace_root"` // empty -> ~/.yagent/data/browser
+	WorkspaceTTL  time.Duration `toml:"workspace_ttl"`  // stale workspace cleanup
 
 	MaxOutputBytes int    `toml:"max_output_bytes"`
 	DialogPolicy   string `toml:"dialog_policy"` // accept | dismiss | ask
@@ -1155,7 +1202,7 @@ func (b *BrowserConfig) applyDefaults() {
 	}
 }
 
-// [browser] 整表缺省时的取值；cdp_timeout/command_timeout 取的是执行层保底下限（65s/75s），因为上游 CDP 超时必须覆盖最长 wait（60s），而外层判定要比内层晚。
+// Values used when the whole [browser] table is absent; cdp_timeout/command_timeout take the execution layer's floor (65s/75s), because the upstream CDP timeout must cover the longest wait (60s) and the outer decision has to come later than the inner one.
 func DefaultBrowserConfig() BrowserConfig {
 	return BrowserConfig{
 		Enabled:        true,
