@@ -1359,7 +1359,7 @@
   },
   {
     "name": "ptc_help",
-    "description": "Read the PTC type stub (ptc.pyi) that tells you which tools a script may call back and which fields their results have, or the input/output schema of one tool, or the scripts that already exist in this project. No topic returns the whole ptc.pyi stub plus the callable tool names — keep it in context, it is what tells you whether read_file returns `content` or `text`. topic=\"<tool name>\" returns that tool's parameters and output schema. topic=\"scripts\" returns the existing scripts with line count, sha256 and last check/run status.",
+    "description": "See what a script can do: no topic returns the ptc.pyi type stub plus the callable tool names (read-only evidence tools only — read_file, list_dir, print_dir_tree, search_by_regex, semantic_search); topic=\"<tool name>\" returns that tool's input/output schema; topic=\"scripts\" lists the scripts that already exist. Keep the stub in context: it is what tells you whether read_file returns content or text.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1373,7 +1373,7 @@
   },
   {
     "name": "ptc_write",
-    "description": "Create a PTC script in this project's script directory. Refused when a script of that name already exists unless overwrite=true — to change an existing script use ptc_edit instead (it takes base_sha256 and edits by unique find/replace). The script is statically checked on write, so the response is {ok, name, path, sha256, lines, check:{ok, diagnostics[], elided}}. Fix every diagnostic before calling ptc_run.",
+    "description": "Write an aggregation script: collapse N read-only calls into one context hit. code is full Python source — name the entry function and call emit(value) for what comes back. Statically checked on write, returning {ok, name, path, sha256, lines, check}; fix every diagnostic before calling ptc_run. An existing script is not overwritten unless overwrite=true — use ptc_edit to change one you wrote.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1398,7 +1398,7 @@
   },
   {
     "name": "ptc_edit",
-    "description": "Rewrite an existing PTC script with a batch of unique find/replace edits. Each find must match exactly once in the script or the whole batch is rejected and nothing is written. base_sha256 is the sha256 returned by ptc_read / ptc_write / ptc_edit: if it no longer matches the file the edit is refused as stale — re-read the script and redo the edit against the current text. Returns {ok, applied, diff, sha256, lines, check}.",
+    "description": "Fix an existing script in place: the read→edit→check→run loop. Every find must match the script exactly once or the whole batch is refused and nothing is written. base_sha256 is the optimistic lock from ptc_read / ptc_write / ptc_edit; a stale one is refused, so re-read and redo the edit against the current text. Returns {ok, applied, diff, sha256, lines, check}.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1441,7 +1441,7 @@
   },
   {
     "name": "ptc_read",
-    "description": "Read a PTC script back with line numbers (\"<n>\\t<line>\") plus the sha256 to pass as base_sha256 to ptc_edit and the total_lines. Use it after an edit was refused or whenever you need the current text of a script.",
+    "description": "Read a script back: numbered lines (\"<n>\\t<line>\") plus the sha256 that ptc_edit wants as base_sha256 and the total_lines. Use it whenever you need the current text, or after an edit was refused as stale.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1465,7 +1465,7 @@
   },
   {
     "name": "ptc_check",
-    "description": "Statically check a PTC script without running it. Returns {ok, sha256, diagnostics[], elided}; each diagnostic carries kind, message, line, col and hint. Results are cached by script content, manifest hash and validator version, so re-checking an unchanged script costs nothing. Fix every diagnostic before calling ptc_run.",
+    "description": "Statically check a script before running it, at zero cost: results are cached by script content, manifest hash and validator version. Returns {ok, sha256, diagnostics[], elided}; each diagnostic carries kind, message, line, col and hint. Fix every diagnostic before calling ptc_run.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1481,7 +1481,7 @@
   },
   {
     "name": "ptc_run",
-    "description": "Run a PTC script in a child process after checking it (the check is skipped when the cache is fresh). entry names the zero-argument function to call (default main); args is exposed to the script as the read-only ARGS mapping. The script reports results with emit(value): only emitted values come back to you, intermediate tool results stay out of your context. Returns {ok, emitted, stats:{tool_calls, distinct_tools, wall_ms}, truncated}, plus error and diagnostics on failure. Requires user authorization.",
+    "description": "Run a PTC script in a child process and get back only what it emits: the script's own tool calls never enter your context. Prefer it when the same read-only call would repeat 3+ times, when work aggregates across many files, or when one direct result would hit the 4000-token truncation. entry picks the function, args arrives as ARGS. Returns {ok, emitted, stats:{tool_calls, distinct_tools, wall_ms}, truncated}, plus error and diagnostics on failure. Unchecked scripts do not run; requires user authorization.",
     "parameters": {
       "type": "object",
       "properties": {

@@ -118,8 +118,28 @@ func recordPTCRunStats(res ptc.RunResult) {
 
 // ---------- 六个工具 ----------
 
-// help 实现 ptc_help：无参 → ptc.pyi 存根 + 可回调工具名；topic=<工具名> → 该工具的
-// input/output schema；topic="scripts" → 现有脚本列表（实时读盘，§4.4）。
+// ptcHelpGuide 是 ptc_help 无 topic 时附在存根之前的引导语（模型唯一的自助入口）。
+//
+// 三条纪律：
+//   - 只放"什么时候用 / 什么时候不用 / 去哪查"，不放参数说明 —— 参数已经写在 ptc_help
+//     自己的 schema 与六段工具描述里，再重复一遍等于每次请求多付一遍 token；
+//   - 与 system prompt 里的条件注入段（internal/agents/ptc_guidance.md，只对
+//     coding/repo 画像注入）讲同一套阈值（≥3 次同种只读调用、4000 token 截断）与同一份
+//     "脚本调不到"清单，但更短、更偏"查什么 / 怎么查"。两处措辞一致不矛盾；
+//   - 存根本体（ptc.RenderStub）保持干净可复制：引导语走独立字段，不拼进 stub 正文。
+//     JSON 序列化按 key 排序，"guide" 天然排在 "stub" 之前，模型先读引导再读存根。
+const ptcHelpGuide = `PTC in one screen: the script's own tool calls never enter your context — only the value you pass to emit(value) comes back.
+Use PTC when: the same read-only call would repeat 3+ times; the work aggregates across many files; or one direct
+result would hit the 4000-token tool-result truncation and you only need a summary.
+Do NOT use PTC when: one or two calls settle the question; or the work needs a tool a script cannot call —
+anything that writes (create_file, search_replace_in_file, rename_file, delete_file), run_bash, browser_*,
+delegate_*, use_skill, agent_exit. Scripts reach read-only evidence tools only.
+Look anything up here: topic="<tool name>" → that tool's input/output schema; topic="scripts" → the scripts that already exist.
+The stub below is what the script may import: call emit(value), read ARGS, catch ToolError.`
+
+// help 实现 ptc_help：无参 → guide 引导语 + ptc.pyi 存根 + 可回调工具名；
+// topic=<工具名> → 该工具的 input/output schema；topic="scripts" → 现有脚本列表
+// （实时读盘，§4.4）。
 func (t *ptcTools) help(_ context.Context, params map[string]interface{}) (interface{}, error) {
 	m := t.manifest()
 	topic, _ := ptcStringParam(params, "topic")
@@ -132,7 +152,13 @@ func (t *ptcTools) help(_ context.Context, params map[string]interface{}) (inter
 			// manifest 为空时也要给 []，不是 null：模型读的是 JSON，null 会被它当字符串处理。
 			names = []string{}
 		}
-		return map[string]interface{}{"stub": ptc.RenderStub(m), "tools": names}, nil
+		// 三个字段：guide 是决策信息（见 ptcHelpGuide），stub 是照抄用的类型存根，
+		// tools 是本项目此刻真正可回调的名字（存根与它是同一份 manifest，不会互相说谎）。
+		return map[string]interface{}{
+			"guide": ptcHelpGuide,
+			"stub":  ptc.RenderStub(m),
+			"tools": names,
+		}, nil
 	case "scripts":
 		list, err := ptc.ListScripts(t.deps.ProjectPath)
 		if err != nil {
