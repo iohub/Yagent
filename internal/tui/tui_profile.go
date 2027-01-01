@@ -40,17 +40,15 @@ func (m *model) profileCommand(args []string) tea.Cmd {
 
 	options, err := m.profileOptions()
 	if err != nil {
-		m.setInfoMsg(profileText(m.currentLang,
-			fmt.Sprintf("读取配置档失败：%v", err),
-			fmt.Sprintf("Cannot list config profiles: %v", err)))
+		// 文案走 i18n 目录（与补全面板同一条路）：斜杠/冒号命令的响应文本只有一份来源，
+		// 不在这里再留一对中英字面量。
+		m.setInfoMsg(fmt.Sprintf(trText("ProfileListFailed"), err))
 		return nil
 	}
 	if len(options) == 0 {
 		// 理论上不会走到：default 是内置档，profileOptions 无条件补它。
 		// 保留这一支只是为了让"空列表"有个明确表现，而不是弹出一个空面板。
-		m.setInfoMsg(profileText(m.currentLang,
-			"没有可用的配置档",
-			"No config profiles available"))
+		m.setInfoMsg(trText("ProfileNoneAvailable"))
 		return nil
 	}
 
@@ -134,18 +132,14 @@ func (m *model) activeProfileName() string {
 func (m *model) applyProfileSelection(raw string) {
 	name := config.NormalizeProfileName(raw)
 	if err := config.ValidateProfileName(name); err != nil {
-		m.setInfoMsg(profileText(m.currentLang,
-			fmt.Sprintf("非法档名 %q：%v", raw, err),
-			fmt.Sprintf("Invalid profile name %q: %v", raw, err)))
+		m.setInfoMsg(fmt.Sprintf(trText("ProfileInvalidName"), raw, err))
 		return
 	}
 
 	dir := config.ConfigDir()
 	path, err := config.ProfileConfigPath(dir, name)
 	if err != nil {
-		m.setInfoMsg(profileText(m.currentLang,
-			fmt.Sprintf("无法解析档 %q：%v", name, err),
-			fmt.Sprintf("Cannot resolve profile %q: %v", name, err)))
+		m.setInfoMsg(fmt.Sprintf(trText("ProfileResolveFailed"), name, err))
 		return
 	}
 
@@ -157,14 +151,10 @@ func (m *model) applyProfileSelection(raw string) {
 	if name != config.DefaultProfileName {
 		if _, statErr := os.Stat(path); statErr != nil {
 			if os.IsNotExist(statErr) {
-				m.setInfoMsg(profileText(m.currentLang,
-					fmt.Sprintf("档 %q 不存在 — 用 :profile create %s 新建，或用 :profile 查看已有档", name, name),
-					fmt.Sprintf("profile %q not found — create it with :profile create %s, or :profile to see existing profiles", name, name)))
+				m.setInfoMsg(fmt.Sprintf(trText("ProfileNotFound"), name, name))
 				return
 			}
-			m.setInfoMsg(profileText(m.currentLang,
-				fmt.Sprintf("无法读取档 %q：%v", name, statErr),
-				fmt.Sprintf("Cannot stat profile %q: %v", name, statErr)))
+			m.setInfoMsg(fmt.Sprintf(trText("ProfileStatFailed"), name, statErr))
 			return
 		}
 	}
@@ -174,21 +164,15 @@ func (m *model) applyProfileSelection(raw string) {
 	current := m.activeProfileName()
 
 	if err := config.WriteActiveProfile(config.HomeDir(), name); err != nil {
-		m.setInfoMsg(profileText(m.currentLang,
-			fmt.Sprintf("写入配置档偏好失败：%v", err),
-			fmt.Sprintf("Failed to save the profile preference: %v", err)))
+		m.setInfoMsg(fmt.Sprintf(trText("ProfileSaveFailed"), err))
 		return
 	}
 
 	if name == config.DefaultProfileName {
-		m.setInfoMsg(profileText(m.currentLang,
-			fmt.Sprintf("已切回 %s — 重启 yagent 生效（本次进程继续使用 %s）", name, current),
-			fmt.Sprintf("Active profile set back to %s — restart yagent to apply (this process keeps using %s)", name, current)))
+		m.setInfoMsg(fmt.Sprintf(trText("ProfileSwitchedBack"), name, current))
 		return
 	}
-	m.setInfoMsg(profileText(m.currentLang,
-		fmt.Sprintf("已切换为 %s — 重启 yagent 生效（本次进程继续使用 %s）", name, current),
-		fmt.Sprintf("Active profile set to %s — restart yagent to apply (this process keeps using %s)", name, current)))
+	m.setInfoMsg(fmt.Sprintf(trText("ProfileSwitched"), name, current))
 }
 
 // profileText 按语言二选一。
@@ -196,6 +180,9 @@ func (m *model) applyProfileSelection(raw string) {
 // 不走 langManager.GetText：那条路要往 i18n.go 的 400 行词表里加键，而这两段文案
 // 只在 profile 面板出现（`:profile` 是命令行命令，不是状态栏常驻文案）。直接二选一
 // 反而更容易核对"中英两段说的是同一件事"。
+//
+// 注意：本文件（tui_profile.go）的响应文案已经改走 i18n 目录（trText）——
+// 只有 tui_profile_create.go 的 `create` 子动作还在用这个二选一外壳。
 func profileText(lang Language, zh, en string) string {
 	if lang == LangChinese {
 		return zh

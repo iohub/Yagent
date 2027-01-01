@@ -30,16 +30,11 @@ const plasmaPanelID = "plasma_dialog"
 
 // plasmaHelpLines 是 `/plasma` 与 `/plasma help` 的输出。它必须覆盖全部子命令，
 // 且与下面的 switch 一一对应 —— 写了却不存在（或反过来）是同一类静默。
+//
+// 整块文案放**一个** i18n 键（`PlasmaHelp`）：它是"一组子命令的说明"这一个语义单位，
+// 逐行拆键只会让译文与 switch 悄悄错位。拆回行仍然走 splitPanelLines —— 空行也保留。
 func plasmaHelpLines() []string {
-	return []string{
-		"/plasma                     这个帮助",
-		"/plasma list                列出已落盘的 plasma agent（name/hash/grade/score/runs）",
-		"/plasma explain <agent>     该 agent 的 report.json 诊断 + 失败夹具说明",
-		"/plasma promote <agent> [hash]  升档并把 index 指针指过去（样本不足会拒绝）",
-		"",
-		"说明：promote 的判据是 plasma.CanPromote（grade=verified 且 runs ≥ [plasma] promote_min_runs）；",
-		"被拒时不会动 index —— 一次失败的 promote 静默切换当前版本，比拒绝更危险。",
-	}
+	return splitPanelLines(trText("PlasmaHelp"))
 }
 
 // plasmaCommand 处理 `/plasma [sub] [args...]`。
@@ -61,7 +56,7 @@ func (m *model) plasmaCommand(args []string) tea.Cmd {
 
 	case "explain":
 		if len(args) < 2 {
-			m.setInfoMsg("用法：/plasma explain <agent>")
+			m.setInfoMsg(trText("PlasmaUsageExplain"))
 			return nil
 		}
 		lines, err := plasmaExplainLines(plasmaStore(), args[1])
@@ -73,7 +68,7 @@ func (m *model) plasmaCommand(args []string) tea.Cmd {
 
 	case "promote":
 		if len(args) < 2 {
-			m.setInfoMsg("用法：/plasma promote <agent> [hash]")
+			m.setInfoMsg(trText("PlasmaUsagePromote"))
 			return nil
 		}
 		hash := ""
@@ -83,7 +78,7 @@ func (m *model) plasmaCommand(args []string) tea.Cmd {
 		return m.promotePlasmaAgent(args[1], hash)
 
 	default:
-		m.setInfoMsg(fmt.Sprintf("未知子命令 %q（/plasma help）", args[0]))
+		m.setInfoMsg(fmt.Sprintf(trText("PlasmaUnknownSubcommand"), args[0]))
 		return nil
 	}
 }
@@ -122,11 +117,11 @@ func plasmaListLines(store *plasma.Store) ([]string, error) {
 func plasmaExplainLines(store *plasma.Store, name string) ([]string, error) {
 	hash, ok := store.Current(name)
 	if !ok {
-		return nil, fmt.Errorf("store 里没有 %q（/plasma list 看已落盘的 agent）", name)
+		return nil, fmt.Errorf(trText("PlasmaNoSuchAgent"), name)
 	}
 	_, meta, err := store.Load(name, hash)
 	if err != nil {
-		return nil, fmt.Errorf("载入 %s@%s 失败：%w", name, plasma.ShortHash(hash), err)
+		return nil, fmt.Errorf(trText("PlasmaLoadFailed"), name, plasma.ShortHash(hash), err)
 	}
 	minRuns := config.GlobalPlasma().PromoteMinRuns
 
@@ -135,9 +130,9 @@ func plasmaExplainLines(store *plasma.Store, name string) ([]string, error) {
 		fmt.Sprintf("grade:   %s    runs: %d    score: %.2f", meta.Grade, meta.Runs, meta.Score),
 	}
 	if reason := plasma.PromoteBlockedReason(meta.Grade, meta.Runs, minRuns); reason != "" {
-		lines = append(lines, "promote: 不可 —— "+reason)
+		lines = append(lines, fmt.Sprintf(trText("PlasmaPromoteBlocked"), reason))
 	} else {
-		lines = append(lines, "promote: 可升档（/plasma promote "+name+"）")
+		lines = append(lines, fmt.Sprintf(trText("PlasmaPromoteAllowed"), name))
 	}
 
 	rec, err := store.ReadReport(name, hash)
@@ -145,32 +140,32 @@ func plasmaExplainLines(store *plasma.Store, name string) ([]string, error) {
 	case errors.Is(err, plasma.ErrNoReport):
 		// 与"读了但没诊断"分开写：前者说明这份 hash 没经历过带报告的落盘（例如
 		// 手工 Put 的样本），后者是编译真的没发射诊断。混成一句会让人去查编译。
-		lines = append(lines, "", "report.json: 无（这份 hash 没落过诊断快照）")
+		lines = append(lines, "", trText("PlasmaNoReport"))
 	case err != nil:
-		lines = append(lines, "", "report.json: 读不出来 —— "+err.Error())
+		lines = append(lines, "", fmt.Sprintf(trText("PlasmaReportUnreadable"), err.Error()))
 	default:
-		escalation := "否"
+		escalation := trText("PlasmaEscalationNo")
 		if rec.EscalationRequired {
-			escalation = "需要（越权能力，升级未批准时自动委派不放行）"
+			escalation = trText("PlasmaEscalationRequired")
 		}
-		lines = append(lines, "", "报告 grade: "+string(rec.Grade)+"    escalation_required: "+escalation)
+		lines = append(lines, "", fmt.Sprintf(trText("PlasmaReportGradeLine"), string(rec.Grade), escalation))
 		if text := rec.Text(); text != "" {
-			lines = append(lines, "诊断：")
+			lines = append(lines, trText("PlasmaDiagnosticsHeading"))
 			lines = append(lines, splitPanelLines(text)...)
 		} else {
-			lines = append(lines, "诊断：无（上次编译没有发射任何诊断）")
+			lines = append(lines, trText("PlasmaNoDiagnostics"))
 		}
 		if len(rec.Outcomes) == 0 {
-			lines = append(lines, "", "夹具：report.json 里没有逐条观测（5a 未跑）")
+			lines = append(lines, "", trText("PlasmaNoOutcomes"))
 		} else {
 			fails := plasma.Outcomes(rec.Outcomes.Failed())
-			lines = append(lines, "", fmt.Sprintf("夹具：%d 条，通过 %d 条，失败 %d 条",
+			lines = append(lines, "", fmt.Sprintf(trText("PlasmaOutcomeCounts"),
 				len(rec.Outcomes), len(rec.Outcomes)-len(fails), len(fails)))
 			if len(fails) > 0 {
-				lines = append(lines, "失败夹具：")
+				lines = append(lines, trText("PlasmaFailedFixturesHeading"))
 				var b strings.Builder
 				if err := plasma.FormatOutcomes(&b, fails); err != nil {
-					lines = append(lines, "  （渲染失败："+err.Error()+"）")
+					lines = append(lines, fmt.Sprintf(trText("PlasmaFixtureRenderFailed"), err.Error()))
 				} else {
 					lines = append(lines, splitPanelLines(b.String())...)
 				}
@@ -190,14 +185,14 @@ func (m *model) promotePlasmaAgent(name, hash string) tea.Cmd {
 	if hash == "" {
 		current, ok := store.Current(name)
 		if !ok {
-			m.setInfoMsg(fmt.Sprintf("store 里没有 %q（/plasma list 看已落盘的 agent）", name))
+			m.setInfoMsg(fmt.Sprintf(trText("PlasmaNoSuchAgent"), name))
 			return nil
 		}
 		hash = current
 	}
 	_, meta, err := store.Load(name, hash)
 	if err != nil {
-		m.setInfoMsg(fmt.Sprintf("载入 %s@%s 失败：%v", name, plasma.ShortHash(hash), err))
+		m.setInfoMsg(fmt.Sprintf(trText("PlasmaLoadFailedNoWrap"), name, plasma.ShortHash(hash), err))
 		return nil
 	}
 	res := &plasma.PromoteResult{
@@ -210,7 +205,7 @@ func (m *model) promotePlasmaAgent(name, hash string) tea.Cmd {
 		res.Promoted = true
 	case plasma.CanPromote(meta.Grade, meta.Runs, res.MinRuns):
 		if err := store.SetGrade(name, hash, plasma.GradePromoted); err != nil {
-			m.setInfoMsg("升档失败：" + err.Error())
+			m.setInfoMsg(fmt.Sprintf(trText("PlasmaPromoteFailed"), err.Error()))
 			return nil
 		}
 		res.Grade = string(plasma.GradePromoted)
@@ -223,7 +218,7 @@ func (m *model) promotePlasmaAgent(name, hash string) tea.Cmd {
 		return nil
 	}
 	if err := store.Promote(name, hash); err != nil {
-		m.setInfoMsg("改 index 失败：" + err.Error())
+		m.setInfoMsg(fmt.Sprintf(trText("PlasmaIndexUpdateFailed"), err.Error()))
 		return nil
 	}
 	m.appendStatusLine(renderPlasmaPromoteLine(res))
@@ -234,7 +229,7 @@ func (m *model) promotePlasmaAgent(name, hash string) tea.Cmd {
 func renderPlasmaPromoteLine(res *plasma.PromoteResult) string {
 	var b strings.Builder
 	if err := plasma.FormatPromote(&b, res); err != nil {
-		return "promote 结果渲染失败：" + err.Error()
+		return fmt.Sprintf(trText("PlasmaPromoteRenderFailed"), err.Error())
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

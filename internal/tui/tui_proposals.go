@@ -25,16 +25,11 @@ import (
 const proposalsPanelID = "proposals_dialog"
 
 // proposalsHelpLines 与下面的 switch 一一对应。
+//
+// 整块文案放**一个** i18n 键（`ProposalsHelp`）：它是"一组子命令的说明"这一个语义单位，
+// 逐行拆键只会让译文与 switch 悄悄错位。拆回行仍然走 splitPanelLines —— 空行也保留。
 func proposalsHelpLines() []string {
-	return []string{
-		"/proposals                  列出待审批的提案（status=pending）",
-		"/proposals show <id>        该提案的 diff / 理由 / 证据",
-		"/proposals approve <id>     把 status 改成 approved（不动任何 prompt.md）",
-		"/proposals reject <id>      把 status 改成 rejected（不动任何 prompt.md）",
-		"",
-		"提案由 `yagent plasma propose` 生成，落在 [plasma] proposal_dir（默认 ~/.yagent/agents/proposals）。",
-		"批准也不自动 apply：内建 Agent 的 prompt 与 Go 代码要同时改。",
-	}
+	return splitPanelLines(trText("ProposalsHelp"))
 }
 
 // proposalsCommand 处理 `/proposals [sub] [args...]`。
@@ -52,7 +47,7 @@ func (m *model) proposalsCommand(args []string) tea.Cmd {
 
 	case "show":
 		if len(args) < 2 {
-			m.setInfoMsg("用法：/proposals show <id>")
+			m.setInfoMsg(trText("ProposalsUsageShow"))
 			return nil
 		}
 		p, err := plasma.LoadProposal(dir, args[1])
@@ -64,7 +59,7 @@ func (m *model) proposalsCommand(args []string) tea.Cmd {
 
 	case "approve", "reject":
 		if len(args) < 2 {
-			m.setInfoMsg("用法：/proposals " + args[0] + " <id>")
+			m.setInfoMsg(fmt.Sprintf(trText("ProposalsUsageDecide"), args[0]))
 			return nil
 		}
 		to := plasma.ProposalStatusApproved
@@ -74,7 +69,7 @@ func (m *model) proposalsCommand(args []string) tea.Cmd {
 		return m.decideProposal(dir, args[1], to)
 
 	default:
-		m.setInfoMsg(fmt.Sprintf("未知子命令 %q（/proposals help）", args[0]))
+		m.setInfoMsg(fmt.Sprintf(trText("ProposalsUnknownSubcommand"), args[0]))
 		return nil
 	}
 }
@@ -103,10 +98,10 @@ func proposalListLines(dir string) ([]string, error) {
 	}
 	if len(entries) == 0 {
 		return []string{
-			"尚无提案（pending=0）",
+			trText("ProposalsEmptyList"),
 			"",
-			"生成一份：yagent plasma propose --agent <内建 agent>",
-			"目录：" + dir,
+			trText("ProposalsEmptyHint"),
+			fmt.Sprintf(trText("ProposalsDirLabel"), dir),
 		}, nil
 	}
 	lines := make([]string, 0, len(entries)*2+4)
@@ -114,7 +109,7 @@ func proposalListLines(dir string) ([]string, error) {
 	broken := make([]string, 0)
 	for _, e := range entries {
 		if e.Err != nil {
-			broken = append(broken, fmt.Sprintf("⚠ %s  读不出来：%v", e.ID, e.Err))
+			broken = append(broken, fmt.Sprintf(trText("ProposalsUnreadable"), e.ID, e.Err))
 			continue
 		}
 		p := e.Proposal
@@ -127,19 +122,19 @@ func proposalListLines(dir string) ([]string, error) {
 		lines = append(lines, "    "+firstLine(p.Rationale))
 	}
 	if len(lines) == 0 {
-		lines = append(lines, "没有待审批的提案（pending=0）")
+		lines = append(lines, trText("ProposalsNoPending"))
 	}
 	if len(decided) > 0 {
-		lines = append(lines, "", fmt.Sprintf("另有 %d 份已判决（/proposals show <id>）：%s",
+		lines = append(lines, "", fmt.Sprintf(trText("ProposalsDecidedSummary"),
 			len(decided), strings.Join(decided, ", ")))
 	}
 	if len(broken) > 0 {
-		lines = append(lines, "", "读不动的提案：")
+		lines = append(lines, "", trText("ProposalsBrokenHeading"))
 		lines = append(lines, broken...)
 	}
 	lines = append(lines, "",
-		"目录："+dir,
-		"审批只改提案 JSON 的 status 字段；不会改写任何 *.prompt.md。")
+		fmt.Sprintf(trText("ProposalsDirLabel"), dir),
+		trText("ProposalsFooter"))
 	return lines, nil
 }
 
@@ -147,7 +142,7 @@ func proposalListLines(dir string) ([]string, error) {
 // `PromptPath` 只当文本显示：读它没有意义，写它正是被禁止的那件事。
 func proposalDetailLines(p *plasma.Proposal) []string {
 	if p == nil {
-		return []string{"（提案为空）"}
+		return []string{trText("ProposalsEmptyProposal")}
 	}
 	lines := []string{
 		"id:        " + p.ID,
@@ -156,30 +151,30 @@ func proposalDetailLines(p *plasma.Proposal) []string {
 		"base_hash: " + plasma.ShortHash(p.BaseHash),
 	}
 	if p.PromptPath != "" {
-		lines = append(lines, "prompt:    "+p.PromptPath+"（只显示路径，不读也不写）")
+		lines = append(lines, fmt.Sprintf(trText("ProposalsPromptPathLine"), p.PromptPath))
 	}
 	if len(p.RuleIDs) > 0 {
 		lines = append(lines, "rules:     "+strings.Join(p.RuleIDs, ", "))
 	}
 	if len(p.EditableFields) > 0 {
-		lines = append(lines, "可改字段:  "+strings.Join(p.EditableFields, ", "))
+		lines = append(lines, fmt.Sprintf(trText("ProposalsEditableFields"), strings.Join(p.EditableFields, ", ")))
 	}
 	if strings.TrimSpace(p.Rationale) != "" {
-		lines = append(lines, "", "理由：", p.Rationale)
+		lines = append(lines, "", trText("ProposalsRationaleHeading"), p.Rationale)
 	}
 	if len(p.Evidence) > 0 {
-		lines = append(lines, "", "证据：")
+		lines = append(lines, "", trText("ProposalsEvidenceHeading"))
 		for _, item := range p.Evidence {
 			lines = append(lines, "  - "+item)
 		}
 	}
-	lines = append(lines, "", "建议的改动（diff，仅供人读）：")
+	lines = append(lines, "", trText("ProposalsDiffHeading"))
 	if diff := splitPanelLines(p.Diff); len(diff) > 0 {
 		lines = append(lines, diff...)
 	} else {
-		lines = append(lines, "  （提案里没有 diff）")
+		lines = append(lines, trText("ProposalsNoDiff"))
 	}
-	lines = append(lines, "", "审批只改 status；不会改写任何 *.prompt.md。")
+	lines = append(lines, "", trText("ProposalsDecideFooter"))
 	return lines
 }
 
@@ -193,11 +188,11 @@ func (m *model) decideProposal(dir, id, to string) tea.Cmd {
 		m.setInfoMsg(proposalErrorText(id, err))
 		return nil
 	}
-	verb := "已批准"
+	verb := trText("ProposalsApproved")
 	if to == plasma.ProposalStatusRejected {
-		verb = "已拒绝"
+		verb = trText("ProposalsRejected")
 	}
-	m.appendStatusLine(fmt.Sprintf("✔ %s %s（只写了 status 字段；未改任何 *.prompt.md）", verb, p.ID))
+	m.appendStatusLine(fmt.Sprintf(trText("ProposalsDecidedStatusLine"), verb, p.ID))
 	return m.showProposalsPanel(proposalDetailLines(p))
 }
 
@@ -206,8 +201,8 @@ func (m *model) decideProposal(dir, id, to string) tea.Cmd {
 func proposalErrorText(id string, err error) string {
 	switch {
 	case errors.Is(err, plasma.ErrProposalNotFound):
-		return fmt.Sprintf("提案 %q 不存在（/proposals 看待审批列表）", id)
+		return fmt.Sprintf(trText("ProposalsNotFound"), id)
 	default:
-		return fmt.Sprintf("提案 %q 处理失败：%v", id, err)
+		return fmt.Sprintf(trText("ProposalsFailed"), id, err)
 	}
 }

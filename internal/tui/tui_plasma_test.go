@@ -103,6 +103,8 @@ func TestPlasmaCommandListEmptyStore(t *testing.T) {
 // `/plasma` 与 `/plasma help` 必须打开帮助面板（而不是被当成搜索词）。
 func TestPlasmaCommandHelpAndUnknown(t *testing.T) {
 	isolatePlasmaHome(t)
+	// 断言里的文案是中文那一档：语言必须显式钉住，不然"默认英文"会让它随环境变。
+	pinLang(t, LangChinese)
 	m := chromeTestModel(t, 120, 40)
 
 	m.processCommand("/plasma")
@@ -132,6 +134,8 @@ func TestPlasmaCommandHelpAndUnknown(t *testing.T) {
 // `/plasma explain <name>` 必须把 report.json 的诊断与失败夹具写出来。
 func TestPlasmaCommandExplainShowsDiagnostics(t *testing.T) {
 	isolatePlasmaHome(t)
+	// 下面断言的"失败 1 条"是中文那一档的文案 —— 显式钉住语言。
+	pinLang(t, LangChinese)
 	seedPlasmaAgent(t, "auditor", plasma.GradeVerified, 2, []plasma.Diagnostic{{
 		Code: plasma.CodeFixtureExit, Severity: plasma.SeverityError,
 		Path: "fixtures.structural[0]", Message: "exit 契约违反", Note: "交付为空",
@@ -157,6 +161,8 @@ func TestPlasmaCommandExplainShowsDiagnostics(t *testing.T) {
 // 没有 report.json 时要说"没有快照"，不能说得像"编译没发射诊断"。
 func TestPlasmaCommandExplainWithoutReport(t *testing.T) {
 	isolatePlasmaHome(t)
+	// "report.json: 无" 是中文那一档的文案 —— 显式钉住语言。
+	pinLang(t, LangChinese)
 	store := plasma.NewStore(config.PlasmaStoreDir())
 	b := &plasma.Bundle{SchemaVersion: plasma.SchemaVersion, Name: "bare"}
 	if _, err := store.Put(b, nil); err != nil {

@@ -152,7 +152,7 @@ func (m *model) processCommand(cmd string) tea.Cmd {
 		return m.continueActiveTask()
 
 	default:
-		m.setInfoMsg(fmt.Sprintf("Unknown command: %s（:help 或 ? 查看全部命令）", name))
+		m.setInfoMsg(fmt.Sprintf(trText("UnknownCommand"), name))
 	}
 	return nil
 }
@@ -676,19 +676,21 @@ func (m *model) showMCPDialog() tea.Cmd {
 func (m *model) runSkill(name, args string) tea.Cmd {
 	registry := m.assistant.Skills()
 	if registry == nil {
-		m.setInfoMsg("技能未启用（[skills] enable=false 或 YAGENT_SKILLS=0）")
+		m.setInfoMsg(trText("SkillNotEnabled"))
 		return nil
 	}
 	skill, ok := registry.Get(name)
 	if !ok {
-		m.setInfoMsg(fmt.Sprintf("技能 %q 不存在", name))
+		m.setInfoMsg(fmt.Sprintf(trText("SkillNotFound"), name))
 		return nil
 	}
 	body := skill.Body
+	// 下面这行注入的是**给 LLM 的提示词**（受 [agent] lang 管），不是 TUI 文案 ——
+	// 它跟界面语言无关，这一轮刻意不动。
 	if strings.TrimSpace(args) != "" {
 		body += "\n\n---\n用户上下文: " + args
 	}
-	m.setInfoMsg(fmt.Sprintf("正在执行 skill: %s", skill.Name))
+	m.setInfoMsg(fmt.Sprintf(trText("SkillRunning"), skill.Name))
 	return m.submitTaskWithContent(body)
 }
 

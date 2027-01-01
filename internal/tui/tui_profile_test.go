@@ -32,6 +32,19 @@ func tuiProfileHome(t *testing.T) string {
 	return home
 }
 
+// profileTestLang 把界面语言钉到**两处**：m.currentLang（模型侧，面板与对话框用它选
+// components.Language）和全局 langManager（trText 的消息目录读它）。
+//
+// 本文件的 `:profile` 响应文案走的是 i18n 目录，只改 m.currentLang 会让断言看到
+// "面板中文、消息英文"的半截本地化 —— 所以一律走这里，别直接写 m.currentLang。
+// 还原交给 pinLang 的 t.Cleanup（初始化路径同样是生产的 InitLangManager）。
+func profileTestLang(t *testing.T, m *model, lang Language) {
+	t.Helper()
+	pinLang(t, lang)
+	m.currentLang = lang
+}
+
+// tuiActiveProfilePath 返回 <home>/.yagent/active_profile 的期望路径。
 func tuiActiveProfilePath(t *testing.T, home string) string {
 	t.Helper()
 	return config.ActiveProfilePath(filepath.Join(home, ".yagent"))
@@ -115,7 +128,7 @@ func TestProfileCommandOpensDialog(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tuiProfileHome(t)
 			m := chromeTestModel(t, 100, 40)
-			m.currentLang = tc.lang
+			profileTestLang(t, m, tc.lang)
 
 			if cmd := m.profileCommand(nil); cmd != nil {
 				t.Fatalf("profileCommand(nil) = %v, want nil（它只弹窗，不发起异步动作）", cmd)
@@ -194,7 +207,7 @@ func TestProfileCommandSwitchesToExistingProfile(t *testing.T) {
 			seedProfileToml(t, home, "work")
 
 			m := chromeTestModel(t, 100, 40)
-			m.currentLang = tc.lang
+			profileTestLang(t, m, tc.lang)
 			m.profileCommand([]string{"work"})
 
 			if got := readActiveProfilePreference(t, home); got != "work" {
@@ -214,7 +227,7 @@ func TestProfileCommandSwitchesToExistingProfile(t *testing.T) {
 func TestProfileCommandRejectsMissingProfile(t *testing.T) {
 	home := tuiProfileHome(t)
 	m := chromeTestModel(t, 100, 40)
-	m.currentLang = LangChinese
+	profileTestLang(t, m, LangChinese)
 
 	m.profileCommand([]string{"nosuch"})
 
@@ -244,7 +257,7 @@ func TestProfileCommandRejectsInvalidName(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := tuiProfileHome(t)
 			m := chromeTestModel(t, 100, 40)
-			m.currentLang = tc.lang
+			profileTestLang(t, m, tc.lang)
 
 			m.profileCommand([]string{tc.input})
 
@@ -266,7 +279,7 @@ func TestProfileCommandDefaultClearsPreference(t *testing.T) {
 	}
 	// 刻意不造 default 的 config.toml：内置档豁免文件存在性检查。
 	m := chromeTestModel(t, 100, 40)
-	m.currentLang = LangChinese
+	profileTestLang(t, m, LangChinese)
 
 	m.profileCommand([]string{config.DefaultProfileName})
 
@@ -287,7 +300,7 @@ func TestProfileDialogConfirmAppliesSelection(t *testing.T) {
 	seedProfileToml(t, home, "work")
 
 	m := chromeTestModel(t, 100, 40)
-	m.currentLang = LangChinese
+	profileTestLang(t, m, LangChinese)
 	m.profileCommand(nil)
 	if m.dialogStack.Len() != 1 {
 		t.Fatalf("面板没有打开（%d 层）", m.dialogStack.Len())
@@ -314,7 +327,7 @@ func TestProfileDialogCancelWritesNothing(t *testing.T) {
 	seedProfileToml(t, home, "work")
 
 	m := chromeTestModel(t, 100, 40)
-	m.currentLang = LangChinese
+	profileTestLang(t, m, LangChinese)
 	m.profileCommand(nil)
 
 	if _, _, handled := m.handleDialogStackKey(keyMsgFor("esc")); !handled {
@@ -348,7 +361,7 @@ func TestApplyProfileSelectionKeepsRuntimeUntouched(t *testing.T) {
 	m := chromeTestModel(t, 100, 40)
 	m.assistant = assistant
 	m.com = &common.Common{Config: cfg}
-	m.currentLang = LangChinese
+	profileTestLang(t, m, LangChinese)
 
 	configPtr := m.com.Config
 	configPath := client.ConfigPath
@@ -469,7 +482,7 @@ func TestApplyProfileSelectionReportsOldProfileBeforeWrite(t *testing.T) {
 	}
 	m := chromeTestModel(t, 100, 40)
 	m.assistant = assistant
-	m.currentLang = LangChinese
+	profileTestLang(t, m, LangChinese)
 
 	m.applyProfileSelection("infra")
 
@@ -529,7 +542,7 @@ func TestProfileCommandCreateFromTemplate(t *testing.T) {
 			m := chromeTestModel(t, 100, 40)
 			m.assistant = assistant
 			m.com = &common.Common{Config: cfg}
-			m.currentLang = tc.lang
+			profileTestLang(t, m, tc.lang)
 
 			configPtr := m.com.Config
 			before := yagentTreeSnapshot(t, home)
@@ -594,7 +607,7 @@ func TestProfileCommandCreateFromNamedSource(t *testing.T) {
 	seedProfileToml(t, home, "infra")
 
 	m := chromeTestModel(t, 100, 40)
-	m.currentLang = LangChinese
+	profileTestLang(t, m, LangChinese)
 
 	if cmd := m.processCommand(":profile create work from infra"); cmd != nil {
 		t.Fatalf("`:profile create work from infra` 返回了 cmd %v, want nil", cmd)
@@ -621,7 +634,7 @@ func TestProfileCommandCreateAcceptsDoubleDashFrom(t *testing.T) {
 	seedProfileToml(t, home, "infra")
 
 	m := chromeTestModel(t, 100, 40)
-	m.currentLang = LangEnglish
+	profileTestLang(t, m, LangEnglish)
 
 	if cmd := m.processCommand("/profile create work --from infra"); cmd != nil {
 		t.Fatalf("`/profile create work --from infra` 返回了 cmd %v, want nil", cmd)
@@ -653,7 +666,7 @@ func TestProfileCommandCreateRejectsExisting(t *testing.T) {
 			workPath := seedProfileToml(t, home, "work")
 
 			m := chromeTestModel(t, 100, 40)
-			m.currentLang = tc.lang
+			profileTestLang(t, m, tc.lang)
 			before := yagentTreeSnapshot(t, home)
 			permBefore := fileMode(t, workPath)
 
@@ -692,7 +705,7 @@ func TestProfileCommandCreateUsageErrors(t *testing.T) {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			home := tuiProfileHome(t)
 			m := chromeTestModel(t, 100, 40)
-			m.currentLang = LangChinese
+			profileTestLang(t, m, LangChinese)
 			before := yagentTreeSnapshot(t, home)
 
 			m.profileCommand(args)
@@ -720,7 +733,7 @@ func TestProfileCommandCreateRejectsInvalidName(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := tuiProfileHome(t)
 			m := chromeTestModel(t, 100, 40)
-			m.currentLang = tc.lang
+			profileTestLang(t, m, tc.lang)
 			before := yagentTreeSnapshot(t, home)
 
 			m.profileCommand([]string{"create", "../evil"})
@@ -751,7 +764,7 @@ func TestProfileCommandCreateRejectsMissingSource(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := tuiProfileHome(t)
 			m := chromeTestModel(t, 100, 40)
-			m.currentLang = tc.lang
+			profileTestLang(t, m, tc.lang)
 			before := yagentTreeSnapshot(t, home)
 
 			m.profileCommand([]string{"create", "work", "from", "ghost"})

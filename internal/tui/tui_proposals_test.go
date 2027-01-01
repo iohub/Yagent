@@ -87,6 +87,8 @@ func proposalField(t *testing.T, path, field string) string {
 // 空目录不报错：还没跑过 propose 的机器上"还没有"是正确答案。
 func TestProposalsCommandListEmptyDir(t *testing.T) {
 	isolateProposalHome(t)
+	// 断言里的中文是中文那一档的文案：语言必须显式钉住，否则默认英文会让它随环境变。
+	pinLang(t, LangChinese)
 	m := chromeTestModel(t, 120, 40)
 
 	m.processCommand("/proposals")
@@ -108,6 +110,8 @@ func TestProposalsCommandListShowsPending(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "coding-broken.json"), []byte("{ 坏"), 0o600); err != nil {
 		t.Fatalf("write broken: %v", err)
 	}
+	// "另有 1 份已判决" 是中文那一档的文案 —— 显式钉住语言。
+	pinLang(t, LangChinese)
 	m := chromeTestModel(t, 120, 40)
 
 	m.processCommand("/proposals")
@@ -129,6 +133,8 @@ func TestProposalsCommandShowPrintsDiff(t *testing.T) {
 	dir := isolateProposalHome(t)
 	writeProposalDoc(t, dir, "coding-20261110T010000Z", plasma.ProposalStatusPending,
 		"internal/agents/coding.prompt.md")
+	// "只显示路径" 是中文那一档的文案 —— 显式钉住语言。
+	pinLang(t, LangChinese)
 	m := chromeTestModel(t, 120, 40)
 
 	m.processCommand("/proposals show coding-20261110T010000Z")
@@ -149,6 +155,8 @@ func TestProposalsCommandShowPrintsDiff(t *testing.T) {
 // 不存在的 id 只提示，不 panic、不开面板。
 func TestProposalsCommandShowMissingID(t *testing.T) {
 	isolateProposalHome(t)
+	// 三条提示（不存在 / 用法 / 未知子命令）都是中文那一档的文案 —— 显式钉住语言。
+	pinLang(t, LangChinese)
 	m := chromeTestModel(t, 120, 40)
 
 	m.processCommand("/proposals show nope-20261110T010000Z")
@@ -190,6 +198,9 @@ func TestProposalsCommandApproveOnlyTouchesStatus(t *testing.T) {
 	promptDigest := fileDigest(t, promptPath)
 	mdDigest := fileDigest(t, mdPath)
 
+	// 状态行断言（"已批准" / "未改任何 *.prompt.md"）与二次判决的"处理失败"
+	// 都是中文那一档的文案 —— 显式钉住语言。
+	pinLang(t, LangChinese)
 	m := chromeTestModel(t, 120, 40)
 	m.processCommand("/proposals approve " + id)
 
