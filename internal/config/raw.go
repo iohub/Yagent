@@ -1,10 +1,10 @@
-// 本文件是配置的「raw 解码层」：把 TOML 解成一组与最终 schema 一一对应的中间结构，
-// 再由 normalizeConfig 映射满 *Config（含全部默认值）。
+// This file is the config "raw decoding layer": it decodes TOML into a set of intermediate structs mirroring the
+// final schema one to one, which normalizeConfig then maps into a full *Config (defaults included).
 //
-// 为什么要有这一层：Config 是要被六个 Agent、TUI、LLM 引擎读的运行时对象，它的导出字段
-// 带着历史包袱（名字/类型不能改），而 TOML 面需要能独立演进。两层分开之后，
-// 「缺省为真」「显式 0 有语义」这类判定只需要在这一层用指针表达一次
-// （nil = 没写这个键），不必再散落成 Config 上的非导出 presence 布尔字段。
+// Why this layer exists: Config is the runtime object read by six Agents, the TUI and the LLM engine, and its
+// exported fields carry historical baggage (names and types cannot change) while the TOML surface has to evolve
+// on its own. With the two layers apart, decisions like "true by default" or "an explicit 0 has meaning" need only
+// be expressed once with a pointer here (nil = the key was not written) instead of unexported presence booleans on Config.
 package config
 
 import (
@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// rawConfig 与最终 TOML schema 的顶层段一一对应；某段为 nil 表示那个段整体没写。
+// rawConfig mirrors the top-level sections of the final TOML schema; a nil section means that section was not written at all.
 type rawConfig struct {
 	LLM           *rawLLM           `toml:"llm"`
 	Agent         *rawAgent         `toml:"agent"`
@@ -32,19 +32,19 @@ type rawConfig struct {
 	Telemetry     *rawTelemetry     `toml:"telemetry"`
 }
 
-// rawTelemetry 对应 [telemetry]：目前只有 content（OTel trace 的消息体上报档位
-// off | ref | full）。用指针区分「这个键没写」与「写了值」—— 没写要落回
-// telemetry 包的 env 口径（YAGENT_TELEMETRY_CONTENT），写了就得盖过 env。
+// rawTelemetry corresponds to [telemetry]: currently only content (the OTel trace body reporting level
+// off | ref | full). A pointer distinguishes "this key was not written" from "written with a value" - not
+// written falls back to the telemetry package's env rule (YAGENT_TELEMETRY_CONTENT), written must override the env.
 type rawTelemetry struct {
 	Content *string `toml:"content"`
 }
 
-// rawLLM 对应合并后的 [llm]（原 [global.llm] + [llm] + 根级 task_timeout）。
+// rawLLM corresponds to the merged [llm] (the old [global.llm] + [llm] + the root-level task_timeout).
 type rawLLM struct {
 	UseProvider         string                 `toml:"use_provider"`
 	Timeout             time.Duration          `toml:"timeout"`
 	MaxRetries          int                    `toml:"max_retries"`
-	MaxInFlightRequests *int                   `toml:"max_in_flight_requests"` // 显式 0 = 不限
+	MaxInFlightRequests *int                   `toml:"max_in_flight_requests"` // an explicit 0 = no limit
 	StreamIdleTimeout   time.Duration          `toml:"stream_idle_timeout"`
 	TaskTimeout         time.Duration          `toml:"task_timeout"`
 	Providers           map[string]rawProvider `toml:"providers"`
@@ -54,7 +54,7 @@ type rawLLM struct {
 	CodeSeek            *rawCodeSeek           `toml:"codeseek"`
 }
 
-// rawProvider 对应 [llm.providers.<name>]。context_window 已删除（上下文窗口由模型目录解析）。
+// rawProvider corresponds to [llm.providers.<name>]. context_window has been removed (the context window comes from the model catalog).
 type rawProvider struct {
 	Model             string             `toml:"model"`
 	APIBaseURL        string             `toml:"api_base_url"`
@@ -67,16 +67,16 @@ type rawProvider struct {
 	FallbackProviders []FallbackProvider `toml:"fallback_providers"`
 }
 
-// rawCodeSeek 对应 [llm.codeseek]，只保留 binary_path。
+// rawCodeSeek corresponds to [llm.codeseek] and keeps only binary_path.
 type rawCodeSeek struct {
 	BinaryPath string `toml:"binary_path"`
 }
 
-// rawAgent 对应 [agent]。
+// rawAgent corresponds to [agent].
 type rawAgent struct {
 	YoloMode                 string         `toml:"yolo_mode"` // off | workspace | full
 	Lang                     string         `toml:"lang"`
-	ToolResultMaxTokens      *int           `toml:"tool_result_max_tokens"` // 显式 0 = 不做写入侧预算
+	ToolResultMaxTokens      *int           `toml:"tool_result_max_tokens"` // an explicit 0 = no write-side budget
 	MaxParallelReadOnlyTools int            `toml:"max_parallel_readonly_tools"`
 	MaxParallelDelegations   int            `toml:"max_parallel_delegations"`
 	DelegateTotalTimeout     time.Duration  `toml:"delegate_total_timeout"`
@@ -84,7 +84,7 @@ type rawAgent struct {
 	MaxSteps                 map[string]int `toml:"max_steps"`
 }
 
-// rawTools 对应 [tools]：deferred / ptc / sandbox 三个子段。
+// rawTools corresponds to [tools]: the deferred / ptc / sandbox subsections.
 type rawTools struct {
 	Deferred *rawDeferredTools `toml:"deferred"`
 	PTC      *rawPTC           `toml:"ptc"`
@@ -92,18 +92,18 @@ type rawTools struct {
 }
 
 type rawDeferredTools struct {
-	Enable       *bool `toml:"enable"` // 缺省为 true（旧键是反义的 disable）
+	Enable       *bool `toml:"enable"` // true by default (the old key was the inverse, disable)
 	BudgetTokens int   `toml:"budget_tokens"`
 }
 
 type rawPTC struct {
-	Enable *bool  `toml:"enable"` // 旧键是 enabled
+	Enable *bool  `toml:"enable"` // the old key was enabled
 	Python string `toml:"python"`
 }
 
-// rawSandbox 对应 [tools.sandbox]（docs/sandbox-implementation-design.md §7.1）。
-// enabled 用指针：字段零值是 false 而缺省是 true，只有指针能区分"没写"与"显式关掉"；
-// network 的零值与缺省同为 false（写 false 与不写同义），所以仍是普通 bool。
+// rawSandbox corresponds to [tools.sandbox] (docs/sandbox-implementation-design.md §7.1).
+// enabled is a pointer: the field zero value is false while the default is true, so only a pointer can tell
+// "not written" from "explicitly turned off"; network has default == zero value false, so it stays a plain bool.
 type rawSandbox struct {
 	Enabled         *bool    `toml:"enabled"`
 	Profile         string   `toml:"profile"`
@@ -115,20 +115,20 @@ type rawSandbox struct {
 	EnvPassthrough  []string `toml:"env_passthrough"`
 }
 
-// rawCompression 对应 [compression]：level 是 off | soft | full（缺省 full）；
-// 两个数值键没写或写了 <=0 = 「取代码默认」（阈值由 compression.ResolveThresholdInfo 按模型
-// 目录窗口解析，截断保留量由 compression.DefaultToolResultKeepTokens 兜底），所以用指针表达
-// 「写过没有」，与 schema v2 之前 [enhanced_commander] 里的同名键不是同一段。
+// rawCompression corresponds to [compression]: level is off | soft | full (default full); the two numeric keys,
+// when absent or <= 0, mean "use the code default" (the threshold is resolved by compression.ResolveThresholdInfo
+// from the model catalog window, the keep amount falls back to compression.DefaultToolResultKeepTokens), so a
+// pointer expresses "was it written" - these are not the same section as the like-named keys in [enhanced_commander] before schema v2.
 type rawCompression struct {
 	Level                       string `toml:"level"`
 	ContextCompressionThreshold *int   `toml:"context_compression_threshold"`
 	ToolResultKeepTokens        *int   `toml:"tool_result_keep_tokens"`
 }
 
-// rawBrowser 对应 [browser]。其余旧键（cdp_timeout / idle_ttl / max_chrome …）已删除，
-// 由 DefaultBrowserConfig 填默认值。
+// rawBrowser corresponds to [browser]. The other old keys (cdp_timeout / idle_ttl / max_chrome ...) have been
+// removed; DefaultBrowserConfig fills in the defaults.
 type rawBrowser struct {
-	Enable         *bool    `toml:"enable"` // 旧键是 enabled
+	Enable         *bool    `toml:"enable"` // the old key was enabled
 	BinaryPath     string   `toml:"binary_path"`
 	ChromePath     string   `toml:"chrome_path"`
 	Mode           string   `toml:"mode"`
@@ -138,7 +138,7 @@ type rawBrowser struct {
 	DeniedDomains  []string `toml:"denied_domains"`
 }
 
-// rawMCP 对应 [mcp]（[[mcp.servers]] 的字段一字未改，直接解进 MCPServerConfig）。
+// rawMCP corresponds to [mcp] (the fields of [[mcp.servers]] are unchanged and decode straight into MCPServerConfig).
 type rawMCP struct {
 	Enable            *bool             `toml:"enable"`
 	StatusLine        *bool             `toml:"status_line"`
@@ -152,7 +152,7 @@ type rawSkills struct {
 }
 
 type rawBlackboard struct {
-	IndexMaxNotes *int `toml:"index_max_notes"` // 显式 0 = 关掉索引注入
+	IndexMaxNotes *int `toml:"index_max_notes"` // an explicit 0 = turn off index injection
 }
 
 type rawResume struct {
@@ -161,7 +161,7 @@ type rawResume struct {
 
 type rawBlueprint struct {
 	Enable     *bool    `toml:"enable"`
-	InjectInto []string `toml:"inject_into"` // nil = 没写；[] = 一处都不注入
+	InjectInto []string `toml:"inject_into"` // nil = not written; [] = inject nowhere
 }
 
 type rawPlasma struct {
@@ -172,13 +172,13 @@ type rawPlasma struct {
 }
 
 type rawGitCheckpoint struct {
-	Enable            *bool  `toml:"enable"` // 旧键是 enabled
+	Enable            *bool  `toml:"enable"` // the old key was enabled
 	AgentBranchPrefix string `toml:"agent_branch_prefix"`
 	AutoMergeOnExit   bool   `toml:"auto_merge_on_exit"`
 }
 
-// ── presence 判定：「这个键写了没有」= 指针非 nil；「这个段存在没有」= 段结构体非 nil。
-// 传给 SetGlobalXxx 的 XxxPresence 一律由这几个小函数取值，不在调用点重复写 nil 判断。
+// Presence checks: "was this key written" = the pointer is non-nil; "does this section exist" = the section struct is non-nil.
+// The XxxPresence values passed to SetGlobalXxx all come from these small helpers; call sites do not repeat nil checks.
 
 func ptrSet[T any](p *T) bool { return p != nil }
 
@@ -200,9 +200,9 @@ func (r *rawLLM) maxInFlightSet() bool { return r != nil && ptrSet(r.MaxInFlight
 
 func (r *rawAgent) toolResultMaxTokensSet() bool { return r != nil && ptrSet(r.ToolResultMaxTokens) }
 
-// sandboxEnabledSet 要穿过 rawConfig → rawTools → rawSandbox 三层指针，
-// 因此挂在 rawConfig 上（其他 presence 判定都是单层，方法直接挂在各自的 raw 段上）。
-// 任一层为 nil 都是"键没出现过"→ false，由 SetGlobalSandbox 回落到缺省 true。
+// sandboxEnabledSet has to cross three pointer layers (rawConfig -> rawTools -> rawSandbox),
+// so it hangs off rawConfig (the other presence checks are single-level and live on their own raw section).
+// A nil layer at any depth means "the key never appeared" -> false, and SetGlobalSandbox falls back to the default true.
 func (rc *rawConfig) sandboxEnabledSet() bool {
 	if rc == nil || rc.Tools == nil || rc.Tools.Sandbox == nil {
 		return false
@@ -210,12 +210,12 @@ func (rc *rawConfig) sandboxEnabledSet() bool {
 	return ptrSet(rc.Tools.Sandbox.Enabled)
 }
 
-// normalizeConfig 把 raw 层映射成完整的 *Config（含所有默认值）。
+// normalizeConfig maps the raw layer into a full *Config (all defaults included).
 //
-// 语义契约：
-//   - 指针非 nil 的键采用用户值（哪怕它是 false 或 0）；指针 nil 的键取程序保证默认值。
-//   - 段缺失 == 该段所有键都没写（与旧实现「整表缺省」那一支等价）。
-//   - 被删掉的键在这里无处可写，只能取默认值。
+// Semantic contract:
+// - a key with a non-nil pointer takes the user's value (even when it is false or 0); a nil pointer takes the guaranteed default.
+// - a missing section == none of that section's keys were written (equivalent to the old implementation's "whole table defaults" branch).
+// - a removed key has nowhere to be written here and can only take its default.
 func normalizeConfig(rc *rawConfig) *Config {
 	cfg := &Config{}
 
@@ -246,9 +246,9 @@ func normalizeLLM(cfg *Config, rc *rawConfig) {
 		sec = &rawLLM{}
 	}
 
-	// 起点是 DefaultLLMConfig：被删掉的韧性键（step_retries / circuit_breaker_* /
-	// first_byte_timeout / retry_attempt_timeout）从此只有默认值。
-	// enable_fallback 同属被删的键，但它不是"取默认值"就能完事的：见下方 providers 循环后的推导。
+	// The starting point is DefaultLLMConfig: the removed resilience keys (step_retries / circuit_breaker_* /
+	// first_byte_timeout / retry_attempt_timeout) only have their defaults from now on.
+	// enable_fallback is also a removed key, but "take the default" is not enough for it: see the derivation after the providers loop below.
 	cfg.LLM = *DefaultLLMConfig()
 	if sec.Timeout != 0 {
 		cfg.LLM.Timeout = sec.Timeout
@@ -262,8 +262,8 @@ func normalizeLLM(cfg *Config, rc *rawConfig) {
 	if sec.StreamIdleTimeout != 0 {
 		cfg.LLM.StreamIdleTimeout = sec.StreamIdleTimeout
 	}
-	// fallback_max_retries 已从 TOML 删除：旧默认是"未写（0）→ 跟随 max_retries"，
-	// validate() 里那条 0 → MaxRetries 的规则只在值为 0 时才生效，所以这里显式补上。
+	// fallback_max_retries has been removed from TOML: the old default was "not written (0) -> follow max_retries",
+	// and the 0 -> MaxRetries rule in validate() only applies when the value is 0, so it is filled in explicitly here.
 	cfg.LLM.FallbackMaxRetries = cfg.LLM.MaxRetries
 	cfg.TaskTimeout = sec.TaskTimeout
 
@@ -283,13 +283,13 @@ func normalizeLLM(cfg *Config, rc *rawConfig) {
 	}
 	cfg.Global.LLM = &GlobalLLMConfig{UseProvider: sec.UseProvider, Providers: providers}
 
-	// enable_fallback 已从 TOML 删除（schema v2 迁移说明：有 fallback_providers 即生效）：
-	// 字段留在 Config 上是因为消费方（llm.Client 的 getOrCreateEngine）仍以它做总闸门，
-	// 所以这里由「任一 provider 配了非空兜底链」推导出它 —— 否则该字段只有 defaults.go
-	// 的 false 一个来源，fallback_providers 会白配。
+	// enable_fallback has been removed from TOML (schema v2 migration: having fallback_providers makes it effective):
+	// the field stays on Config because consumers (llm.Client's getOrCreateEngine) still use it as the master switch,
+	// so it is derived here from "some provider has a non-empty fallback chain" - otherwise the field would have only
+	// defaults.go's false as a source and fallback_providers would be configured for nothing.
 	cfg.LLM.EnableFallback = anyFallbackProviders(providers)
 
-	// [llm.agents]：agent 名 → provider 名（原 [agents.llm.<agent>] 的 7 个具名表）。
+	// [llm.agents]: agent name -> provider name (the old [agents.llm.<agent>] named tables).
 	for _, name := range sortedKeys(sec.Agents) {
 		override := &AgentLLMOverride{UseProvider: strings.TrimSpace(sec.Agents[name])}
 		switch strings.ToLower(strings.TrimSpace(name)) {
@@ -314,7 +314,7 @@ func normalizeLLM(cfg *Config, rc *rawConfig) {
 		}
 	}
 
-	// [llm.tools]：工具名 → provider 名（原 [tools.llm.<tool>] 的 4 个具名表）。
+	// [llm.tools]: tool name -> provider name (the old [tools.llm.<tool>] named tables).
 	for _, name := range sortedKeys(sec.Tools) {
 		override := &ToolLLMOverride{UseProvider: strings.TrimSpace(sec.Tools[name])}
 		switch strings.ToLower(strings.TrimSpace(name)) {
@@ -341,10 +341,10 @@ func normalizeLLM(cfg *Config, rc *rawConfig) {
 	}
 }
 
-// anyFallbackProviders 报告是否有任一 provider 配了非空兜底链 —— 这是
-// LLMConfig.EnableFallback 唯一的来源（TOML 键 [llm] enable_fallback 已删除）。
-// 兜底链里的名字是否存在不在这里判：NewFallbackEngine 自己跳过不存在的 provider，
-// 这里只看"配没配"。
+// anyFallbackProviders reports whether any provider has a non-empty fallback chain - the only source of
+// LLMConfig.EnableFallback (the TOML key [llm] enable_fallback has been removed).
+// Whether the names in the chain exist is not checked here: NewFallbackEngine skips unknown providers itself,
+// so the question here is only "was one configured".
 func anyFallbackProviders(providers map[string]ProviderConfig) bool {
 	for _, p := range providers {
 		if len(p.FallbackProviders) > 0 {
@@ -362,7 +362,7 @@ func normalizeAgent(cfg *Config, rc *rawConfig) {
 
 	cfg.Agent.SpeakLang = sec.Lang
 
-	// tool_result_max_tokens 的 0 有语义（不做写入侧预算），所以缺省值由指针决定。
+	// tool_result_max_tokens' 0 has meaning (no write-side budget), so the default is decided by the pointer.
 	cfg.Agent.ToolResultMaxTokens = DefaultToolResultMaxTokens
 	if sec.ToolResultMaxTokens != nil {
 		cfg.Agent.ToolResultMaxTokens = *sec.ToolResultMaxTokens
@@ -375,7 +375,7 @@ func normalizeAgent(cfg *Config, rc *rawConfig) {
 
 	cfg.Agent.YoloMode, cfg.Agent.FullYoloMode = parseYoloMode(sec.YoloMode)
 
-	// [agent.max_steps]：未写的 agent 取 DefaultMaxSteps 的对应值。
+	// [agent.max_steps]: an agent that does not write it takes the matching value from DefaultMaxSteps.
 	cfg.Agent.DirectorMaxSteps = maxStepsOrDefault(sec.MaxSteps, "director", DefaultMaxSteps.Director)
 	cfg.Agent.CodingMaxSteps = maxStepsOrDefault(sec.MaxSteps, "coding", DefaultMaxSteps.Coding)
 	cfg.Agent.RepoMaxSteps = maxStepsOrDefault(sec.MaxSteps, "repo", DefaultMaxSteps.Repo)
@@ -405,8 +405,8 @@ func maxStepsOrDefault(steps map[string]int, agent string, def int) int {
 	return def
 }
 
-// parseYoloMode 把 [agent] yolo_mode 枚举折成两个布尔：
-// off → (false,false)；workspace → (true,false)；full → (true,true)。认不出来的值按 off 并告警。
+// parseYoloMode folds the [agent] yolo_mode enum into two booleans:
+// off -> (false,false); workspace -> (true,false); full -> (true,true). An unrecognised value is treated as off with a warning.
 func parseYoloMode(v string) (yolo, full bool) {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "", "off":
@@ -425,8 +425,8 @@ func parseYoloMode(v string) (yolo, full bool) {
 func normalizeTools(cfg *Config, rc *rawConfig) {
 	deferred := DefaultDeferredToolsConfig()
 	ptc := DefaultPTCConfig()
-	// sandbox 从整表缺省起步：段/键没写就取缺省（尤其 enabled=true，零值 false 会静默关掉沙箱）。
-	// Profile / MinTier 的枚举归一化与告警只在 SetGlobalSandbox 一处做，两个口径会漂。
+	// sandbox starts from the whole-table default: a missing section or key takes the default (especially enabled=true, since the zero value false would silently switch the sandbox off). Profile / MinTier enum
+	// normalisation and warnings happen only in SetGlobalSandbox, or the two would drift.
 	sandbox := DefaultSandboxConfig()
 	if rc.Tools != nil {
 		if d := rc.Tools.Deferred; d != nil {
@@ -452,7 +452,7 @@ func normalizeTools(cfg *Config, rc *rawConfig) {
 			if s.Profile != "" {
 				sandbox.Profile = s.Profile
 			}
-			// network 缺省与零值同为 false，写 false 与不写同义，直接取。
+			// network's default and zero value are both false, so writing false means the same as not writing it - taken directly.
 			sandbox.Network = s.Network
 			if s.MinTier != "" {
 				sandbox.MinTier = s.MinTier
@@ -476,9 +476,9 @@ func normalizeTools(cfg *Config, rc *rawConfig) {
 	cfg.Tools.Sandbox = sandbox
 }
 
-// normalizeCompression 把 [compression] 整段折成 EnhancedCommanderConfig：
-// level → 两个布尔；两个数值键（context_compression_threshold / tool_result_keep_tokens）在这里
-// 就地透传，写了 <=0 与没写同义（保持 0 = 取代码默认，由 internal/compression 兜底解析）。
+// normalizeCompression folds the whole [compression] section into EnhancedCommanderConfig:
+// level -> two booleans; the two numeric keys (context_compression_threshold / tool_result_keep_tokens) are passed
+// through as-is, where <= 0 means the same as not written (0 = use the code default, resolved in internal/compression).
 func normalizeCompression(cfg *Config, rc *rawConfig) {
 	level := strings.ToLower(strings.TrimSpace(compressionLevel(rc)))
 	ec := EnhancedCommanderConfig{}
@@ -504,8 +504,8 @@ func normalizeCompression(cfg *Config, rc *rawConfig) {
 			ec.ToolResultKeepTokens = *k
 		}
 	}
-	// 标记「level 已折算过」：没经过本函数的零值 EnhancedCommanderConfig 才会被
-	// ContextCompressionEnabled() 当成缺省 full（见 config.go 的 compressionLevelDefined）。
+	// Marks that "level has been folded": only a zero-valued EnhancedCommanderConfig that never went through this
+	// function is treated as the default full by ContextCompressionEnabled() (see compressionLevelDefined in config.go).
 	ec.compressionLevelDefined = true
 	cfg.EnhancedCommander = ec
 }
@@ -598,7 +598,7 @@ func normalizeBlueprint(cfg *Config, rc *rawConfig) {
 		if r.Enable != nil {
 			b.Enable = *r.Enable
 		}
-		// nil = 没写这个键 → 默认三处；显式 [] = 用户就是要关掉全部注入。
+		// nil = this key was not written -> the default three places; an explicit [] = the user really wants all injection off.
 		if r.InjectInto != nil {
 			b.InjectInto = r.InjectInto
 		}
@@ -637,9 +637,9 @@ func normalizeGitCheckpoint(cfg *Config, rc *rawConfig) {
 	cfg.GitCheckpoint = g
 }
 
-// normalizeTelemetry 归一化 [telemetry]：content 只认 off | ref | full（trim + 小写），
-// 非法值按「没写」处理（置 ""，由 telemetry 包回落到 env / 默认 off）——
-// 拼错一个档位不该把 trace 悄悄切成 full，那会把消息体全量写进 trace 文件。
+// normalizeTelemetry normalises [telemetry]: content accepts only off | ref | full (trimmed + lower-cased);
+// an invalid value is treated as "not written" (set to "", and the telemetry package falls back to env / default off) -
+// a typo in the level must not quietly switch traces to full and write every message body into the trace file.
 func normalizeTelemetry(cfg *Config, rc *rawConfig) {
 	t := TelemetryConfig{}
 	if rc != nil && rc.Telemetry != nil && rc.Telemetry.Content != nil {
@@ -655,7 +655,7 @@ func normalizeTelemetry(cfg *Config, rc *rawConfig) {
 	cfg.Telemetry = t
 }
 
-// sortedKeys 让 map 迭代有确定顺序（告警与测试输出可预期）。
+// sortedKeys gives map iteration a definite order (warnings and test output stay predictable).
 func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {

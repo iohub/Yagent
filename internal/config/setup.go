@@ -1,6 +1,6 @@
-// 本文件服务"首次使用引导"（docs/config-trim-onboarding-design.md）：
-// 手写 config.toml 是不友好的 —— provider 块要拼三段、密钥要放对、改完还未必知道有没有生效。
-// 这里提供引导页需要的三样东西：写 provider / 写首启必答项 / 判断"这台机器需不需要被领进引导页"。
+// This file serves the first-run onboarding (docs/config-trim-onboarding-design.md):
+// hand-writing config.toml is unfriendly - a provider block needs three sections stitched together, the key has to go
+// onboarding page needs: write a provider / write the first-run answers / decide whether this machine needs onboarding.
 package config
 
 import (
@@ -15,8 +15,8 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// ProviderDraft 是引导页里一个 provider 的完整取值。
-// APIKey 与 APIKeyEnv 互斥：写了变量名就不再落明文，WriteProvider 会删掉另一行。
+// ProviderDraft is the complete set of values for one provider on the onboarding page.
+// APIKey and APIKeyEnv are mutually exclusive: giving a variable name stops plain text from being written, and WriteProvider deletes the other line.
 type ProviderDraft struct {
 	Name            string // [global.llm.providers.<Name>]
 	Model           string
@@ -24,17 +24,17 @@ type ProviderDraft struct {
 	APIKey          string
 	APIKeyEnv       string
 	APIFormat       string // "" | "openai" | "anthropic"
-	ReasoningEffort string // "" = 不发这个字段
-	MaxTokens       int    // <=0 = 不写
-	ContextWindow   int    // <=0 = 不写（TUI 上下文进度条随之消失）
+	ReasoningEffort string // "" = do not emit this field
+	MaxTokens       int    // <=0 = not written
+	ContextWindow   int    // <=0 = not written (the TUI context bar disappears with it)
 	Temperature     float64
 }
 
-// providerNameRe 限定能安全拼进 TOML 表头的名字。
-// 表名里出现点号或引号会造出嵌套表或畸形文件，那是"写完下次启动加载不了"级别的错误。
+// providerNameRe limits names that can safely be spliced into a TOML table header.
+// A dot or a quote in the table name creates nested tables or a malformed file - an error of the "next start cannot load it" class.
 var providerNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
-// IsValidProviderName 校验 provider 名。
+// IsValidProviderName validates a provider name.
 func IsValidProviderName(name string) error {
 	if name == "" {
 		return fmt.Errorf("config: provider name is empty")
@@ -45,10 +45,10 @@ func IsValidProviderName(name string) error {
 	return nil
 }
 
-// WriteProvider 写入（或覆盖）一个 provider 块。
-// 逐键走 SetKeyInSection 的文本级替换，所以块外的注释与行序不受影响；
-// 代价是块内每个键各一次读+原子写（一次 provider 保存 = 7 次 rename）。
-// 块是新建时按字段声明顺序追加到文件末尾。
+// WriteProvider writes (or overwrites) one provider block.
+// Each key goes through SetKeyInSection's text-level replacement, so comments and line order outside the block are untouched;
+// the cost is one read plus atomic write per key (one provider save = 7 renames).
+// A new block is appended to the end of the file in field declaration order.
 func WriteProvider(path string, d ProviderDraft) error {
 	if err := IsValidProviderName(d.Name); err != nil {
 		return err
@@ -79,35 +79,35 @@ func WriteProvider(path string, d ProviderDraft) error {
 	if d.MaxTokens > 0 {
 		kv["max_tokens"] = strconv.Itoa(d.MaxTokens)
 	}
-	// context_window 已从 schema 删除（上下文窗口由模型目录解析）：写完 provider 顺手把它
-	// 从文件里删掉，见下面的 drop 表。
-	// temperature 的 0 按"没配"处理（裸 float64 分不清写了 0.0 和没写，
-	// 而显式发 temperature:0 会把服务端采样顶成贪心解码），所以 0 时不写这一行。
+	// context_window has been removed from the schema (the context window comes from the model catalog): saving a provider
+	// also deletes it from the file, see the drop table below.
+	// temperature 0 is treated as "not configured" (a bare float64 cannot tell 0.0 from absent, and sending an explicit
+	// temperature:0 would push server sampling into greedy decoding), so that line is not written when it is 0.
 	if d.Temperature > 0 {
 		kv["temperature"] = strconv.FormatFloat(d.Temperature, 'g', -1, 64)
 	}
 
-	// 声明顺序：map 无序，这里给一个固定顺序，保证新建块的行序可预期。
+	// Declaration order: a map is unordered, so a fixed order is given here to keep a new block's line order predictable.
 	for _, key := range providerKeyOrder(kv) {
 		if err := SetKeyInSection(path, section, key, kv[key]); err != nil {
 			return fmt.Errorf("config: write provider %q: %w", d.Name, err)
 		}
 	}
 
-	// 互斥与"收回默认"都必须显式删行，否则旧的明文 key 会以"已经不生效的那一行"
-	// 继续留在文件里。
+	// Mutual exclusion and "take back the default" both require an explicit delete, otherwise the old plaintext key would
+	// remain in the file as a line that no longer has any effect.
 	//
-	// temperature 不在这张表里：它不是表单管理的字段，WriteProvider 只在
-	// draft.Temperature > 0 时把它写成那个值，否则原样留着文件里的行。
-	// "调用方没说 = 继承"是这里唯一安全的默认 —— 反过来（0 就删行）会让每个新增的
-	// 可编辑字段都埋一颗"保存一次抹掉一个用户设置"的雷。
+	// temperature is not in this table: it is not a field the form manages, and WriteProvider only writes it when
+	// draft.Temperature > 0, leaving the file's line alone otherwise.
+	// "the caller said nothing = inherit" is the only safe default here - the reverse (delete the line when it is 0) would
+	// plant a "one save wipes a user setting" landmine for every new editable field.
 	drop := map[string]bool{
 		"api_key":          d.APIKeyEnv != "",
 		"api_key_env":      d.APIKeyEnv == "",
 		"api_format":       d.APIFormat == "" || strings.EqualFold(d.APIFormat, "openai"),
 		"reasoning_effort": d.ReasoningEffort == "",
 		"max_tokens":       d.MaxTokens <= 0,
-		"context_window":   true, // 已从 schema 删除：保存即清理残留的旧键
+		"context_window":   true, // already removed from the schema: saving cleans up the leftover old key
 	}
 	for _, key := range providerKeyOrder(drop) {
 		if !drop[key] {
@@ -120,7 +120,7 @@ func WriteProvider(path string, d ProviderDraft) error {
 	return nil
 }
 
-// providerKeyOrder 让 map 迭代有确定顺序（同一份输入两次写出逐字节相同的文件）。
+// providerKeyOrder gives map iteration a definite order (the same input writes a byte-identical file twice).
 func providerKeyOrder[T any](m map[string]T) []string {
 	order := []string{
 		"model", "api_base_url", "api_key", "api_key_env", "api_format",
@@ -144,8 +144,8 @@ func providerKeyOrder[T any](m map[string]T) []string {
 	return append(out, rest...)
 }
 
-// DeleteProvider 删除一个 provider 块。它还被任何 use_provider / fallback_providers
-// 引用时直接拒绝 —— 留下一个"加载即失败"的文件比拒绝一次删除更糟。
+// DeleteProvider deletes a provider block. It refuses while any use_provider / fallback_providers still references it -
+// leaving a file that fails on load is worse than refusing one delete.
 func DeleteProvider(path, name string) error {
 	refs, err := ProviderReferences(path, name)
 	if err != nil {
@@ -157,8 +157,8 @@ func DeleteProvider(path, name string) error {
 	return RemoveSection(path, "llm.providers."+name)
 }
 
-// DecodeRaw 把配置文件解成无类型 map。引导页与引用扫描都走这里而不是 LoadFromFile：
-// "想删掉一个坏 provider"恰恰常发生在配置已经加载不了的时候。
+// DecodeRaw decodes the config file into an untyped map. The onboarding page and reference scanning use this rather than
+// LoadFromFile: "wanting to delete a broken provider" happens exactly when the config no longer loads.
 func DecodeRaw(path string) (map[string]any, error) {
 	var raw map[string]any
 	if _, err := toml.DecodeFile(path, &raw); err != nil {
@@ -167,7 +167,7 @@ func DecodeRaw(path string) (map[string]any, error) {
 	return raw, nil
 }
 
-// ProviderReferences 列出配置文件里引用该 provider 的位置。
+// ProviderReferences lists the places in the config file that reference this provider.
 func ProviderReferences(path, name string) ([]string, error) {
 	raw, err := DecodeRaw(path)
 	if err != nil {
@@ -176,13 +176,13 @@ func ProviderReferences(path, name string) ([]string, error) {
 	return ProviderRefs(raw, name), nil
 }
 
-// ProviderRefs 在已解码的 map 上找引用位置（人话，可直接显示给用户）。
-// 导出是因为引导页也持有同一份 raw：引用判据只能有一处实现，
-// 两份同形实现迟早对不上（AGENTS.md §11 坑 18 的老病）。
+// ProviderRefs finds the references in an already decoded map (in words, ready to show the user).
+// It is exported because the onboarding page holds the same raw map: the reference rule can only have one
+// implementation, and two copies of the same logic eventually disagree (the old complaint in AGENTS.md §11 pitfall 18).
 //
-// 路径字符串一律是新 schema 的形状（llm.use_provider / llm.agents.<agent> /
-// llm.providers.<name>.fallback_providers）：这是显示给用户看的，指向已经不存在的段落
-// 等于让他去找一个不存在的键。
+// Path strings always use the new schema shape (llm.use_provider / llm.agents.<agent> /
+// llm.providers.<name>.fallback_providers): they are shown to the user, and pointing at a section
+// that no longer exists sends them looking for a key that is not there.
 func ProviderRefs(raw map[string]any, name string) []string {
 	var refs []string
 	mark := func(where, got string) {
@@ -199,7 +199,7 @@ func ProviderRefs(raw map[string]any, name string) []string {
 				if s, ok := v.(string); ok {
 					mark("llm."+parent+"."+sub, s)
 				} else if entry, ok := v.(map[string]any); ok {
-					// 兼容旧写法（[agents.llm.<agent>] use_provider = … 仍留在文件里）
+					// also supports the old spelling ([agents.llm.<agent>] use_provider = ... still in the file)
 					mark("llm."+parent+"."+sub, stringAt2(entry, "use_provider"))
 				}
 			}
@@ -226,9 +226,9 @@ func ProviderRefs(raw map[string]any, name string) []string {
 			}
 		}
 	}
-	// 旧 schema 的引用位置同样算引用：删掉一个还被 [global.llm] / [agents.llm.*] /
-	// [tools.llm.*] 指着的 provider 会造出"加载即失败"的文件。这些段落下次改写时
-	// 会消失，在那之前必须照旧拦住。
+	// Old-schema references count too: deleting a provider still referenced by [global.llm] / [agents.llm.*] /
+	// [tools.llm.*] creates a file that fails on load. Those sections disappear the next time they are
+	// rewritten, but until then they must keep being blocked.
 	mark("global.llm.use_provider", stringAt(raw, "global", "llm", "use_provider"))
 	mark("agents.llm.use_provider", stringAt(raw, "agents", "llm", "use_provider"))
 	mark("tools.llm.use_provider", stringAt(raw, "tools", "llm", "use_provider"))
@@ -297,19 +297,19 @@ func anySlice(v any) []any {
 	return s
 }
 
-// FirstRunDraft 是引导页在 provider 之外会问的几项（决策记录 D3）。
-// 只覆盖"首启真的需要决定"的键，其余全部保持模板默认。
+// FirstRunDraft is what the onboarding page asks besides the provider (decision record D3).
+// It covers only the keys that really need a decision on first run; everything else keeps the template default.
 type FirstRunDraft struct {
 	UseProvider    string        // [global.llm] use_provider
-	Lang           string        // [agent] lang；"" = 不注入语言指令
-	YoloMode       bool          // [agent] yolo_mode 落 "workspace"（旧的两个布尔合并成一个枚举）
-	FullYoloMode   bool          // [agent] yolo_mode 落 "full"
-	RoutingMode    string        // [llm.routing] mode：auto | fixed
+	Lang           string        // [agent] lang; "" = do not inject a language instruction
+	YoloMode       bool          // [agent] yolo_mode set to "workspace" (the two old booleans merged into one enum)
+	FullYoloMode   bool          // [agent] yolo_mode set to "full"
+	RoutingMode    string        // [llm.routing] mode: auto | fixed
 	BrowserEnabled bool          // [browser] enable
-	LLMTimeout     time.Duration // [llm] timeout；<=0 = 不写
+	LLMTimeout     time.Duration // [llm] timeout; <=0 = not written
 }
 
-// WriteFirstRun 写首启必答项。逐项用文本级替换，注释与无关行不动。
+// WriteFirstRun writes the first-run answers. Each item uses text-level replacement, so comments and unrelated lines are untouched.
 func WriteFirstRun(path string, d FirstRunDraft) error {
 	if d.UseProvider != "" {
 		if err := PersistUseProvider(path, "llm", d.UseProvider); err != nil {
@@ -326,7 +326,7 @@ func WriteFirstRun(path string, d FirstRunDraft) error {
 			return err
 		}
 	}
-	// 两个旧布尔合并成 [agent] yolo_mode 枚举：off | workspace | full。
+	// The two old booleans merge into the [agent] yolo_mode enum: off | workspace | full.
 	if err := SetKeyInSection(path, "agent", "yolo_mode", tomlBasicString(yoloModeEnum(d.YoloMode, d.FullYoloMode))); err != nil {
 		return err
 	}
@@ -341,8 +341,8 @@ func WriteFirstRun(path string, d FirstRunDraft) error {
 	return nil
 }
 
-// yoloModeEnum 把（yolo_mode, full_yolo_mode）两个布尔折成 [agent] yolo_mode 的枚举值：
-// off → off；workspace → workspace；full → full（full 蕴含 workspace）。
+// yoloModeEnum folds the two booleans (yolo_mode, full_yolo_mode) into the [agent] yolo_mode enum value:
+// off -> off; workspace -> workspace; full -> full (full implies workspace).
 func yoloModeEnum(yolo, full bool) string {
 	switch {
 	case full:
@@ -354,8 +354,8 @@ func yoloModeEnum(yolo, full bool) string {
 	}
 }
 
-// placeholderAPIKeys 是模板与文档里出现过的占位密钥。
-// 判据要精确到"这些串"而不是长度启发式：真实密钥也可能很短，误判会把能用的人锁在门外。
+// placeholderAPIKeys are the placeholder keys that appear in the template and the docs.
+// The check must match exactly these strings rather than use a length heuristic: a real key can be short, and a false positive locks a working user out.
 var placeholderAPIKeys = map[string]bool{
 	"":                true,
 	"your-key":        true,
@@ -369,32 +369,32 @@ var placeholderAPIKeys = map[string]bool{
 	"dummy-key":       true,
 }
 
-// IsPlaceholderKey 报告这个值是不是"还没填"。
-// 模板自带 api_key = "your-key"，而 validate() 只查非空 —— 于是全新机器校验通过、
-// TUI 正常启动，直到第一次提交任务才在 LLM 调用上炸（且错误只进日志文件）。
+// IsPlaceholderKey reports whether this value is still "not filled in".
+// The template ships api_key = "your-key" and validate() only checks for emptiness - so a fresh machine passes
+// validation and the TUI starts normally, until the first submitted task blows up in the LLM call (and only in the log file).
 func IsPlaceholderKey(s string) bool {
 	if placeholderAPIKeys[strings.TrimSpace(s)] {
 		return true
 	}
 	t := strings.TrimSpace(s)
-	// 全 x/X 的占位（"xxx"、"XXXXXXXX"）
+	// an all-x/X placeholder ("xxx", "XXXXXXXX")
 	if t != "" && strings.Trim(t, "xX") == "" {
 		return true
 	}
 	return strings.HasPrefix(t, "your-")
 }
 
-// SetupReason 是"为什么要进引导页"。
+// SetupReason is why onboarding is entered.
 type SetupReason int
 
 const (
-	// SetupNotNeeded 配置看着可用。
+	// SetupNotNeeded the config looks usable.
 	SetupNotNeeded SetupReason = iota
-	// SetupFreshInstall 配置文件是本次启动才生成的。
+	// SetupFreshInstall the config file was generated on this start.
 	SetupFreshInstall
-	// SetupPlaceholderKey 生效 provider 的密钥还是占位符。
+	// SetupPlaceholderKey the effective provider's key is still a placeholder.
 	SetupPlaceholderKey
-	// SetupBroken 加载或校验失败，详情在 Detail。
+	// SetupBroken loading or validation failed, details in Detail.
 	SetupBroken
 )
 
@@ -411,13 +411,13 @@ func (r SetupReason) String() string {
 	}
 }
 
-// NeedsSetup 决定这次启动要不要把用户领进引导页。判据全部来自配置本身
-// （没写、还是占位符、还是读不了），不引入"看过一次就不再问"的标记文件 ——
-// 那是第二份事实，会和配置本身漂移。
+// NeedsSetup decides whether this start should lead the user into onboarding. The criteria come only from the
+// config itself (not written, still a placeholder, unreadable) with no "seen once, do not ask again" marker file -
+// that would be a second source of truth that drifts from the config.
 //
-// 注意 fileCreated 只能由 EnsureConfigExists 给出：模板已存在但密钥没填的情形
-// 靠 SetupPlaceholderKey 接住，两条判据合起来才覆盖"全新机器"的两种走法
-// （第一次启动就配好 / 生成后一直没管）。
+// Note that fileCreated can only come from EnsureConfigExists: the case "template exists but the key is empty" is
+// caught by SetupPlaceholderKey, and the two criteria together cover both ways a fresh machine goes
+// (configured on the first start / left alone after generation).
 func NeedsSetup(cfg *Config, path string, fileCreated bool, loadErr error) (SetupReason, string) {
 	if loadErr != nil {
 		return SetupBroken, loadErr.Error()
@@ -434,8 +434,8 @@ func NeedsSetup(cfg *Config, path string, fileCreated bool, loadErr error) (Setu
 	if err != nil {
 		return SetupBroken, err.Error()
 	}
-	// 走环境变量提供的密钥不在文件里，IsPlaceholderKey 不适用；
-	// 变量没设置会在 validate() 就失败，落到 SetupBroken。
+	// A key supplied through the environment is not in the file, so IsPlaceholderKey does not apply; an unset
+	// variable already fails validate() and lands in SetupBroken.
 	if provider.APIKeyEnv != "" {
 		return SetupNotNeeded, ""
 	}
@@ -445,11 +445,11 @@ func NeedsSetup(cfg *Config, path string, fileCreated bool, loadErr error) (Setu
 	return SetupNotNeeded, ""
 }
 
-// ConfigDir 返回引导页要落盘的配置目录（~/.yagent/config），供"该写哪个文件"的展示用。
+// ConfigDir returns the config directory the onboarding page writes to (~/.yagent/config), for showing "which file".
 //
-// home 推导统一走 active_profile.go 的 userHome()：全仓只许有一份 os.UserHomeDir
-// 调用，否则某个落点迟早跑到别的 home 下去（TUI 面板列 A 目录、CLI 写 B 目录）。
-// 兜底仍是相对 "config"（逐字节保持加 profile 之前的行为）。
+// home resolution always goes through userHome() in active_profile.go: the whole repo may have only one
+// os.UserHomeDir call, otherwise some path eventually lands in another home (the TUI panel lists directory A while the CLI writes B).
+// The fallback is still the relative "config" (byte-identical to the behaviour before profiles were added).
 func ConfigDir() string {
 	if home, ok := userHome(); ok {
 		return filepath.Join(home, ".yagent", "config")

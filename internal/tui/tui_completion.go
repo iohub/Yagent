@@ -10,8 +10,8 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// completionKind 区分"内置命令"与"技能"：今天两者混在一个 []string 里，
-// 靠显示层的硬编码特判区分，撞名时会静默吞掉技能。
+// completionKind distinguishes "built-in command" from "skill": today both live in one []string and are told apart
+// by a hardcoded special case in the display layer, which silently swallows a skill when the names collide.
 type completionKind string
 
 const (
@@ -19,19 +19,19 @@ const (
 	completionSkill completionKind = "skill"
 )
 
-// completionItem 是斜杠补全列表的一行。
+// completionItem is one row of the slash completion list.
 type completionItem struct {
 	name string
 	kind completionKind
 	desc string
 }
 
-// slashBuiltins 是 `/` 前缀认的内置命令（显示顺序即此序）。
-// 必须与应用命令逐条对上：斜杠前缀默认是搜索，不在这里列出来的命令会变成搜字符串。
+// slashBuiltins are the built-in commands recognised after the `/` prefix (the display order is this order).
+// They must match the application commands one by one: the slash prefix defaults to search, so a command missing here becomes a string search.
 //
-// 第二列是 i18n 键而不是字面文案：补全面板要跟着 TUI 当前语言走（英文是默认语言，
-// 老版本这里写死中文，英文界面下整个面板都是中文）。键在 skillCompletionItems 里
-// 用 trText 解析，目录里缺一条就会渲染出 [Missing translation: …]。
+// The second column is an i18n key rather than literal text: the completion panel follows the TUI's current
+// language (English is the default; older versions hardcoded Chinese here, so the whole panel was Chinese in
+// the English UI). The key is resolved by trText in skillCompletionItems; a missing catalogue entry renders as [Missing translation: ...].
 var slashBuiltins = []struct {
 	name    string
 	descKey string
@@ -48,9 +48,9 @@ var slashBuiltins = []struct {
 	{"profile", "SlashCmdDescProfile"},
 }
 
-// skillCompletionItems 组装斜杠补全列表：内置命令在前，技能在后。
-// 撞名时**内置命令胜**（与 TUI 键位抢键的既有规则同取向，根 AGENTS.md §11 坑 29），
-// 并且只 warn 一次 —— 补全每敲一个字都会重建，每次 warn 会刷屏。
+// skillCompletionItems assembles the slash completion list: built-in commands first, skills after.
+// On a name collision the built-in command wins (the same stance as the rule for keys grabbed by the TUI, root AGENTS.md §11 pitfall 29),
+// and it warns only once - completion is rebuilt on every keystroke, so warning every time would flood the screen.
 func skillCompletionItems(registry *skills.Registry, query string, warned map[string]bool) []completionItem {
 	items := make([]completionItem, 0, len(slashBuiltins)+8)
 	builtins := make(map[string]bool, len(slashBuiltins))
@@ -85,7 +85,7 @@ func skillCompletionItems(registry *skills.Registry, query string, warned map[st
 	return items
 }
 
-// selectedCompletionItem 返回高亮的那一行（越界/关闭时 ok=false）。
+// selectedCompletionItem returns the highlighted row (ok=false when out of range or closed).
 func (m *model) selectedCompletionItem() (completionItem, bool) {
 	if !m.skillAutoComplete || len(m.skillSuggestions) == 0 {
 		return completionItem{}, false
@@ -96,9 +96,9 @@ func (m *model) selectedCompletionItem() (completionItem, bool) {
 	return m.skillSuggestions[m.skillSuggestionIdx], true
 }
 
-// splitSlashSkill 把 `/name rest of args` 拆成 (name, args)。
-// 只认首个 token 精确命中技能名（见 processCommand）：技能名是 kebab-case，
-// 搜索词通常不是，所以误判成技能的概率远低于漏判。
+// splitSlashSkill splits `/name rest of args` into (name, args).
+// Only the first token, matching a skill name exactly, is recognised (see processCommand): skill names are kebab-case
+// while search terms usually are not, so a false positive is far less likely than a miss.
 func splitSlashSkill(cmd string) (name, args string) {
 	rest := strings.TrimPrefix(strings.TrimSpace(cmd), "/")
 	name, args, _ = strings.Cut(rest, " ")
@@ -106,41 +106,41 @@ func splitSlashSkill(cmd string) (name, args string) {
 	return name, strings.TrimSpace(args)
 }
 
-// ── 补全面板的分组与几何 ──
+// Completion panel grouping and geometry
 //
-// 面板的**行数**由 renderSkillSuggestions（画）与 editorBlockHeight（算）两处共用同一份
-// 分组口径。footer 的块序与 computeFooterHeight 必须逐块一致（AGENTS.md 硬约束 3），
-// 两各算一套就是差一行、整屏滚动抖动。
+// The panel's row count is shared by renderSkillSuggestions (draws) and editorBlockHeight (counts) through the same
+// grouping rule. The footer's block order must match computeFooterHeight block by block (AGENTS.md hard constraint 3);
+// two separate calculations mean one row off and the whole screen jitters.
 
-// completionIndent 是补全行的左缩进：输入面板正文从第 4 列起（左右边框 + 内边距各 1），
-// 面板贴在输入框下面，缩进不同就会往左探出输入框。
+// completionIndent is the left indent of a completion row: the input panel's text starts at column 4 (borders
+// plus padding, one each), and the panel sits under the input box, so a different indent would poke out to the left.
 const completionIndent = 4
 
 const (
-	// completionCursorWidth 是光标列的宽度：选中换 "▶"、未选中换空格，列数不变，
-	// 名字列才不会随高亮行左右跳。
+	// completionCursorWidth is the width of the cursor column: "▶" when selected, a space otherwise, so the column
+	// count never changes and the name column does not shift with the highlighted row.
 	completionCursorWidth = 2
-	// completionNameGap 是名字列与说明列之间的固定间隔。
+	// completionNameGap is the fixed gap between the name column and the description column.
 	completionNameGap = 1
-	// completionMinBand 是内容区下限：再窄就摆不下"光标列 + 一个字符的名字"。
-	// 与 computeFieldWidth 的 minField 同取向 —— 那种宽度的终端连输入面板本身都放不下，
-	// 这里只保证不算出负宽度、不 panic。
+	// completionMinBand is the content area floor: any narrower and "cursor column + a one-character name" no longer fits.
+	// The same stance as minField in computeFieldWidth - a terminal that size cannot even hold the input panel;
+	// this only guarantees no negative width and no panic.
 	completionMinBand = 3
-	// completionFallbackWidth 是 termWidth 未就绪时的回落宽度，与 computeFieldWidth
-	// 和 renderAirlineStatusBar 同一口径（80）。
+	// completionFallbackWidth is the fallback width before termWidth is ready, the same measure as computeFieldWidth
+	// and renderAirlineStatusBar (80).
 	completionFallbackWidth = 80
 )
 
-// 配色取 common 的语义令牌（AGENTS.md §15：全仓只有一套深色），只有 lavender 141 例外：
-// 它在 ColorTokens 里没有对应项，而 141 这一档在本包里已经是"标题/强调"一族
-// （活动 tab、thinklink、LLM 调用）。
+// Colours come from common's semantic tokens (AGENTS.md §15: one dark palette in the whole repo), with the
+// exception of lavender 141: it has no counterpart in ColorTokens, and 141 is already in the "title/emphasis"
+// family in this package (active tab, thinklink, LLM call).
 var (
 	completionTokens = common.DarkModeColors()
 
 	completionIndentStyle = lipgloss.NewStyle().PaddingLeft(completionIndent)
 
-	// 两组各用一个图形符号 + 一档蓝：原来的 [cmd]/[skill] 角标把 7 行里的 6 行
-	// 贴成同一个无样式标签，等于没给信息。
+	// Each group gets its own glyph and one shade of blue: the old [cmd]/[skill] badges pasted the same unstyled
+	// label on 6 of 7 rows, which carried no information at all.
 	completionGroupCmdStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("141")).Bold(true)
 	completionGroupSkillStyle = lipgloss.NewStyle().Foreground(completionTokens.PrimaryBright).Bold(true)
 	completionGroupRuleStyle  = lipgloss.NewStyle().Foreground(completionTokens.SurfaceRaised)
@@ -149,31 +149,31 @@ var (
 	completionNameStyle   = lipgloss.NewStyle().Foreground(completionTokens.TextSecondary)
 	completionDescStyle   = lipgloss.NewStyle().Foreground(completionTokens.TextMuted)
 
-	// 选中行整行铺 236 底色，说明列必须从 244 提到 252：244 压在 236 上只有 3.3:1，
-	// 达不到本仓"压在底色上的字 ≥4.5:1"那条底线（见 TestCategoryRows_OnBandTextIsReadable）。
+	// The selected row fills the whole row with background 236, so the description column must go from 244 to 252:
+	// 244 on 236 is only 3.3:1, below this repo's floor of "text on a band >= 4.5:1" (see TestCategoryRows_OnBandTextIsReadable).
 	completionNameSelStyle = lipgloss.NewStyle().Foreground(completionTokens.Primary).Bold(true)
 	completionDescSelStyle = lipgloss.NewStyle().Foreground(completionTokens.TextPrimary)
 	completionSelRowStyle  = lipgloss.NewStyle().Background(completionTokens.Surface)
 )
 
-// completionRow 是面板里的一行条目，带着它在 m.skillSuggestions 里的下标：
-// m.skillSuggestionIdx 是**全局**下标（Tab 按它取模循环，见 tui_update_keys.go），
-// 分组只改呈现顺序，不能改"选中"的含义。
+// completionRow is one entry row, carrying its index in m.skillSuggestions:
+// m.skillSuggestionIdx is a GLOBAL index (Tab cycles modulo it, see tui_update_keys.go), and grouping only
+// changes the presentation order, never what "selected" means.
 type completionRow struct {
 	index int
 	item  completionItem
 }
 
-// completionGroup 是面板里的一组（内置命令或技能）。
+// completionGroup is one group in the panel (built-in commands or skills).
 type completionGroup struct {
 	kind completionKind
 	rows []completionRow
 }
 
-// skillCompletionGroups 把补全列表按 kind 分成两组，命令在前、技能在后；**空组不出现**
-// —— 输入 `/h` 只剩 history 时不该冒出一个空的技能组标题（`CompletionGroupSkillLabel`，
-// 英文界面下是 "◇ Skills"）。
-// 组内保持 m.skillSuggestions 的原始顺序（数据层已经是命令在前、技能在后）。
+// skillCompletionGroups splits the completion list into two groups by kind, commands first and skills after; an
+// EMPTY GROUP DOES NOT APPEAR - typing `/h` and leaving only history must not conjure an empty skill heading
+// (`CompletionGroupSkillLabel`, "◇ Skills" in the English UI).
+// Within a group the original order of m.skillSuggestions is kept (the data layer already puts commands first).
 func skillCompletionGroups(items []completionItem) []completionGroup {
 	var cmdRows, skillRows []completionRow
 	for i, item := range items {
@@ -194,9 +194,9 @@ func skillCompletionGroups(items []completionItem) []completionGroup {
 	return groups
 }
 
-// skillSuggestionHeaderCount 是"当前这次会渲染出几行组头"的唯一口径：
-// 命令组非空算一行、技能组非空算一行。renderSkillSuggestions 与 editorBlockHeight
-// 都必须走它 —— 在这里写死 +2，只在窄查询下（只剩一组）就会多算一行高度。
+// skillSuggestionHeaderCount is the single measure of "how many heading rows this render emits":
+// a non-empty command group counts one row, a non-empty skill group another. renderSkillSuggestions and
+// editorBlockHeight must both go through it - hardcoding +2 here overcounts by a row when a narrow query leaves only one group.
 func (m *model) skillSuggestionHeaderCount() int {
 	if !m.skillAutoComplete || len(m.skillSuggestions) == 0 {
 		return 0
@@ -204,8 +204,8 @@ func (m *model) skillSuggestionHeaderCount() int {
 	return len(skillCompletionGroups(m.skillSuggestions))
 }
 
-// completionBandWidth 是补全行去掉缩进后的内容区宽度：组头的分隔线补满它，
-// 选中行的底色铺满整行（缩进 + 内容区）也是由它推出来的。
+// completionBandWidth is the content width of a completion row without the indent: the group heading's rule
+// fills it, and the selected row's full-width background (indent + content area) is derived from it too.
 func (m *model) completionBandWidth() int {
 	width := m.termWidth
 	if width <= 0 {
@@ -218,12 +218,12 @@ func (m *model) completionBandWidth() int {
 	return band
 }
 
-// completionGroupHeader 渲染组头 `◆ 命令 ─────…`。分隔线吃掉剩下的宽度；
-// 窄屏放不下线时只留标题（宁可不补线，也不能让 strings.Repeat 收到负宽度），
-// 连标题都放不下时按显示宽度截断 —— 组头折成两行就等于 footer 少算一行，整屏抖。
+// completionGroupHeader renders a group heading `◆ Commands ─────...`. The rule takes the remaining width; on a
+// narrow screen where the rule does not fit only the title is kept (better no rule than strings.Repeat with a
+// negative width), and when even the title does not fit it is truncated by display width - a heading wrapping onto two rows would make the footer miscount and the screen jitter.
 //
-// 组标题走 i18n 目录（英文是 "◆ Commands"/"◇ Skills"），所以分隔线宽度必须
-// 按**当前语言**渲染出的标题重新算 —— 这里写死中文宽度会在英文界面下差几格。
+// The group title comes from the i18n catalogue ("◆ Commands"/"◇ Skills" in English), so the rule width must be
+// recomputed from the title rendered in the CURRENT language - a hardcoded Chinese width would be several cells off in English.
 func completionGroupHeader(kind completionKind, band int) string {
 	var style lipgloss.Style
 	var label string
@@ -241,8 +241,8 @@ func completionGroupHeader(kind completionKind, band int) string {
 	return completionIndentStyle.Render(head)
 }
 
-// completionGroupNameCol 是该组的名字列宽 = 组内最长的名字（按显示宽度，CJK 算两列），
-// 但绝不挤掉光标列；下限 1 保证 truncateCells 不会收到 0（它把 width<=0 当"不截断"）。
+// completionGroupNameCol is the group's name column width = the longest name in the group (by display width, CJK
+// counting two columns), but it never squeezes the cursor column; the floor of 1 keeps truncateCells from receiving 0 (which it treats as "no truncation").
 func completionGroupNameCol(rows []completionRow, band int) int {
 	longest := 0
 	for _, row := range rows {
@@ -259,20 +259,20 @@ func completionGroupNameCol(rows []completionRow, band int) int {
 	return longest
 }
 
-// completionItemRow 渲染一行条目：`[2 列光标][名字补齐][1 空格][说明]`。
-// 截断一律在**上色之前**做：带 ANSI 的串按列截会把转义字节也算进宽度。
+// completionItemRow renders one entry row: [2-column cursor][padded name][1 space][description].
+// Truncation always happens BEFORE colouring: cutting an ANSI string by columns would count the escape bytes as width.
 func completionItemRow(row completionRow, nameCol, band int, selected bool) string {
 	name := truncateCells(row.item.name, nameCol)
 
-	// 说明列的预算：内容区 - 光标列 - 名字列 - 间隔。放不下就整段不写，
-	// 不留那个空格（尾随空格在选中行会被涂成一段没内容的色块）。
+	// The description column's budget is content area - cursor column - name column - gap. When it does not fit the
+	// description is not written at all, and the space is dropped too (a trailing space would be painted as an empty block on the selected row).
 	descCol := band - completionCursorWidth - nameCol - completionNameGap
 	desc := ""
 	if row.item.desc != "" && descCol > 0 {
 		desc = truncateCells(row.item.desc, descCol)
 	}
 
-	// 名字只有配上说明才需要补到列宽：没有说明列时补白只是尾随空格。
+	// A name only needs padding when there is a description column: with none, the padding is just trailing space.
 	nameCell := name
 	if desc != "" {
 		nameCell = padRight(name, nameCol)
@@ -284,8 +284,8 @@ func completionItemRow(row completionRow, nameCol, band int, selected bool) stri
 	}
 
 	if !selected {
-		// 光标列两格（两个空格），与选中行的 "▶" + 间隔同宽：列数一致，
-		// 名字列才不会随高亮行左右跳。
+		// The cursor column is two cells (two spaces), the same width as the selected row's "▶" plus gap: with an equal
+		// column count the name column does not shift with the highlighted row.
 		body := strings.Repeat(" ", completionCursorWidth) + nameStyle.Render(nameCell)
 		if desc != "" {
 			body += " " + descStyle.Render(desc)
@@ -293,10 +293,10 @@ func completionItemRow(row completionRow, nameCol, band int, selected bool) stri
 		return completionIndentStyle.Render(body)
 	}
 
-	// 选中行**逐段**涂底，而不是只在最外层上一次背景：lipgloss 每个内层片段末尾都发
-	// \x1b[m，那一下连背景一起关掉，于是光标与名字之间的裸空格会露出一格没铺满的缝
-	// （与侧栏横带同一个坑，判据见测试里的 bandGaps）。
-	// 宽度也在这里自己算死：整行 = 缩进 + 内容区，多一格就会被折行、footer 行数就对不上。
+	// The selected row paints the background SEGMENT BY SEGMENT rather than once on the outside: every inner lipgloss
+	// segment ends with \x1b[m, which turns the background off too, so the bare spaces between cursor and name would
+	// leave a gap (the same pitfall as the sidebar band, see bandGaps in the test).
+	// The width is also fixed here: whole row = indent + content area, and one cell more would wrap and break the footer row count.
 	used := completionCursorWidth + lipgloss.Width(nameCell)
 	if desc != "" {
 		used += completionNameGap + lipgloss.Width(desc)
@@ -314,19 +314,19 @@ func completionItemRow(row completionRow, nameCol, band int, selected bool) stri
 			completionSelRowStyle.Render(descStyle.Render(desc)),
 		)
 	}
-	// 缩进段已经单独发过一次（4 格），这里的 used 只数内容区，补白 = 内容区 - used。
+	// The indent segment has already been emitted (4 cells), so `used` counts the content area only and the padding is content area - used.
 	if fill := band - used; fill > 0 {
 		pieces = append(pieces, completionSelRowStyle.Render(strings.Repeat(" ", fill)))
 	}
 	return strings.Join(pieces, "")
 }
 
-// completionHintItemsLocalized 是面板底部的操作提示。**顺序就是优先级**：提示条放不进时
-// 从尾部整段丢弃，所以"怎么关掉这一屏"必须写在第一段（旧顺序把它放最后，
-// 窄终端上恰好把最丢不起的一条丢掉）。
+// completionHintItemsLocalized are the operating hints at the bottom of the panel. ORDER IS PRIORITY: when the
+// hint bar does not fit, segments are dropped from the tail, so "how to close this screen" must come first (the old
+// order put it last and dropped exactly the least affordable one on a narrow terminal).
 //
-// 文案跟当前语言走，所以每次渲染现取而不是包级变量缓存 —— 缓存在切语言后会留在旧语言上。
-// 三个元素恒为三条：少一条就是面板少一段提示，行数契约本身不受影响。
+// The text follows the current language, so it is fetched per render rather than cached in a package variable -
+// a cache would stay in the old language after switching. There are always exactly three elements: the row-count contract is unaffected.
 func completionHintItemsLocalized() []string {
 	return []string{
 		trText("CompletionHintClose"),
@@ -335,8 +335,8 @@ func completionHintItemsLocalized() []string {
 	}
 }
 
-// completionHintBar 渲染提示行。宽度不够时从尾部整段丢弃（与 renderHintBar 同一取向）：
-// 少一个提示只是信息少了，折成两行则是 footer 行数与 computeFooterHeight 对不上。
+// completionHintBar renders the hint row. When the width is insufficient, segments are dropped from the tail (the
+// same stance as renderHintBar): one hint fewer is just less information, while wrapping onto two rows would make the footer row count disagree with computeFooterHeight.
 func completionHintBar(band int) string {
 	return common.HintBarItems(completionHintItemsLocalized(), "   ", band)
 }

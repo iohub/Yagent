@@ -17,18 +17,18 @@ import (
 const (
 	indexVersion  = 1
 	indexFileName = "index.json"
-	maxScanLines  = 50 // 提取元数据时最多扫描的行数
+	maxScanLines  = 50 // maximum number of lines scanned when extracting metadata
 )
 
-// IndexEntry 是单个任务的轻量元数据
+// IndexEntry is the lightweight metadata of one task.
 type IndexEntry struct {
 	TaskID    string    `json:"task_id"`
-	Title     string    `json:"title"`      // 首条人类消息前30字符
-	CreatedAt time.Time `json:"created_at"` // 首条消息时间
-	UpdatedAt time.Time `json:"updated_at"` // 末条消息时间
-	MsgCount  int       `json:"msg_count"`  // 消息总数
-	FileSize  int64     `json:"file_size"`  // JSONL 文件大小
-	Mtime     time.Time `json:"mtime"`      // 文件修改时间，用于一致性校验
+	Title     string    `json:"title"`      // first 30 characters of the first human message
+	CreatedAt time.Time `json:"created_at"` // time of the first message
+	UpdatedAt time.Time `json:"updated_at"` // time of the last message
+	MsgCount  int       `json:"msg_count"`  // total number of messages
+	FileSize  int64     `json:"file_size"`  // JSONL file size
+	Mtime     time.Time `json:"mtime"`      // file modification time, used for the consistency check
 }
 
 type taskIndex struct {
@@ -36,15 +36,15 @@ type taskIndex struct {
 	Tasks   map[string]IndexEntry `json:"tasks"`
 }
 
-// indexPath 返回索引文件路径
+// indexPath returns the index file path.
 func (dm *DataManager) indexPath() string {
-	// 索引文件放在 .yagent 目录（dataDir 的父目录）
+	// The index file lives in the .yagent directory (the parent of dataDir).
 	return filepath.Join(filepath.Dir(dm.dataDir), indexFileName)
 }
 
-// ensureIndex 确保索引已加载（懒加载，double-check locking）
+// ensureIndex makes sure the index is loaded (lazy loading, double-check locking).
 func (dm *DataManager) ensureIndex() error {
-	// 第一次快速检查（只读锁）
+	// first quick check (read lock)
 	dm.indexMu.RLock()
 	if dm.indexLoaded {
 		dm.indexMu.RUnlock()
@@ -52,7 +52,7 @@ func (dm *DataManager) ensureIndex() error {
 	}
 	dm.indexMu.RUnlock()
 
-	// 升级为写锁，二次检查并加载
+	// upgrade to a write lock, check again and load
 	dm.indexMu.Lock()
 	defer dm.indexMu.Unlock()
 
@@ -63,8 +63,8 @@ func (dm *DataManager) ensureIndex() error {
 	return dm.loadIndexLocked()
 }
 
-// loadIndexLocked 在调用者已持有 indexMu 写锁的情况下加载索引。
-// 必须在 indexMu 锁内调用，不会尝试获取锁。
+// loadIndexLocked loads the index while the caller already holds the indexMu write lock.
+// Must be called under indexMu; it does not try to take the lock itself.
 func (dm *DataManager) loadIndexLocked() error {
 	if dm.indexLoaded && dm.index != nil {
 		return nil
@@ -84,7 +84,7 @@ func (dm *DataManager) loadIndexLocked() error {
 	return nil
 }
 
-// loadIndexFromDisk 从磁盘读取并反序列化索引，做基本校验
+// loadIndexFromDisk reads and decodes the index from disk, with basic validation
 func (dm *DataManager) loadIndexFromDisk() (*taskIndex, error) {
 	path := dm.indexPath()
 
@@ -109,8 +109,8 @@ func (dm *DataManager) loadIndexFromDisk() (*taskIndex, error) {
 	return &idx, nil
 }
 
-// rebuildIndex 当索引不存在或损坏时，从所有 .jsonl 文件重建索引
-// 关键优化：只读取每个文件前 N 行来提取元数据，不全量扫描
+// rebuildIndex rebuilds the index from all .jsonl files when it is missing or corrupt.
+// Key optimisation: only the first N lines of each file are read to extract metadata, no full scan
 func (dm *DataManager) rebuildIndex() (*taskIndex, error) {
 	idx := &taskIndex{
 		Version: indexVersion,
@@ -136,7 +136,7 @@ func (dm *DataManager) rebuildIndex() (*taskIndex, error) {
 		idx.Tasks[entry.TaskID] = entry
 	}
 
-	// 尝试原子写入重建的索引
+	// try to write the rebuilt index atomically
 	if err := dm.persistIndex(idx); err != nil {
 		fmt.Fprintf(os.Stderr, "[history] warning: failed to persist rebuilt index: %v\n", err)
 	}
@@ -144,9 +144,9 @@ func (dm *DataManager) rebuildIndex() (*taskIndex, error) {
 	return idx, nil
 }
 
-// extractMetaFromFile 从单个 .jsonl 文件中提取元数据
-// 只读取前 50 行来获取 title/createdAt/updatedAt
-// 使用轻量字段解析（类似 ListTaskHistoryFast 的 fieldOnly 技巧）
+// extractMetaFromFile extracts metadata from one .jsonl file.
+// Only the first 50 lines are read for title/createdAt/updatedAt.
+// Lightweight field parsing (like the fieldOnly trick in ListTaskHistoryFast)
 func (dm *DataManager) extractMetaFromFile(path string) (IndexEntry, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -154,13 +154,13 @@ func (dm *DataManager) extractMetaFromFile(path string) (IndexEntry, error) {
 	}
 	defer f.Close()
 
-	// 获取文件信息
+	// get file info
 	info, err := os.Stat(path)
 	if err != nil {
 		return IndexEntry{}, err
 	}
 
-	// 从文件名提取 taskID
+	// derive the taskID from the file name
 	baseName := filepath.Base(path)
 	taskID := strings.TrimSuffix(baseName, ".jsonl")
 
@@ -187,7 +187,7 @@ func (dm *DataManager) extractMetaFromFile(path string) (IndexEntry, error) {
 		}
 		lineCount++
 
-		// 快速跳过没有 type 字段的行
+		// quickly skip lines without a type field
 		if !strings.Contains(line, `"type"`) {
 			continue
 		}
@@ -196,7 +196,7 @@ func (dm *DataManager) extractMetaFromFile(path string) (IndexEntry, error) {
 			continue
 		}
 
-		// 追踪第一条人类消息
+		// track the first human message
 		if !foundHuman && fieldOnly.Type == "human" {
 			title = strings.TrimSpace(fieldOnly.Content)
 			if ts, err := time.Parse(time.RFC3339, fieldOnly.TS); err == nil {
@@ -205,22 +205,22 @@ func (dm *DataManager) extractMetaFromFile(path string) (IndexEntry, error) {
 			foundHuman = true
 		}
 
-		// 追踪最后一条消息的时间
+		// track the timestamp of the last message
 		if fieldOnly.TS != "" {
 			if ts, err := time.Parse(time.RFC3339, fieldOnly.TS); err == nil {
 				updatedAt = ts
 			}
 		}
 
-		// 只扫描前 N 行
+		// only scan the first N lines
 		if lineCount >= maxScanLines {
-			// 继续扫描但不解析，只计数
+			// keep scanning but do not parse, only count
 			for scanner.Scan() {
 				lineCount++
 				if len(scanner.Text()) == 0 {
 					continue
 				}
-				// 检查是否包含 timestamp
+				// check whether a timestamp is present
 				if strings.Contains(scanner.Text(), `"timestamp"`) {
 					if err := json.Unmarshal([]byte(scanner.Text()), &fieldOnly); err == nil {
 						if fieldOnly.TS != "" {
@@ -236,10 +236,10 @@ func (dm *DataManager) extractMetaFromFile(path string) (IndexEntry, error) {
 	}
 
 	if err := scanner.Err(); err != nil {
-		// 不返回错误，仍然返回已收集的数据
+		// do not return an error; still return the data collected so far
 	}
 
-	// 如果没有找到人类消息，使用文件名作为标题
+	// with no human message found, use the file name as the title
 	if !foundHuman || title == "" {
 		title = taskID
 	}
@@ -254,7 +254,7 @@ func (dm *DataManager) extractMetaFromFile(path string) (IndexEntry, error) {
 		updatedAt = info.ModTime()
 	}
 
-	// 标题截断到 30 字符
+	// truncate the title to 30 characters
 	if runeCount := len([]rune(title)); runeCount > 30 {
 		tr := []rune(title)
 		title = string(tr[:30]) + "…"
@@ -271,9 +271,9 @@ func (dm *DataManager) extractMetaFromFile(path string) (IndexEntry, error) {
 	}, nil
 }
 
-// persistIndex 原子写索引文件。tmp+rename 的语义在 util.AtomicWrite（全仓唯一一份，I21）。
-// 保持原有取舍：不建目录（目录由 NewDataManager 负责，这里静默建它会藏住装配错误）、
-// 文件 0644。两个 TUI tab 同时写同一份索引时，内核的随机 tmp 名保证不会互相截断。
+// persistIndex writes the index file atomically. The tmp+rename semantics live in util.AtomicWrite (the single copy in the repo, I21).
+// The existing trade-off is kept: no directory creation (NewDataManager owns that; creating one silently here would hide an assembly error),
+// file mode 0644. When two TUI tabs write the same index at once, the kernel's random tmp name keeps them from truncating each other.
 func (dm *DataManager) persistIndex(idx *taskIndex) error {
 	data, err := json.MarshalIndent(idx, "", "  ")
 	if err != nil {
@@ -286,14 +286,14 @@ func (dm *DataManager) persistIndex(idx *taskIndex) error {
 	})
 }
 
-// reconcileIndex 轻量校验：检查每个任务的 mtime 是否匹配，不匹配则从文件重新提取
-// 这是一个增量校验，只处理发生过变动的任务
+// reconcileIndex is a lightweight check: does each task's mtime still match, and if not re-extract it from the file.
+// Incremental, so it only handles tasks that changed
 func (dm *DataManager) reconcileIndex(idx *taskIndex) error {
 	if idx == nil {
 		return nil
 	}
 
-	// 第一步：收集磁盘上所有 .jsonl 文件
+	// step one: collect all .jsonl files on disk
 	entries, err := os.ReadDir(dm.dataDir)
 	if err != nil {
 		return fmt.Errorf("reconcileIndex: read data dir: %w", err)
@@ -308,22 +308,22 @@ func (dm *DataManager) reconcileIndex(idx *taskIndex) error {
 		diskFiles[taskID] = true
 	}
 
-	// 第二步：处理索引中已有的条目 — 检查文件是否存在/变更
+	// step two: handle the entries already in the index - is the file still there, did it change
 	updatedCount := 0
 	deletedCount := 0
 	for taskID, entry := range idx.Tasks {
 		path := filepath.Join(dm.dataDir, taskID+".jsonl")
 		info, err := os.Stat(path)
 		if err != nil {
-			// 文件已删除，从索引中移除
+			// file deleted, remove it from the index
 			delete(idx.Tasks, taskID)
 			deletedCount++
 			continue
 		}
 
-		// 检查 mtime 是否匹配
+		// check whether the mtime matches
 		if !info.ModTime().Equal(entry.Mtime) || info.Size() != entry.FileSize {
-			// 文件已变更，重新提取元数据
+			// file changed, re-extract the metadata
 			newEntry, err := dm.extractMetaFromFile(path)
 			if err != nil {
 				continue
@@ -333,7 +333,7 @@ func (dm *DataManager) reconcileIndex(idx *taskIndex) error {
 		}
 	}
 
-	// 第三步：添加磁盘上有但索引中缺失的条目
+	// step three: add entries present on disk but missing from the index
 	addedCount := 0
 	for taskID := range diskFiles {
 		if _, exists := idx.Tasks[taskID]; !exists {
@@ -355,7 +355,7 @@ func (dm *DataManager) reconcileIndex(idx *taskIndex) error {
 			"updated", updatedCount,
 			"deleted", deletedCount,
 			"total", len(idx.Tasks))
-		// 持久化修复后的索引
+		// persist the repaired index
 		if err := dm.persistIndex(idx); err != nil {
 			slog.Warn("Failed to persist reconciled index", "error", err)
 		}
@@ -364,13 +364,13 @@ func (dm *DataManager) reconcileIndex(idx *taskIndex) error {
 	return nil
 }
 
-// updateIndexEntry 更新单个任务的索引条目（线程安全）
-// 由 SaveTaskMemory/FlushTaskMemory 等写入路径回调
+// updateIndexEntry updates the index entry of one task (thread-safe).
+// Called from the write paths such as SaveTaskMemory/FlushTaskMemory
 func (dm *DataManager) updateIndexEntry(taskID string, title string, createdAt, updatedAt time.Time, msgCount int, fileSize int64, mtime time.Time) {
 	dm.indexMu.Lock()
 	defer dm.indexMu.Unlock()
 
-	// 修复：索引未加载时，在锁内加载而不是静默丢弃
+	// Fix: when the index is not loaded, load it inside the lock instead of dropping the update silently
 	if !dm.indexLoaded || dm.index == nil {
 		if err := dm.loadIndexLocked(); err != nil {
 			slog.Warn("Failed to load index for updateIndexEntry, skipping",
@@ -381,15 +381,15 @@ func (dm *DataManager) updateIndexEntry(taskID string, title string, createdAt, 
 
 	entry, exists := dm.index.Tasks[taskID]
 	if exists {
-		// 只更新可能变化的字段
+		// only update the fields that may have changed
 		entry.Title = title
 		entry.MsgCount = msgCount
 		entry.FileSize = fileSize
 		entry.Mtime = mtime
-		// 注意：UpdatedAt 可能已经在 extractMetaFromFile 中获取到正确的时间
+		// Note: UpdatedAt may already hold the right time from extractMetaFromFile
 		entry.UpdatedAt = updatedAt
 	} else {
-		// 新增条目
+		// new entry
 		entry = IndexEntry{
 			TaskID:    taskID,
 			Title:     title,
@@ -402,11 +402,11 @@ func (dm *DataManager) updateIndexEntry(taskID string, title string, createdAt, 
 		dm.index.Tasks[taskID] = entry
 	}
 
-	// 触发异步持久化
+	// trigger an asynchronous persist
 	dm.schedulePersist()
 }
 
-// indexPersistLoop 防抖持久化循环（每 2 秒检查一次是否有未持久化的更新）
+// indexPersistLoop is the debounced persist loop (checks every 2 seconds for updates not yet persisted)
 func (dm *DataManager) indexPersistLoop() {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -414,7 +414,7 @@ func (dm *DataManager) indexPersistLoop() {
 	for {
 		select {
 		case <-ticker.C:
-			// 检查是否有未持久化的更新
+			// check whether there are unpersisted updates
 			select {
 			case <-dm.persistCh:
 				dm.indexMu.RLock()
@@ -428,18 +428,18 @@ func (dm *DataManager) indexPersistLoop() {
 					}
 				}
 			default:
-				// 没有未持久化的更新，跳过
+				// nothing unpersisted, skip
 			}
 
 		case <-dm.stopCh:
-			// 最终刷新一次
+			// flush one last time
 			dm.indexMu.RLock()
 			idx := dm.index
 			loaded := dm.indexLoaded
 			dm.indexMu.RUnlock()
 
 			if loaded && idx != nil {
-				// 清空 pending persist
+				// clear the pending persist
 			drainLoop:
 				for {
 					select {
@@ -457,22 +457,22 @@ func (dm *DataManager) indexPersistLoop() {
 	}
 }
 
-// schedulePersist 触发一次异步持久化（非阻塞）
+// schedulePersist triggers one asynchronous persist (non-blocking)
 func (dm *DataManager) schedulePersist() {
 	select {
 	case dm.persistCh <- struct{}{}:
 	default:
-		// 通道已满，已经有待处理的持久化请求
+		// the channel is full: a persist request is already waiting
 	}
 }
 
-// Stop 关闭 DataManager，停止 persistLoop，并等它真的把最后一笔索引落盘。
-// 原来只 close(stopCh) 就返回：退出时索引可能还在写，下一次启动就看见一份旧账本
-// —— 而这份账本正是任务历史列表的唯一来源。
+// Stop closes the DataManager, stops persistLoop and waits for it to really write the last index.
+// It used to just close(stopCh) and return: the index could still be writing at exit, so the next start saw an
+// old ledger - and that ledger is the only source of the task history list.
 func (dm *DataManager) Stop() {
 	select {
 	case <-dm.stopCh:
-		// 已经关闭
+		// already closed
 	default:
 		close(dm.stopCh)
 	}
@@ -481,7 +481,7 @@ func (dm *DataManager) Stop() {
 	}
 }
 
-// listTaskHistoryFallback 当索引不可用时的降级路径（复用原来的全量扫描逻辑）
+// listTaskHistoryFallback is the degraded path when the index is unavailable (reusing the original full-scan logic)
 func (dm *DataManager) listTaskHistoryFallback(limit int) ([]TaskHistoryItem, error) {
 	entries, err := os.ReadDir(dm.dataDir)
 	if err != nil {
@@ -510,7 +510,7 @@ func (dm *DataManager) listTaskHistoryFallback(limit int) ([]TaskHistoryItem, er
 		scanner := bufio.NewScanner(f)
 		scanner.Buffer(make([]byte, 1024*1024), 10*1024*1024)
 
-		// 轻量结构体，只解析需要的字段
+		// lightweight struct that only decodes the fields it needs
 		var fieldOnly struct {
 			Type    string `json:"type"`
 			Content string `json:"content"`
@@ -524,7 +524,7 @@ func (dm *DataManager) listTaskHistoryFallback(limit int) ([]TaskHistoryItem, er
 			}
 			lineCount++
 
-			// 只解析有 type 字段的行（减少无效解析）
+			// only decode lines that have a type field (fewer wasted parses)
 			if !strings.Contains(line, `"type"`) {
 				continue
 			}
@@ -533,7 +533,7 @@ func (dm *DataManager) listTaskHistoryFallback(limit int) ([]TaskHistoryItem, er
 				continue
 			}
 
-			// 追踪第一条人类消息
+			// track the first human message
 			if !foundHuman && fieldOnly.Type == "human" {
 				title = strings.TrimSpace(fieldOnly.Content)
 				if ts, err := time.Parse(time.RFC3339, fieldOnly.TS); err == nil {
@@ -542,7 +542,7 @@ func (dm *DataManager) listTaskHistoryFallback(limit int) ([]TaskHistoryItem, er
 				foundHuman = true
 			}
 
-			// 追踪最后一条消息的时间
+			// track the timestamp of the last message
 			if fieldOnly.TS != "" {
 				if ts, err := time.Parse(time.RFC3339, fieldOnly.TS); err == nil {
 					updatedAt = ts
@@ -554,7 +554,7 @@ func (dm *DataManager) listTaskHistoryFallback(limit int) ([]TaskHistoryItem, er
 			continue
 		}
 
-		// 如果没有找到人类消息，使用文件名作为标题
+		// with no human message found, use the file name as the title
 		if !foundHuman || title == "" {
 			title = entry.Name()
 		}
@@ -577,13 +577,13 @@ func (dm *DataManager) listTaskHistoryFallback(limit int) ([]TaskHistoryItem, er
 			}
 		}
 
-		// 标题截断到 30 字符
+		// truncate the title to 30 characters
 		if runeCount := len([]rune(title)); runeCount > 30 {
 			tr := []rune(title)
 			title = string(tr[:30]) + "…"
 		}
 
-		// 任务ID为文件名去后缀
+		// the task ID is the file name without the extension
 		nameLen := len(entry.Name())
 		if nameLen > 6 {
 			taskID := entry.Name()[:nameLen-6]
@@ -597,7 +597,7 @@ func (dm *DataManager) listTaskHistoryFallback(limit int) ([]TaskHistoryItem, er
 		}
 	}
 
-	// 按时间倒序
+	// newest first
 	sort.Slice(items, func(i, j int) bool {
 		return items[i].UpdatedAt.After(items[j].UpdatedAt)
 	})

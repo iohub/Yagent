@@ -1,11 +1,11 @@
-// 首次使用引导（docs/config-trim-onboarding-design.md §6）。
+// First-run onboarding (docs/config-trim-onboarding-design.md §6).
 //
-// 为什么要有它：模板自带 use_provider 和一个 api_key = "your-key" 的完整块，而校验只查非空，
-// 于是全新机器"配置合法、TUI 正常启动"，直到第一次提交任务才在 LLM 调用上失败 —— 而那条错误
-// 只进 ~/.yagent/logs，终端上什么都看不到。
+// Why it exists: the template ships a use_provider and a full block with api_key = "your-key", and validation only
+// checks for emptiness, so a fresh machine has "a valid config and the TUI starts normally" until the first submitted
+// task fails in the LLM call - and that error only goes to ~/.yagent/logs, invisible in the terminal.
 //
-// 向导本身不依赖 Yagent/Dispatcher/MCP：它只读配置文件文本、写配置文件，以及（可选）发一次
-// 最小 LLM 请求。所以配置坏到加载不了时它照样能跑 —— 那正是最需要它的时刻。
+// The wizard itself does not depend on Yagent/Dispatcher/MCP: it only reads and writes the config file text and,
+// optionally, makes one minimal LLM request. So it still runs when the config is too broken to load - exactly when it is needed most.
 package tui
 
 import (
@@ -23,7 +23,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// setupStep 是向导的一屏。顺序即枚举顺序，欢迎 → provider → 默认档 → 首启项 → 摘要。
+// setupStep is one screen of the wizard. The order is the enum order: welcome -> provider -> default tier -> first-run items -> summary.
 type setupStep int
 
 const (
@@ -56,8 +56,8 @@ func (s setupStep) title() string {
 	return "SETUP"
 }
 
-// pendingOp 是一次待落盘的修改。只有摘要屏按 enter 才真正写文件，
-// 所以在此之前放弃 = 配置文件逐字节没动过。
+// pendingOp is one pending change to write. Only enter on the summary screen really writes the file,
+// so giving up before that means the config file was never touched, byte for byte.
 type pendingOp struct {
 	kind     string // write | delete | default | firstrun
 	provider config.ProviderDraft
@@ -66,14 +66,14 @@ type pendingOp struct {
 	note     string
 }
 
-// providerRow 是配置文件里一个 provider 块的可编辑视图。
+// providerRow is the editable view of one provider block in the config file.
 type providerRow struct {
 	draft config.ProviderDraft
-	refs  []string // 谁在引用它（use_provider / fallback_providers）
+	refs  []string // who references it (use_provider / fallback_providers)
 }
 
-// setupSnapshot 是向导读到的现状。一律走原始 TOML 解码而不是 LoadFromFile：
-// "想删掉一个坏 provider"恰恰常发生在配置已经加载不了的时候。
+// setupSnapshot is the state the wizard read. It always decodes the raw TOML rather than LoadFromFile:
+// "wanting to delete a broken provider" happens exactly when the config no longer loads.
 type setupSnapshot struct {
 	useProvider string
 	providers   []providerRow
@@ -81,78 +81,78 @@ type setupSnapshot struct {
 	yolo        bool
 	fullYolo    bool
 	routingMode string
-	// browserEnabled 为 nil 表示 [browser] 段里没写过这个键（缺省按 DefaultBrowserConfig 的 true）。
+	// browserEnabled nil means the key was never written in [browser] (the default follows DefaultBrowserConfig's true).
 	browserEnabled *bool
 	llmTimeout     time.Duration
 }
 
-// 密钥来源是一行两态（见 setup_keys.go 的 formRows 注释）。常量而不是 bool：
-// 三个消费点（load / collect / toggle）都要说得清"现在是哪一种"。
+// The key source is a two-state line (see the formRows comment in setup_keys.go). A constant rather than a bool:
+// all three consumers (load / collect / toggle) need to say which one it is.
 const (
 	keyFromLiteral = iota
 	keyFromEnv
 )
 
-// setupWizard 是可被两个宿主驱动的状态机：独立程序（坏配置启动、`yagent setup`）
-// 与主 TUI 里的全屏模式（/setup）。对外只有 Init/Update/View/SetSize/Done/Saved。
+// setupWizard is a state machine drivable by two hosts: a standalone program (broken config start, `yagent setup`)
+// and fullscreen mode inside the main TUI (/setup). The public surface is only Init/Update/View/SetSize/Done/Saved.
 type setupWizard struct {
 	path   string
 	reason config.SetupReason
 	detail string
 
 	step   setupStep
-	note   string // 上一次成功的结果
-	errMsg string // 上一次失败的原文，逐字显示不美化
+	note   string // the last successful result
+	errMsg string // the text of the last failure, shown verbatim without pretty-printing
 
 	snap setupSnapshot
 
 	cursor   int
 	fieldIdx int
 	inputs   []textarea.Model
-	editing  string // 正在编辑的 provider 名（"" = 新增）
-	keyMode  int    // keyFromLiteral | keyFromEnv，见 formRows 的第 3 行
-	// ctxAutoValue 记住"上一次由目录回填的那个数"。只有仍等于它时才允许再回填，
-	// 于是手输过的 context_window 永远不会被目录覆盖（§3.2）。
+	editing  string // the provider name being edited ("" = add a new one)
+	keyMode  int    // keyFromLiteral | keyFromEnv, see row 3 of formRows
+	// ctxAutoValue remembers the last value filled in from the catalog. It may only be filled in again while
+	// still equal to that, so a hand-typed context_window is never overwritten by the catalog (§3.2).
 	ctxAutoValue int
-	optionalOpen bool // 可选区是否展开
-	presetOpen   bool // 表单屏内的端点预设子模式（不是新的一屏）
+	optionalOpen bool // whether the optional area is expanded
+	presetOpen   bool // the endpoint preset sub-mode inside the form screen (not a separate screen)
 	probing      bool
 	probeText    string
 	probeLatency time.Duration
 	probeStart   time.Time
 	probeDone    time.Time
 	spinFrame    int
-	// probeTarget / probeModel 是"这一次探测在打哪儿"的现场：探测屏要在等待时就把它显示出来，
-	// 而不是等结果回来再猜 —— 那正是这一屏唯一能证明"没有假装在工作"的东西。
+	// probeTarget / probeModel is the live "what is this probe hitting": the probe screen shows it while waiting
+	// rather than guessing after the result comes back - that is the one thing that proves the screen is not faking work.
 	probeTarget string
 	probeModel  string
-	// probeErr 与 probeText 分开存：混在一个字段里，失败原文会被当成"模型的回答"涂绿。
+	// probeErr and probeText are stored separately: mixed into one field, the failure text would be painted green as "the model's answer".
 	probeErr string
 
-	// firstRunIdx 是 5 个首启项各自选到的下标，见 setupRender 的 firstRunRows。
+	// firstRunIdx is the chosen index for each of the 5 first-run items, see firstRunRows in setupRender.
 	firstRunIdx [5]int
 
-	// summaryTop 是摘要屏的滚动偏移：摘要没有"选中某条 op"这回事（要么全写要么不写），
-	// 所以 j/k 只动视图，不动状态。
+	// summaryTop is the scroll offset of the summary screen: there is no "select one op" there (all write or none),
+	// so j/k only moves the view, not the state.
 	summaryTop int
 
 	ops []pendingOp
-	// writtenCount 由 applyOps 维护：它不是事务，失败时"已经写了几条"是用户唯一能自救的事实。
+	// writtenCount is maintained by applyOps: it is not a transaction, and on failure "how many were already written" is the only fact that lets the user recover.
 	writtenCount int
 
 	width, height int
 	done          bool
 	saved         bool
-	// standalone 由 RunSetup 置真：独立宿主必须把 done 翻成 tea.Quit，
-	// 否则 q / ctrl+c 只改了状态，程序停在最后一屏。嵌在主 TUI 里时它是假的 ——
-	// 向导退出 = 交还键盘，不是退出 yagent。
+	// standalone is set true by RunSetup: a standalone host must turn done into tea.Quit, otherwise q / ctrl+c only
+	// changes the state and the program sits on the last screen. Inside the main TUI it is false -
+	// leaving the wizard returns the keyboard, it does not exit yagent.
 	standalone bool
 }
 
 func (w *setupWizard) Done() bool  { return w.done }
 func (w *setupWizard) Saved() bool { return w.saved }
 
-// newSetupWizard 读取现状并落在欢迎屏。
+// newSetupWizard reads the current state and lands on the welcome screen.
 func newSetupWizard(path string, reason config.SetupReason, detail string) *setupWizard {
 	w := &setupWizard{
 		path:    path,
@@ -167,8 +167,8 @@ func newSetupWizard(path string, reason config.SetupReason, detail string) *setu
 	return w
 }
 
-// readSetupSnapshot 解出向导要展示的字段。解不动的一律留零值 —— 这里只是只读展示，
-// 合法性判定仍然由 validate() 在下次启动时负责。
+// readSetupSnapshot decodes the fields the wizard shows. Anything it cannot decode stays at the zero value -
+// this is read-only display, and validate() is still responsible for the legitimacy verdict on the next start.
 func readSetupSnapshot(path string) setupSnapshot {
 	snap := setupSnapshot{routingMode: "auto", llmTimeout: config.DefaultLLMCallTimeout}
 	raw, err := config.DecodeRaw(path)
@@ -176,8 +176,8 @@ func readSetupSnapshot(path string) setupSnapshot {
 		return snap
 	}
 
-	// [llm] 段：use_provider / providers / timeout / routing 都在这一节下面
-	// （[llm.providers.<name>]、[llm.routing] mode 是它的子表）。
+	// The [llm] section: use_provider / providers / timeout / routing all live under it
+	// ([llm.providers.<name>] and [llm.routing] mode are its sub-tables).
 	llm := subMap(raw, "llm")
 	snap.useProvider, _ = llm["use_provider"].(string)
 	if provs, ok := llm["providers"].(map[string]any); ok {
@@ -210,8 +210,8 @@ func readSetupSnapshot(path string) setupSnapshot {
 
 	if a, ok := raw["agent"].(map[string]any); ok {
 		snap.lang, _ = a["lang"].(string)
-		// yolo_mode 是枚举（off | workspace | full），引导页仍按三档展示；
-		// 折成两个布尔只为复用意面：full ⇒ 同时是 workspace + full。
+		// yolo_mode is an enum (off | workspace | full) that the onboarding page still shows in three tiers;
+		// folding it into two booleans is only for reuse of the page: full implies workspace + full.
 		mode, _ := a["yolo_mode"].(string)
 		switch strings.ToLower(strings.TrimSpace(mode)) {
 		case "full":
@@ -228,7 +228,7 @@ func readSetupSnapshot(path string) setupSnapshot {
 	return snap
 }
 
-// subMap 沿键路径逐层下钻；任一层不是 map 就返回 nil。
+// subMap drills down a key path layer by layer; a non-map layer returns nil.
 func subMap(m map[string]any, keys ...string) map[string]any {
 	var cur any = m
 	for _, k := range keys {
@@ -262,11 +262,11 @@ func draftFromEntry(name string, entry map[string]any) config.ProviderDraft {
 }
 
 func intAt(v any) int {
-	n, _ := v.(int64) // BurntSushi 把 TOML 整数解成 int64
+	n, _ := v.(int64) // BurntSushi decodes TOML integers as int64
 	return int(n)
 }
 
-// effectiveProviders 是列表屏该显示的内容：文件现状 + 已排队的增删改。
+// effectiveProviders is what the list screen shows: current file state plus queued additions, edits and deletions.
 func (w *setupWizard) effectiveProviders() []providerRow {
 	out := append([]providerRow{}, w.snap.providers...)
 	for _, op := range w.ops {
@@ -296,7 +296,7 @@ func (w *setupWizard) effectiveProviders() []providerRow {
 	return out
 }
 
-// rowAt 返回光标所在行；列表为空时给零值行。
+// rowAt returns the row under the cursor; an empty list yields a zero-value row.
 func (w *setupWizard) rowAt(rows []providerRow) providerRow {
 	if len(rows) == 0 {
 		return providerRow{}
@@ -307,7 +307,7 @@ func (w *setupWizard) rowAt(rows []providerRow) providerRow {
 	return rows[w.cursor]
 }
 
-// pendingFor 找某个 provider 已排队的写操作（编辑到一半再编辑要接着改同一条）。
+// pendingFor finds the queued write for a provider (editing again resumes the same op).
 func (w *setupWizard) pendingFor(name string) (config.ProviderDraft, bool) {
 	for _, op := range w.ops {
 		if op.kind == "write" && op.provider.Name == name {
@@ -339,13 +339,13 @@ func (w *setupWizard) dropOpsOfKind(kind string) {
 	w.ops = kept
 }
 
-// queueProviderOp 校验并排队表单里的草稿。
-// 这里只做本地校验（名字合法 / 有 model / 有密钥来源 / 有 base_url）；"这个端点认不认这把 key"
-// 是探测屏的事 —— 校验器不联网，联网的探测也不假装在校验。
+// queueProviderOp validates and queues the draft from the form.
+// Only local checks here (legal name / has a model / has a key source / has a base_url); "does this endpoint accept
+// this key" is the probe screen's job - the validator does not use the network, and the probe does not pretend to validate.
 //
-// base_url 这一条以前没查：config.WriteProvider 只要求"base_url 与密钥来源不全空"，
-// 而 validate() 要求每个 provider 都有 base_url（config.go:592）。于是填了 key 忘了 URL
-// 能一路放行到落盘，下一启动直接加载失败 —— 正是这个向导存在的理由。
+// base_url was not checked before: config.WriteProvider only requires "base_url and the key source are not both empty",
+// while validate() requires every provider to have a base_url (config.go:592). So a key with no URL passed through to
+// disk and the next start failed to load - exactly the reason this wizard exists.
 func (w *setupWizard) queueProviderOp() {
 	d := w.collectDraft()
 	if err := config.IsValidProviderName(d.Name); err != nil {
@@ -368,7 +368,7 @@ func (w *setupWizard) queueProviderOp() {
 	w.note = ""
 	if d.APIKeyEnv != "" {
 		if v, ok := os.LookupEnv(d.APIKeyEnv); !ok || v == "" {
-			// 不拦：写了 .env 再启动的人在路上。探测会诚实失败并点名这个变量。
+			// Not blocked: someone who writes .env and restarts is on their way. The probe will fail honestly and name that variable.
 			w.note = fmt.Sprintf("note: $%s is not set in this shell", d.APIKeyEnv)
 		}
 	}
@@ -382,8 +382,8 @@ func (w *setupWizard) queueProviderOp() {
 	w.step = stepProviders
 }
 
-// queueDeleteOp 排队删除。被引用时直接拒绝并把引用位置显示出来 —— 让用户先改引用，
-// 而不是写出一份"下次启动加载不了"的文件。
+// queueDeleteOp queues a delete. When it is still referenced it refuses and shows the reference sites - make the user
+// fix the references first rather than write a file that fails to load next start.
 func (w *setupWizard) queueDeleteOp(name string) {
 	if refs := w.referencesTo(name); len(refs) > 0 {
 		w.errMsg = fmt.Sprintf("%s is still referenced by: %s", name, strings.Join(refs, ", "))
@@ -397,8 +397,8 @@ func (w *setupWizard) queueDeleteOp(name string) {
 	}
 }
 
-// queueDefaultOp 排队"把某家设为默认"。列表屏的 s 与默认档屏的 enter 共用这一份实现：
-// 两处若各写一条 op，引用扫描（referencesTo）就要认两种形状。
+// queueDefaultOp queues "make this provider the default". The list screen's s and the default tier screen's enter
+// share this implementation: if the two each wrote their own op, the reference scan (referencesTo) would have to know two shapes.
 func (w *setupWizard) queueDefaultOp(name string) {
 	w.dropOpsOfKind("default")
 	w.ops = append(w.ops, pendingOp{
@@ -406,8 +406,8 @@ func (w *setupWizard) queueDefaultOp(name string) {
 	})
 }
 
-// referencesTo 在"当前视图"上重算引用：已排队的默认档变更要算进来，
-// 否则删掉一个刚被设为默认的 provider 会一路放行到写盘才炸。
+// referencesTo recomputes references on the CURRENT view: queued default changes count too,
+// otherwise deleting a provider just made default would pass all the way to disk before failing.
 func (w *setupWizard) referencesTo(name string) []string {
 	def := w.snap.useProvider
 	for _, op := range w.ops {
@@ -431,9 +431,9 @@ func (w *setupWizard) referencesTo(name string) []string {
 	return nil
 }
 
-// applyOps 按队列顺序逐条写文件，失败立即停止。
-// 这不是事务：失败之前的几条已经落盘了，所以错误信息必须带上"是哪一条 note 失败了"
-// 和"已经写了几条"，用户才知道剩下的自己改。把它包装成"什么都没发生"才是真的撒谎。
+// applyOps writes the file op by op in queue order, stopping at the first failure.
+// It is not a transaction: earlier ops are already on disk, so the error must say "which note failed" and
+// "how many were written" for the user to fix the rest. Pretending "nothing happened" would be a lie.
 func (w *setupWizard) applyOps() error {
 	w.writtenCount = 0
 	for _, op := range w.ops {
@@ -456,29 +456,29 @@ func (w *setupWizard) applyOps() error {
 	return nil
 }
 
-// probeResultMsg 是一次连通性探测的结果。延迟与原文都必须来自真实往返，
-// 否则这一屏就是在给用户假保证。
+// probeResultMsg is the result of one connectivity probe. Both the latency and the text must come from a real
+// round trip, otherwise this screen hands the user false assurance.
 type probeResultMsg struct {
 	text    string
 	latency time.Duration
 	err     error
 }
 
-// probeTimeout 比 [llm] timeout 短得多是有意的：探测只要求"这个端点认这把 key"，
-// 不要求模型把问题思考完。
+// probeTimeout being much shorter than [llm] timeout is deliberate: the probe only asks "does this endpoint accept
+// this key", not that the model finish thinking about the question.
 const probeTimeout = 30 * time.Second
 
-// probeTickMsg 驱动那一格的转圈：计时与帧表都是向导自己的一份，不接共享动画包（决策 DD）。
+// probeTickMsg drives the spinner cell: the timing and frame table are the wizard's own, with no shared animation package (decision DD).
 type probeTickMsg struct{}
 
-// probeTickInterval 是计时 seam：测试把它调短，而不是 sleep 等一帧。
+// probeTickInterval is the timing seam: tests shorten it rather than sleeping for a frame.
 var probeTickInterval = 120 * time.Millisecond
 
 func tickProbe() tea.Cmd {
 	return tea.Tick(probeTickInterval, func(time.Time) tea.Msg { return probeTickMsg{} })
 }
 
-// startProbeCmd 发一次最小请求（无工具、极小 max_tokens），并挂上转圈的 tick。
+// startProbeCmd sends one minimal request (no tools, a tiny max_tokens) and attaches the spinner tick.
 func (w *setupWizard) startProbeCmd(d config.ProviderDraft) tea.Cmd {
 	w.probing = false
 	w.probeText = ""
@@ -525,8 +525,8 @@ func (w *setupWizard) startProbeCmd(d config.ProviderDraft) tea.Cmd {
 	return tea.Batch(probe, tickProbe())
 }
 
-// probeHost 只取 scheme+host 上屏：带 token 的 URL 不该整条摊在终端里，
-// 而 path 对"这个端点认不认这把 key"也没有信息量。
+// probeHost puts only scheme+host on screen: a URL carrying a token should not be laid out in full in the terminal,
+// and the path says nothing about "does this endpoint accept this key".
 func probeHost(baseURL string) string {
 	s := strings.TrimSpace(baseURL)
 	if s == "" {

@@ -31,8 +31,8 @@ import (
 
 var langManager *LanguageManager
 
-// glamourCacheKey 以 (折行宽度, 正文) 为键：markdown 的渲染结果跟折行宽度强相关，
-// dashboard 出现/消失会让正文列宽变化，只按正文哈希会把旧宽度的成品当成命中。
+// glamourCacheKey is keyed by (wrap width, body): markdown rendering depends heavily on the wrap width, and the
+// dashboard appearing or disappearing changes the body column width, so a body hash alone would treat a stale width as a hit.
 func glamourCacheKey(content string, width int) string {
 	if len(content) == 0 {
 		return ""
@@ -108,7 +108,7 @@ var (
 	airlineColorRunBg    = compat.AdaptiveColor{Light: lipgloss.Color("70"), Dark: lipgloss.Color("76")}
 	airlineColorRunFg    = compat.AdaptiveColor{Light: lipgloss.Color("15"), Dark: lipgloss.Color("15")}
 
-	// INSERT 段与输入面板边框同色，模式切换时上下两处的视觉指示一致。
+	// The INSERT segment shares the input panel's border colour, so the visual cue is consistent top and bottom when the mode switches.
 	airlineColorInsertBg = compat.AdaptiveColor{Light: lipgloss.Color("62"), Dark: lipgloss.Color("62")}
 	airlineColorInsertFg = compat.AdaptiveColor{Light: lipgloss.Color("15"), Dark: lipgloss.Color("15")}
 
@@ -128,8 +128,8 @@ var (
 )
 
 var (
-	// 模式段与右段统一由 airlineSegment / chip 现场构造（配色见 tui_view.go
-	// 的 airlineModeSegment），这里只保留填充区需要的样式。
+	// The mode segment and the right segment are built on the fly by airlineSegment / chip (colours come from
+	// airlineModeSegment in tui_view.go); only the styles the filler area needs are kept here.
 	airlineFillerStyle = lipgloss.NewStyle().
 		Background(airlineColorInfoBg).
 		Foreground(airlineColorInfoFg)
@@ -164,8 +164,8 @@ type logEntry struct {
 	finalized     bool
 	agentName     string
 
-	// 流式条目的 thought 面板 memo：streamPanelSrc 是已画面板对应的块原文，
-	// streamPanels 是画好的面板，streamPanelW 是画它们时用的宽度。
+	// Thought panel memoisation for streaming entries: streamPanelSrc is the block source behind the panels already
+	// drawn, streamPanels the rendered panels, streamPanelW the width they were rendered at.
 	streamPanels   []string
 	streamPanelSrc []string
 	streamPanelW   int
@@ -264,12 +264,12 @@ type model struct {
 	taskStarted   bool
 	taskCancelled bool
 	currentTask   *http.Task
-	// sessionID 决定本块会话用哪块便签板：同一 tab 内的多次任务共享便签，
-	// 换 tab（restoreSessionTab）或清空会话（clearCurrentSession）才换新的。
+	// sessionID decides which blackboard this session uses: several tasks in one tab share the notes, and only
+	// switching tabs (restoreSessionTab) or clearing the session (clearCurrentSession) brings a new one.
 	sessionID          string
 	resumedFromRollout bool
-	// resumedDelegationPath 是"从子 Agent 的那一步继续"要交给 app 的指路牌：
-	// 刚恢复的那份 Director rollout。一次性，与 resumedFromRollout 同生同灭。
+	// resumedDelegationPath is the pointer handed to app for "continue from the sub-Agent's step": the rollout of the
+	// Director that was just resumed. One-shot, born and gone with resumedFromRollout.
 	resumedDelegationPath string
 	eventCh               chan *messaging.MessageEvent
 
@@ -288,19 +288,19 @@ type model struct {
 	commandBuffer string
 	lastKey       string
 
-	// cmdHistory 保存已执行过的命令行（含 ":" / "/" 前缀原文）。
-	// cmdRecalling 为 false 表示不在历史导航中；此时 cmdDraft 暂存开始导航前敲的半截命令。
+	// cmdHistory keeps the command lines already executed (including the original ":" / "/" prefixes).
+	// cmdRecalling == false means no history navigation is in progress; cmdDraft then holds the partial command typed before it began.
 	cmdHistory   []string
 	cmdRecalling bool
 	cmdRecallIdx int
 	cmdDraft     string
 
-	// NORMAL 模式数字前缀：输入 "10" 后接 j 表示下滚 10 行。
+	// NORMAL mode numeric prefix: typing "10" then j scrolls down 10 lines.
 	pendingCount string
 
-	// searchPattern 为空表示当前没有活动搜索。searchLines 保存命中行在
-	// viewport 内容中的行号（升序），searchLineAt 是其反查表（行号→命中序号），
-	// searchCursor 为当前命中下标。
+	// An empty searchPattern means no search is active. searchLines holds the line numbers of the matches in the
+	// viewport content (ascending), searchLineAt is the reverse lookup (line -> match index).
+	// searchCursor is the index of the current match.
 	searchPattern   string
 	searchLines     []int
 	searchLineAt    map[int]int
@@ -315,7 +315,7 @@ type model struct {
 	skillAutoComplete  bool
 	skillSuggestions   []completionItem
 	skillSuggestionIdx int
-	// skillCollisionWarned 让"技能与内置命令撞名"只 warn 一次（补全每敲一个字都重建）。
+	// skillCollisionWarned makes "a skill collides with a built-in command" warn only once (completion is rebuilt on every keystroke).
 	skillCollisionWarned map[string]bool
 
 	toolCallEntries map[string]*ToolEntry
@@ -335,7 +335,7 @@ type model struct {
 	contextWindow      int
 	pendingModelTarget string
 
-	// autoRouting 反映自动路由是否生效，用于状态栏展示 AUTO 段。
+	// autoRouting reflects whether automatic routing is in effect, for the AUTO segment in the status bar.
 	autoRouting bool
 
 	inputTokens              int64
@@ -348,18 +348,18 @@ type model struct {
 
 	dashboardCollapsed bool
 
-	// runTokensPerAgent 是"本轮（自最近一次提交）每个 agent 的用量"，dashboard 的 RUN 列依赖它；
-	// runAgent 指向当前活跃 agent（⛁ 行显示它的 ContextTokens）。
-	// 不能用 m.currentAgent 当指针 —— 它只在 taskRunning 时才被赋值。
+	// runTokensPerAgent is the usage of each agent in this run (since the last submit); the dashboard's RUN column
+	// depends on it. runAgent points at the currently active agent (the ⛁ row shows its ContextTokens).
+	// m.currentAgent cannot be used as the pointer - it is only assigned while taskRunning.
 	runTokensPerAgent map[string]*AgentRunTokens
 	runAgent          string
 
-	// compress 是本任务历次上下文压缩的累计效果，dashboard 的 ⧉ 段依赖它。
-	// 与 Σ 同生命周期（会话累计），不受 resetRunTokens 影响。
+	// compress is the cumulative effect of this task's context compressions, for the ⧉ segment in the dashboard.
+	// It shares the lifecycle of Σ (session cumulative) and is not affected by resetRunTokens.
 	compress compressStats
 
-	// latency 是 ⧗ LATENCY 段的账：近期事件耗时、各轮委派聚合、整体墙钟。
-	// 同样与会话同生命周期（不是本轮），且必须随标签页整体存取。
+	// latency is the ledger for the ⧗ LATENCY segment: recent event durations, per-round delegation aggregates, overall wall clock.
+	// It also has the session lifecycle (not the run) and must be stored and restored with the tab as a whole.
 	latency latencyStats
 
 	anim       *Anim
@@ -375,7 +375,7 @@ type model struct {
 
 	resumeMode     bool
 	resumeGroups   []resumeGroup
-	resumeStops    resumeStopIndex // path → 终止事实；缺失 = 未知，不是不能续
+	resumeStops    resumeStopIndex // path -> terminal fact; absent = unknown, not "cannot resume"
 	resumeRows     []resumeRow
 	resumeExpanded map[string]bool
 	resumeCursor   int
@@ -383,7 +383,7 @@ type model struct {
 	resumeErr      string
 	resumeRoot     string
 
-	// 引导向导（/setup）。setupActive 时向导独占键盘，见 setup_embed.go。
+	// The onboarding wizard (/setup). While setupActive the wizard owns the keyboard, see setup_embed.go.
 	setupActive bool
 	wizard      *setupWizard
 
@@ -404,14 +404,14 @@ type model struct {
 	tokenDashboardValid  bool
 	cachedStatusBar      string
 	statusBarValid       bool
-	// pendingSteerCount 是"已投递、还没看到注入回执"的 steering 条数（状态栏右段显示它）。
-	// postSteer 成功 +1，收到 steer_injected -1（下限 0）。它是**近似**而不是邮箱的精确
-	// 待读数：TUI 看不见执行侧的游标，而一条指令可能被 Director 与子 Agent 各注入一次
-	// （各自持有游标）—— 多出来的回执只会让它更早归零，不会凭空变正。
+	// pendingSteerCount is the number of steering requests "delivered but no injection receipt seen yet" (shown in the
+	// right segment of the status bar). postSteer increments it, a steer_injected decrements it (floor 0). It is an
+	// APPROXIMATION, not the mailbox's exact pending count: the TUI cannot see the executor's cursor, and one instruction
+	// may be injected once by the Director and once by a sub-Agent (each holds its own cursor) - an extra receipt only makes it reach zero sooner, never negative.
 	pendingSteerCount int
 
-	// statusBarElapsedSec 是上一条状态栏里显示的 elapsed 整秒数：整秒一变就作废缓存，
-	// 否则动画帧没变时（animChanged=false）那一格会一直停在上一秒。
+	// statusBarElapsedSec is the whole-second elapsed value shown in the last status bar: when the second changes the cache is
+	// invalidated, otherwise that cell stays on the previous second while the animation frame is unchanged (animChanged=false).
 	statusBarElapsedSec int
 
 	dashboardCache    string
@@ -421,8 +421,8 @@ type model struct {
 	viewportDirty bool
 
 	glamourRenderers map[int]*glamour.TermRenderer
-	// glamourWidth 是 m.glamourRenderer 对应的折行宽度：正文列宽会随 dashboard / 滚动条列
-	// 变化而变化（不是只有 WindowSizeMsg 才会变），不一致时必须重建渲染器。
+	// glamourWidth is the wrap width of m.glamourRenderer: the body column width changes with the dashboard and the
+	// scrollbar column (not only on a WindowSizeMsg), so the renderer must be rebuilt when the two disagree.
 	glamourWidth int
 
 	cachedFooterHeight int
@@ -436,18 +436,18 @@ type model struct {
 	cachedViewportView string
 	viewportViewValid  bool
 
-	// 每次真正重排正文的时刻，流式追加的合并窗口按它算（见 streamRepaintInterval）。
+	// The moment the body was last really re-laid out; the coalescing window for streamed appends is measured from it (see streamRepaintInterval).
 	lastViewportRepaint time.Time
 
-	// transcript 顶部的固定头部：输入只有宽度/行高/cwd，每次重排都重算 banner 渐变是白做。
+	// The fixed header at the top of the transcript: the input is only width / line height / cwd, so recomputing the banner gradient on every re-layout would be wasted work.
 	welcomeCache    string
 	welcomeCacheKey string
 
-	// startupRecents 是空白启动屏右卡「◷ 最近会话」的数据源，启动时取一次（Init 的 cmd）。
-	// 与 m.historyItems 是两份东西：后者属于历史浏览模式，enterHistoryMode 会把它清空。
-	// 条目是两套账本（rollout / tasks）的统一投影；startupRecentsSource 记住它来自哪一个 ——
-	// 右卡 hint 必须随之切换（rollout→/resume、tasks→:hist），否则卡片会指向一个列出
-	// 另一批会话的入口（rollout 与 tasks 是两个独立账本，条数与内容都对不上）。
+	// startupRecents is the data source for the "◷ recent sessions" card at the right of the blank start screen; fetched
+	// once at startup (the Init cmd). It is a different thing from m.historyItems: that belongs to history browsing mode
+	// and enterHistoryMode clears it. The entries are a unified projection of two ledgers (rollout / tasks) and
+	// startupRecentsSource remembers which one - the card's hint must switch with it (rollout -> /resume, tasks -> :hist),
+	// otherwise the card points at an entry that lists a different set of sessions (rollout and tasks are independent ledgers).
 	startupRecents       []startupRecentItem
 	startupRecentsSource startupRecentsSource
 
@@ -456,7 +456,7 @@ type model struct {
 	needFullRebuild   bool
 	prevViewportWidth int
 
-	// 正文虚拟化：viewport 只拿可见区间那几行，滚动游标是绝对行号（见 tui_body.go）。
+	// Body virtualisation: the viewport only gets the lines in the visible range, and the scroll cursor is an absolute line number (see tui_body.go).
 	body bodyIndex
 
 	timelineFullscreenMode   bool
@@ -464,8 +464,8 @@ type model struct {
 	timelineDetailVP         *viewport.Model
 	timelineFullscreenFocus  string
 	timelineDetailOffsets    []int
-	// timelineTreeRows 是全屏期间 m.timelineEntries 派生的树行序列（buildTimelineTreeRows）。
-	// timelineFullscreenCursor 是"可见树行下标"而非扁平条目下标；渲染/光标/详情定位都走它。
+	// timelineTreeRows is the tree row sequence derived from m.timelineEntries while fullscreen is on (buildTimelineTreeRows).
+	// timelineFullscreenCursor is a "visible tree row index", not a flat entry index; rendering, cursor and detail lookups all use it.
 	timelineTreeRows []timelineTreeRow
 
 	thinklinkMode         bool
@@ -473,39 +473,39 @@ type model struct {
 	thinklinkCursor       int
 	thinklinkVP           *viewport.Model
 	thinklinkDetailActive bool
-	// thinklinkAgentFilter 为空表示不过滤；非空时只显示该 Agent 的条目（`f` 循环）。
+	// An empty thinklinkAgentFilter means no filter; when non-empty only that Agent's entries are shown (`f` cycles).
 	thinklinkAgentFilter string
-	// thinklinkNotice 是全屏视图底栏的一条提示（b 键 fork 被拒绝的原因等）。用独立字段而不是
-	// m.infoMsg：全屏视图不画 footer，写在那儿用户看不见，得退出后才知道刚才按错了什么。
+	// thinklinkNotice is one notice on the bottom bar of the fullscreen view (why the b key fork was refused, etc.).
+	// A separate field rather than m.infoMsg: the fullscreen view draws no footer, so writing it there would be invisible until the user quits.
 	thinklinkNotice string
 
-	// rolloutSourcePath 是当前 tab 那份 rollout 的物理路径：b 键 fork 时按它重读前缀。
-	// 只有 /resume 恢复出来的会话有值（见 restoreFromRollout），:hist 载入与全新会话都是空串。
-	// 空串不等于不能 fork：:hist 载入的会话按快照条目的 MemCut（消息边界）切，见
-	// tui_thinklink_fork.go startThinklinkFork 的两条切点来源。
+	// rolloutSourcePath is the physical path of this tab's rollout: the b key fork re-reads the prefix from it.
+	// Only a session restored by /resume has a value (see restoreFromRollout); :hist loads and new sessions leave it empty.
+	// An empty string does not mean forking is impossible: a :hist session is cut at the snapshot entry's
+	// MemCut (message boundary), see the two cut sources in tui_thinklink_fork.go startThinklinkFork.
 	rolloutSourcePath string
-	// forkPending 是"前缀读的 cmd 还在飞"的旗标：连按 b 不许并发发起两次 fork。
+	// forkPending flags that "the prefix-reading cmd is still in flight": repeated b presses must not start two forks at once.
 	forkPending bool
 
-	// thinkDetailOpen 是 thinking 条目折叠的全局旗标（alt+h）：false = 每个 thinking 条目
-	// 一行（💭 ×N │ 首段预览），true = 逐段编号折行。thought 面板**不参与**这个旗标。
-	// 判据与渲染落点见 docs/thinking-collapse-design.md §2-§3。
+	// thinkDetailOpen is the global flag for collapsing thinking entries (alt+h): false = one line per thinking entry
+	// (💭 ×N │ first paragraph preview), true = numbered wrapped paragraphs. Thought panels do NOT take part in this flag.
+	// See docs/thinking-collapse-design.md §2-§3 for the rule and where it is applied.
 	thinkDetailOpen bool
 
-	// 决策面板家族（docs/ask-panel-redesign.md）。askQueue 是待答求助，
-	// askActiveIndex 是当前显示的那一条；-1 = 队列空。
-	// 求助不再进 dialogStack —— 它是 footer 的一块，transcript 保持可见。
+	// The ask panel family (docs/ask-panel-redesign.md). askQueue holds pending help requests,
+	// askActiveIndex is the one currently shown; -1 = empty queue.
+	// A help request no longer enters the dialogStack - it is part of the footer and the transcript stays visible.
 	askQueue       []*pendingAsk
 	askActiveIndex int
-	// askReaderMode 是 ctrl+o 全屏阅读器的覆盖层；与 timeline / thinklink 同族。
+	// askReaderMode is the overlay of the ctrl+o fullscreen reader; same family as timeline / thinklink.
 	askReaderMode bool
 	askReaderVP   *viewport.Model
 	askReaderCur  int
-	// askBlockCache 是面板渲染后的那一串行；行数就数它（见 ask_panel.go 的头注）。
+	// askBlockCache is the rendered lines of the panel; the row count is counted from it (see the header of ask_panel.go).
 	askBlockCache string
 	askBlockValid bool
-	// askBlockSec 是缓存里那份面板上写的"已等待秒数"：秒数变了就要重画，
-	// 但只在整点跨过的那一刻，不是每帧。
+	// askBlockSec is the "seconds waited" written on the cached panel: when the seconds change it must be redrawn,
+	// but only at the moment the whole second ticks, not every frame.
 	askBlockSec int
 
 	editKeyMap map[string]string
@@ -572,8 +572,8 @@ func (m *model) refreshContextWindow() {
 	m.contextWindow = contextWindowFromCfg(client.Config, m.currentProvider)
 }
 
-// newTaskInput 构造任务输入框（textarea），带完整的视觉状态样式。
-// 独立成函数是为了让渲染测试能用与生产完全一致的输入框。
+// newTaskInput builds the task input box (textarea) with the full visual state styling.
+// A separate function so rendering tests can use exactly the same input box as production.
 func newTaskInput(preloadedTaskContent string) textarea.Model {
 	ti := textarea.New()
 
@@ -593,14 +593,14 @@ func newTaskInput(preloadedTaskContent string) textarea.Model {
 	return ti
 }
 
-// applyTextareaTokens 是"输入框长什么样"的唯一答案：主输入框与引导向导的表单字段共用
-// 同一套令牌（docs/setup-wizard-ui-design.md §3.5）。两边各写一份的后果是配置表单
-// —— 用户对这个项目的第一印象 —— 比聊天框朴素。
+// applyTextareaTokens is the single answer for "what the input box looks like": the main input and the onboarding
+// wizard's form fields share the same token set (docs/setup-wizard-ui-design.md §3.5). Two copies would leave the
+// config form - the user's first impression of this project - plainer than the chat box.
 func applyTextareaTokens(ti *textarea.Model) {
 	textStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
 
-	// 输入区是一块比面板底色更深的"字段"，光标所在行再抬亮一档，
-	// 让多行编辑时的当前行位置一眼可辨。
+	// The input area is a "field" darker than the panel background, and the line holding the cursor is raised one
+	// step, so the current line is obvious while editing several lines.
 	editBaseStyle := lipgloss.NewStyle().Background(lipgloss.Color("235"))
 
 	focusedStyle := textarea.StyleState{
@@ -675,7 +675,7 @@ func initialModel(preloadedTaskContent string, ca *app.Yagent, tm *http.TaskMana
 	styles := common.NewStyles()
 	com := common.NewCommon(styles, cfg, ca, projectDir, useDarkStyle)
 
-	// 键位表：见 tui_keymap.go —— 自定义键是**替换**默认键，不是再加一个别名。
+	// For the key table see tui_keymap.go - a custom key REPLACES the default key rather than adding an alias.
 	editKeyMap, _ := buildKeyMap(editKeyBindings(cfg))
 	cmdKeyMap, _ := buildKeyMap(commandKeyBindings(cfg))
 
@@ -744,8 +744,8 @@ func initialModel(preloadedTaskContent string, ca *app.Yagent, tm *http.TaskMana
 }
 
 func (m *model) Init() tea.Cmd {
-	// listenForEvents 是一次性 cmd，只在这里挂一次；启动屏的最近会话取数是另一条
-	// 独立 cmd，与事件链无关（取回的是 startupRecentsMsg，不是 taskEventMsg）。
+	// listenForEvents is a one-shot cmd, installed only here; fetching the start screen's recent sessions is a
+	// separate cmd unrelated to the event chain (it returns startupRecentsMsg, not taskEventMsg).
 	return tea.Batch(
 		listenForEvents(m.eventCh),
 		loadStartupRecentsCmd(m),
@@ -841,7 +841,7 @@ func buildHelpKeyOverrides(kb *config.KeybindingsConfig) map[string]string {
 		overrides["Alt+D"] = formatKeyDisplayName(kb.Command.ToggleDashboard)
 	}
 	if kb.Command.Quit != "ctrl+c" {
-		// 仅作为回退：若 Edit.Quit 已自定义，Ctrl+C 的显示以编辑模式键名优先
+		// Fallback only: when Edit.Quit is customised, the Ctrl+C display follows the edit-mode key name
 		if _, ok := overrides["Ctrl+C"]; !ok {
 			overrides["Ctrl+C"] = formatKeyDisplayName(kb.Command.Quit)
 		}

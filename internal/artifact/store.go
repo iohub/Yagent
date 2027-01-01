@@ -18,67 +18,67 @@ import (
 	"yagent/internal/util"
 )
 
-// schemaVersion 当前 artifact 落盘格式版本：
-//   - 1 = 整份 Artifact 的 JSON 单文件（存量格式，只读不写；正文被转义成一条巨型单行）
-//   - 2 = JSON front-matter + 原文 body 两段式（见 format.go）
+// schemaVersion is the on-disk artifact format version:
+//   - 1 = the whole Artifact as one JSON file (legacy, read-only; the body is escaped onto a huge single line)
+//   - 2 = two-part form: JSON front-matter plus the raw body (see format.go)
 //
-// 读侧兼容 1 与 2；写侧恒写 2。
+// Reads accept both 1 and 2; writes always produce 2.
 const schemaVersion = 2
 
-// idPattern artifact ID 的合法形态：{8位日期}-{6位时间}-{8位小写hex}。
-// Load 前强校验，防止非法 ID 引发路径穿越。
+// idPattern is the legal shape of an artifact ID: {8-digit date}-{6-digit time}-{8 lowercase hex}.
+// Checked before every Load so a malformed ID cannot cause path traversal.
 var idPattern = regexp.MustCompile(`^\d{8}-\d{6}-[0-9a-f]{8}$`)
 
-// projectIDPattern 合法 projectID 的形态：与 projectid.Compute 的输出同域 ——
-// base 里非 [A-Za-z0-9] 的字符一律被映射成 '_'，截断 100 位再拼 "_" + 8 位 hex，
-// 空路径归一的 "default" 也落在这个字符集里。路径分隔符、'.'、'..'、空白因此在
-// 正则层面就不可表达：穿越形态连校验都过不去，不依赖事后清理路径。
+// projectIDPattern is the legal shape of a projectID, the same domain as projectid.Compute output:
+// characters outside [A-Za-z0-9] are mapped to '_', truncated to 100 chars and given an "_" + 8 hex suffix,
+// and the "default" value for an empty path fits this charset too. Path separators, '.', '..' and
+// whitespace are inexpressible here, so a traversal shape fails validation without any path cleanup.
 var projectIDPattern = regexp.MustCompile(`^[A-Za-z0-9_]{1,128}$`)
 
-// Ref artifact 引用：Save 成功后返回给调用方的轻量指针。
-// 由 AgentResult.ArtifactRef 持有，Director 需要细节时按 ID 回查。
+// Ref is an artifact reference: the lightweight pointer returned to the caller after a successful Save.
+// Held by AgentResult.ArtifactRef; the Director re-reads details by ID when it needs them.
 type Ref struct {
-	ID        string // 形如 "20260219-120000-3fa9c2d1"
-	CharCount int    // 全文 rune 数
+	ID        string // e.g. "20260219-120000-3fa9c2d1"
+	CharCount int    // rune count of the full text
 }
 
-// Artifact 落盘的完整委派返回物：按 {root}/{projectID}/{id}.json 组织。
-// 磁盘形态是 v2 两段式（front-matter + 原文 body，见 format.go），FullText 不写进
-// front-matter —— 它只在这个内存结构里持有，以及存在于 v1 老文件的 JSON 字段中。
+// Artifact is the full delegated result as stored: {root}/{projectID}/{id}.json.
+// The on-disk form is the v2 two-part layout (front-matter + raw body, see format.go); FullText is not
+// written into the front-matter - it lives only in this in-memory struct and in legacy v1 JSON files.
 type Artifact struct {
-	SchemaVersion int    `json:"schema_version"` // 写侧恒为 2，读侧 1/2 都认
+	SchemaVersion int    `json:"schema_version"` // always 2 on write, both 1 and 2 accepted on read
 	ID            string `json:"id"`
 	Agent         string `json:"agent"`
 	Task          string `json:"task"`
 	ProjectID     string `json:"project_id"`
 	Summary       string `json:"summary"`
-	FullText      string `json:"full_text,omitempty"`  // v2 写盘时留空（正文在分隔符之后）
-	CharCount     int    `json:"char_count"`           // 全文 rune 数
-	LineCount     int    `json:"line_count,omitempty"` // 全文行数，0 = 未记录（读侧回退统计）
+	FullText      string `json:"full_text,omitempty"`  // empty when written as v2 (the body follows the separator)
+	CharCount     int    `json:"char_count"`           // rune count of the full text
+	LineCount     int    `json:"line_count,omitempty"` // line count of the full text; 0 = not recorded (recount on read)
 	CreatedAt     string `json:"created_at"`           // RFC3339
-	// Kind 是写入来源标签，供将来做差异化清理（比如只清 telemetry）。
-	// 空串 = 未标注（老文件、手工写入、只走 Save 的调用方）——omitempty 因此不会污染旧数据。
+	// Kind tags the write source, for future differentiated cleanup (e.g. only purging telemetry).
+	// An empty value means untagged (old files, manual writes, callers that only call Save); omitempty keeps it out of old data.
 	Kind string `json:"kind,omitempty"`
 }
 
-// Kind 的合法取值：三条写入路径各一个。定义在这里而不是散在各处字符串字面量里，
-// 是因为将来「按 kind 差异化清理/统计」要看的就是这几个常量。
+// Legal Kind values: one per write path. They are defined here instead of scattered string literals,
+// because future per-kind cleanup or statistics will key on exactly these constants.
 const (
-	// KindDelegateResult：internal/agents/result.go 的 FinalizeResult 落盘的委派结果全文。
+	// KindDelegateResult: the delegated result text stored by FinalizeResult in internal/agents/result.go.
 	KindDelegateResult = "delegate_result"
-	// KindToolOutput：internal/agents/toolresult 预算闸门落盘的工具输出全文。
+	// KindToolOutput: tool output text stored by the internal/agents/toolresult budget gate.
 	KindToolOutput = "tool_output"
-	// KindTelemetry：internal/telemetry/genai 的 ref 模式落盘的 LLM 请求/响应正文。
+	// KindTelemetry: LLM request/response bodies stored by the internal/telemetry/genai ref mode.
 	KindTelemetry = "telemetry"
 )
 
-// Store artifact 存储：根目录下按项目分目录、按 ID 分文件。
-// 并发安全：所有方法无共享可变状态（ID 生成用 crypto/rand）。
+// Store is the artifact store: one directory per project under the root, one file per ID.
+// Concurrency-safe: no shared mutable state (IDs are generated with crypto/rand).
 type Store struct {
 	root string
 }
 
-// NewStore 以指定根目录创建存储。
+// NewStore creates a store rooted at the given directory.
 func NewStore(root string) *Store {
 	if root == "" {
 		root = "."
@@ -86,9 +86,9 @@ func NewStore(root string) *Store {
 	return &Store{root: root}
 }
 
-// DefaultStore 返回默认存储：根目录 ~/.yagent/data/artifacts（沿用
-// memory/rollout_writer.go 的 home fallback 惯例：home 获取失败回退当前目录）。
-// 环境变量 YAGENT_ARTIFACT_ROOT 覆盖根目录——每次调用时读取，便于测试 t.Setenv。
+// DefaultStore returns the default store rooted at ~/.yagent/data/artifacts (following the home
+// fallback convention of memory/rollout_writer.go: fall back to the working directory when home fails).
+// YAGENT_ARTIFACT_ROOT overrides the root; it is read on every call so tests can use t.Setenv.
 func DefaultStore() *Store {
 	if root := os.Getenv("YAGENT_ARTIFACT_ROOT"); root != "" {
 		return NewStore(root)
@@ -100,22 +100,22 @@ func DefaultStore() *Store {
 	return NewStore(filepath.Join(homeDir, ".yagent", "data", "artifacts"))
 }
 
-// Save 将完整结果落盘为 artifact 并返回引用。
-// ID 生成：{YYYYMMDD-HHmmss UTC}-{8位 crypto/rand 小写 hex}；
-// 路径：{root}/{projectID}/{id}.json（MkdirAll 0700）；
-// 原子写：先写 {id}.json.tmp（0600）再 os.Rename，崩溃不产生半写文件。
-// 落盘格式为 v2 两段式：front-matter（元数据）+ 原文正文。
+// Save writes the complete result to disk as an artifact and returns a reference to it.
+// ID: {YYYYMMDD-HHmmss UTC}-{8 lowercase crypto/rand hex};
+// path: {root}/{projectID}/{id}.json (MkdirAll 0700);
+// atomic write: {id}.json.tmp (0600) then os.Rename, so a crash never leaves a half-written file.
+// The on-disk format is the v2 two-part layout: front-matter (metadata) plus the raw body.
 //
-// 等价于 SaveWithKind(..., kind="")：既有调用方与测试一字不改，kind 留空（omitempty 不落盘）。
+// Equivalent to SaveWithKind(..., kind=""): existing callers and tests are untouched and kind stays empty (omitempty keeps it off disk).
 func (s *Store) Save(projectID, agent, task, summary, fullText string) (Ref, error) {
 	return s.SaveWithKind(projectID, agent, task, summary, fullText, "")
 }
 
-// SaveWithKind 与 Save 相同，但额外把写入来源写进 front-matter 的 kind 字段
-// （取值见 KindDelegateResult / KindToolOutput / KindTelemetry）。
+// SaveWithKind is Save plus a kind field in the front-matter recording the write source
+// (see KindDelegateResult / KindToolOutput / KindTelemetry).
 //
-// 为什么用"加变体"而不是给 Save 加参数：Save 有 3 处生产调用点 + 大量测试调用点，
-// 改签名是一次全仓改动，而 kind 目前只是留给将来差异化清理的标签，不该改变任何写入语义。
+// Why a variant rather than a new Save parameter: Save has 3 production call sites plus many in tests, so
+// changing its signature would touch the whole repo, while kind is only a tag for future cleanup.
 func (s *Store) SaveWithKind(projectID, agent, task, summary, fullText, kind string) (Ref, error) {
 	id, err := newArtifactID()
 	if err != nil {
@@ -144,10 +144,10 @@ func (s *Store) SaveWithKind(projectID, agent, task, summary, fullText, kind str
 	return Ref{ID: id, CharCount: art.CharCount}, nil
 }
 
-// UpdateSummary 更新已落盘 artifact 的 summary 字段并覆盖写回同路径。
-// 用于先 Save 拿 ID、再 Reduce 生成带 ID 的摘要后的回写步骤。
-// v2 下写回必须保住正文原文：Load 已经把 body 填进 FullText，write 会逐字节写回去；
-// 对 v1 老文件执行 = 顺手升级成 v2（允许且可接受）。
+// UpdateSummary updates the summary field of a stored artifact and writes it back to the same path.
+// Used for the write-back step after saving first to get an ID and then reducing a summary carrying it.
+// Under v2 the write-back must preserve the body: Load has already put it in FullText and write writes
+// it back byte for byte; applied to a legacy v1 file this upgrades it to v2 (allowed and acceptable).
 func (s *Store) UpdateSummary(projectID, id, summary string) error {
 	art, err := s.Load(projectID, id)
 	if err != nil {
@@ -157,9 +157,9 @@ func (s *Store) UpdateSummary(projectID, id, summary string) error {
 	return s.write(projectID, art)
 }
 
-// Load 按 projectID + id 读取并反序列化 artifact。
-// 安全：id 全匹配白名单、projectID 命中白名单，项目目录与文件都拒绝 symlink。
-// 兼容：v2 两段式按 front-matter + 原文解；v1 存量文件按整份 JSON 解；未知版本报错。
+// Load reads and decodes the artifact for projectID + id.
+// Safety: id must match the whitelist and projectID too; symlinked project directories and files are rejected.
+// Compatibility: v2 decodes as front-matter + body, v1 as one whole JSON document; an unknown version is an error.
 func (s *Store) Load(projectID, id string) (Artifact, error) {
 	_, path, err := s.artifactPath(projectID, id)
 	if err != nil {
@@ -178,12 +178,12 @@ func (s *Store) Load(projectID, id string) (Artifact, error) {
 	return decodeArtifact(id, data)
 }
 
-// LoadMeta 只读元数据：返回值的 FullText 恒为空，其余字段与 Load 一致。
+// LoadMeta reads metadata only: FullText in the result is always empty, the other fields match Load.
 //
-// 为什么单独一个入口：Director 的 artifactInfo 只为拿 Summary/CharCount 去渲染
-// context_refs，用 Load 会把整份正文（动辄十几 MB）解进内存又立刻丢掉。
-// v2 只读 front-matter 那一段就够；v1 存量文件没有独立 front-matter，只能整份读出来
-// 再清掉正文（兼容路径）。
+// Why a separate entry point: the Director's artifactInfo only needs Summary/CharCount to render
+// context_refs, and Load would decode the whole body (often tens of MB) just to drop it again.
+// v2 needs only the front-matter section; v1 files have no separate front-matter and must be read in full
+// and then stripped of the body (the compatibility path).
 func (s *Store) LoadMeta(projectID, id string) (Artifact, error) {
 	f, br, isV2, err := s.openReader(projectID, id)
 	if err != nil {
@@ -206,20 +206,20 @@ func (s *Store) LoadMeta(projectID, id string) (Artifact, error) {
 	return parseFrontMatter(id, fmJSON)
 }
 
-// List 列出某项目下全部合法 artifact 的元数据（FullText 恒为空），按 ID 倒序（新→旧）。
+// List returns the metadata of every valid artifact in a project (FullText always empty), newest ID first.
 //
-// 按 ID 倒序即时间倒序：ID 以 {YYYYMMDD-HHmmss UTC}-{8 hex} 开头，字典序即时间序
-// （同秒内按随机 hex 排，时间上无意义但顺序稳定）。
+// Descending ID order is descending time order: an ID starts with {YYYYMMDD-HHmmss UTC}-{8 hex}, so
+// lexical order is time order (same-second entries sort by random hex: meaningless but stable).
 //
-// 容错取向（与 Load 的单件"硬失败"不同，列表是枚举场景）：
-//   - 目录不存在 → 空切片，不是 error（新项目尚无 artifact 是常态）；
-//   - 非法文件名（.tmp 残留、杂物）、目录、symlink 一律跳过；
-//   - 单个坏文件（残缺/坏 front-matter/未知 schema 版本）跳过，不让一个坏文件
-//     使整份列表失败 —— 调用方要的是一批，不是一个。
+// Tolerance differs from Load's per-file hard failure, because listing is an enumeration:
+//   - a missing directory yields an empty slice, not an error (a new project has no artifacts yet);
+//   - illegal names (.tmp leftovers, junk), directories and symlinks are skipped;
+//   - a single bad file (truncated, bad front-matter, unknown schema version) is skipped, so one bad file
+//     cannot fail the whole list - the caller wants a batch, not one item.
 //
-// 安全约束与读路径同源：projectID 白名单 + 目录拒绝 symlink；只认 ReadDir 报告的
-// 普通文件（DirEntry 不跟随 symlink），再交给 LoadMeta 过一遍 id 白名单。
-// 不 Load 全文：每条只走 LoadMeta（v2 只读 front-matter）。
+// The safety constraints match the read path: projectID whitelist plus no symlinked directories; only the
+// regular files ReadDir reports are used (DirEntry does not follow symlinks), then LoadMeta re-checks the
+// id whitelist. The full text is never loaded: each entry goes through LoadMeta only.
 func (s *Store) List(projectID string) ([]Artifact, error) {
 	projectID, err := normalizeProjectID(projectID)
 	if err != nil {
@@ -239,15 +239,15 @@ func (s *Store) List(projectID string) ([]Artifact, error) {
 	out := make([]Artifact, 0, len(entries))
 	for _, e := range entries {
 		if !e.Type().IsRegular() {
-			continue // 目录 / symlink / 其它非普通文件
+			continue // directory / symlink / other non-regular file
 		}
 		id, ok := strings.CutSuffix(e.Name(), ".json")
 		if !ok || !idPattern.MatchString(id) {
-			continue // 非法文件名（.tmp 残留、杂物等）
+			continue // illegal file name (.tmp leftovers, junk)
 		}
 		meta, err := s.LoadMeta(projectID, id)
 		if err != nil {
-			continue // 坏文件：跳过，不影响其它条目
+			continue // bad file: skip it, the other entries are unaffected
 		}
 		meta.FullText = ""
 		out = append(out, meta)
@@ -256,7 +256,7 @@ func (s *Store) List(projectID string) ([]Artifact, error) {
 	return out, nil
 }
 
-// LoadFullText 便捷方法：仅取回完整文本。
+// LoadFullText is a convenience wrapper returning just the full text.
 func (s *Store) LoadFullText(projectID, id string) (string, error) {
 	art, err := s.Load(projectID, id)
 	if err != nil {
@@ -265,9 +265,9 @@ func (s *Store) LoadFullText(projectID, id string) (string, error) {
 	return art.FullText, nil
 }
 
-// TotalLines 返回正文行数：优先 front-matter 的 line_count（不读正文，O(1)）；
-// 缺失（v1 老文件或手写 front-matter）才回退到整份读出来统计。
-// 行数口径与 strings.Split(fullText, "\n") 一致 —— 空正文算 1 行。
+// TotalLines returns the body line count, preferring the front-matter line_count (no body read, O(1));
+// when it is missing (legacy v1 files or hand-written front-matter) it falls back to reading the whole body.
+// The count matches strings.Split(fullText, "\n") - an empty body counts as one line.
 func (s *Store) TotalLines(projectID, id string) (int, error) {
 	meta, err := s.LoadMeta(projectID, id)
 	if err != nil {
@@ -283,12 +283,12 @@ func (s *Store) TotalLines(projectID, id string) (int, error) {
 	return art.LineCount, nil
 }
 
-// WalkBody 按行遍历 artifact 正文，行号从 1 开始，line 已去掉行尾的 '\n'。
-// 行序列与 strings.Split(fullText, "\n") 逐项一致（以 '\n' 收尾的正文末尾会多一行 ""）。
-// fn 返回 false 立即停止读取 —— 分页命中预算时靠它提前退出，剩余正文不会进内存。
-//
-// v2 走 bufio 流式读（超长单行不受缓冲大小限制）；v1 存量文件没有原文段，只能整份
-// Load 后按行遍历，这是可接受的降级路径（老文件只会越来越少）。
+// WalkBody walks the artifact body line by line from line 1; line has its trailing '\n' removed.
+// The sequence matches strings.Split(fullText, "\n") item for item (a body ending in '\n' yields a trailing "").
+// Returning false from fn stops reading at once, so when paging hits its budget the remaining body never
+// enters memory.
+// v2 streams through bufio (a very long single line is not bounded by the buffer size); legacy v1 files
+// have no body section, so they are loaded whole and walked in memory - an acceptable fallback.
 func (s *Store) WalkBody(projectID, id string, fn func(lineNo int, line string) bool) error {
 	if fn == nil {
 		return fmt.Errorf("artifact: WalkBody needs a non-nil callback")
@@ -304,7 +304,7 @@ func (s *Store) WalkBody(projectID, id string, fn func(lineNo int, line string) 
 		if err != nil {
 			return fmt.Errorf("artifact: %s: %w", id, err)
 		}
-		// 版本校验与元数据解析一并做：未知版本不允许从流式口漏出去。
+		// Version check and metadata parsing happen together: an unknown version never escapes the stream.
 		if _, err := parseFrontMatter(id, fmJSON); err != nil {
 			return err
 		}
@@ -314,7 +314,7 @@ func (s *Store) WalkBody(projectID, id string, fn func(lineNo int, line string) 
 		return nil
 	}
 
-	// v1 降级：整份 Load 再按行回调。
+	// v1 fallback: load the whole file and call back per line.
 	art, err := s.Load(projectID, id)
 	if err != nil {
 		return err
@@ -327,10 +327,10 @@ func (s *Store) WalkBody(projectID, id string, fn func(lineNo int, line string) 
 	return nil
 }
 
-// write 原子写：0700 目录 / 0600 文件 / `.tmp` 中间态。
-// tmp+rename 的语义在 util.AtomicWrite（全仓唯一一份，I21），这里只负责校验与序列化。
-// 写前补齐派生字段（schema 版本、字符数、行数）：落盘 front-matter 因此自洽，
-// v1 老文件被 UpdateSummary 写回时也就顺手升到 v2。
+// write performs the atomic write: 0700 directory, 0600 file, `.tmp` intermediate state.
+// The tmp+rename semantics live in util.AtomicWrite (the single copy in the repo, I21); this only validates and serializes.
+// Derived fields are filled in before writing (schema version, char count, line count) so the front-matter
+// is self-consistent, and a v1 file written back by UpdateSummary is thereby upgraded to v2.
 func (s *Store) write(projectID string, art Artifact) error {
 	if !idPattern.MatchString(art.ID) {
 		return fmt.Errorf("invalid artifact id: %q", art.ID)
@@ -341,8 +341,8 @@ func (s *Store) write(projectID string, art Artifact) error {
 	}
 	dir := filepath.Join(s.root, projectID)
 	finalPath := filepath.Join(dir, art.ID+".json")
-	// 目录或目标是 symlink 一律不写：原子写的 rename 会把 symlink 本身换掉或跟着它
-	// 写到别处，两种结果都不是调用方想要的。
+	// Never write when the directory or the target is a symlink: an atomic rename would replace the link itself
+	// or write somewhere else, and neither is what the caller wants.
 	if err := rejectSymlink(dir); err != nil {
 		return err
 	}
@@ -366,8 +366,8 @@ func (s *Store) write(projectID string, art Artifact) error {
 	})
 }
 
-// artifactPath 校验 id / projectID 并返回项目目录与文件路径。
-// 所有读写入口都从这里过一遍 —— 路径穿越与非法 ID 因此只有一个拦截点。
+// artifactPath validates id / projectID and returns the project directory and the file path.
+// Every read and write entry point goes through it, so traversal and illegal IDs have a single interception point.
 func (s *Store) artifactPath(projectID, id string) (dir, path string, err error) {
 	if !idPattern.MatchString(id) {
 		return "", "", fmt.Errorf("invalid artifact id: %q", id)
@@ -380,9 +380,9 @@ func (s *Store) artifactPath(projectID, id string) (dir, path string, err error)
 	return dir, filepath.Join(dir, id+".json"), nil
 }
 
-// openReader 打开落盘文件并返回 bufio 读取器与「是否 v2 两段式」的判定。
-// 调用方负责 f.Close()。目录与文件都先过 symlink 检查 —— 项目目录若是 symlink，
-// 后面读到的就是别处的数据。
+// openReader opens the stored file and returns a bufio reader plus whether it is the v2 two-part form.
+// The caller owns f.Close(). The directory and the file are both symlink-checked: a symlinked project
+// directory would make the reads below hit data from somewhere else.
 func (s *Store) openReader(projectID, id string) (*os.File, *bufio.Reader, bool, error) {
 	_, path, err := s.artifactPath(projectID, id)
 	if err != nil {
@@ -403,8 +403,8 @@ func (s *Store) openReader(projectID, id string) (*os.File, *bufio.Reader, bool,
 	return f, br, perr == nil && string(head) == frontMatterStart, nil
 }
 
-// normalizeProjectID 校验并归一 projectID：空串沿用既有语义落到 "default"，
-// 其余必须命中白名单（否则是穿越尝试或脏数据）。
+// normalizeProjectID validates and normalizes projectID: the empty string keeps its meaning and becomes
+// "default"; everything else must match the whitelist (otherwise it is a traversal attempt or dirty data).
 func normalizeProjectID(projectID string) (string, error) {
 	if projectID == "" {
 		return "default", nil
@@ -415,9 +415,9 @@ func normalizeProjectID(projectID string) (string, error) {
 	return projectID, nil
 }
 
-// rejectSymlink 显式 Lstat 目标路径并拒绝 symlink（照 internal/blackboard/gc.go 的
-// 取向：本包绝不跟随 symlink —— 跟随意味着读到/写到别处去）。路径不存在不算错，
-// 让后续 Open/ReadFile 报出自然的 not-found 错误。
+// rejectSymlink Lstat's the path and rejects symlinks (mirroring internal/blackboard/gc.go: this package never
+// follows symlinks, which would mean reading or writing elsewhere). A missing path is not an error: the
+// following Open/ReadFile reports the natural not-found error.
 func rejectSymlink(path string) error {
 	fi, err := os.Lstat(path)
 	if err != nil {
@@ -432,7 +432,7 @@ func rejectSymlink(path string) error {
 	return nil
 }
 
-// newArtifactID 生成 {YYYYMMDD-HHmmss UTC}-{8位 crypto/rand 小写 hex} 形态的 ID。
+// newArtifactID builds an ID of the form {YYYYMMDD-HHmmss UTC}-{8 lowercase crypto/rand hex}.
 func newArtifactID() (string, error) {
 	buf := make([]byte, 4) // 4 bytes -> 8 hex chars
 	if _, err := rand.Read(buf); err != nil {

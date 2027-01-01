@@ -19,26 +19,26 @@ import (
 )
 
 const (
-	// launchTimeout 是启动浏览器的外层等待上限（含 Chrome 冷启动）。
+	// launchTimeout is the outer wait limit for launching the browser (including a cold Chrome start).
 	launchTimeout = 30 * time.Second
-	// policyTimeout 是装载浏览器侧阻断策略的等待上限。
+	// policyTimeout is the wait limit for installing the browser-side blocking policy.
 	policyTimeout = 15 * time.Second
-	// readyTimeout / readyPoll：上游 launch 是 spawn 完立刻返回的，
-	// Chrome 的调试端口要稍后才 bind，第一条命令必然竞态失败（真实 E2E 复现过）。
+	// readyTimeout / readyPoll: the upstream launch returns right after spawning, while Chrome's
+	// debug port binds a bit later, so the first command always races and fails (seen in real E2E runs).
 	readyTimeout = 20 * time.Second
 	readyPoll    = 300 * time.Millisecond
-	// portScanRange 是从 cdp_port_base 起尝试的端口个数。
+	// portScanRange is the number of ports tried from cdp_port_base.
 	portScanRange = 100
 )
 
-// chromeProc 记录我们自己启动的浏览器实例。进程级共享：
-// 多个委派工作区复用同一个 Chrome，但各自的 .browser-control/ 相互独立。
+// chromeProc records a browser instance we started ourselves. Shared at process level:
+// several delegated workspaces reuse one Chrome, but each has its own .browser-control/ directory.
 type chromeProc struct {
 	cdpURL   string
 	port     int
 	ownerDir string
-	attached bool // attach 模式：不是我们启动的，不能由我们负责关闭
-	ready    bool // 已确认 CDP 端点可用（避免每次 Acquire 都重新探测）
+	attached bool // attach mode: not started by us, so we are not responsible for closing it
+	ready    bool // the CDP endpoint has been confirmed alive (avoids re-probing on every Acquire)
 }
 
 type Manager struct {
@@ -46,7 +46,7 @@ type Manager struct {
 	spawn  Spawner
 	policy *Policy
 
-	// readyTimeout 是等待 CDP 端点应答的上限，用 Option 覆盖以便单元测试。
+	// readyTimeout is the limit for waiting on the CDP endpoint; an Option overrides it for unit tests.
 	readyTimeout time.Duration
 
 	mu             sync.Mutex
@@ -59,17 +59,17 @@ type Manager struct {
 	sweeperStarted bool
 	stopCh         chan struct{}
 	stopOnce       sync.Once
-	// grp 拥有回收协程。原来 Close 只关 stopCh、从不 join —— 于是"回收协程还在跑"
-	// 这件事在退出时无人知道，也就没人能判断最后一次 stopChrome 是不是被它抢先做了。
+	// grp owns the reaper goroutine. Close used to only close stopCh and never join - so nothing knew the reaper
+	// was still running at exit, and nobody could tell whether it had already done the last stopChrome.
 	grp *supervise.Group
 }
 
-// Option 用于替换进程执行器（测试注入 fake Spawner）。
+// Option overrides the process executor (tests inject a fake Spawner).
 type Option func(*Manager)
 
 func WithSpawner(s Spawner) Option { return func(m *Manager) { m.spawn = s } }
 
-// WithReadyTimeout 缩短等待 CDP 端点就绪的上限（仅测试使用）。
+// WithReadyTimeout shortens the wait for the CDP endpoint (tests only).
 func WithReadyTimeout(d time.Duration) Option {
 	return func(m *Manager) {
 		if d > 0 {
@@ -97,7 +97,7 @@ func NewManager(cfg Config, opts ...Option) *Manager {
 func (m *Manager) Config() Config  { return m.cfg }
 func (m *Manager) Policy() *Policy { return m.policy }
 
-// Probe 解析二进制并校验版本，不启动浏览器。结果被缓存，可重复调用。
+// Probe resolves the binary and checks the version without launching the browser. The result is cached and repeatable.
 func (m *Manager) Probe() (bool, string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -126,7 +126,7 @@ func (m *Manager) probeLocked() (bool, string) {
 	return m.avail, m.reason
 }
 
-// Acquire 取得一次委派的工作区会话，必要时启动浏览器。
+// Acquire takes a workspace session for one delegation, launching the browser if needed.
 func (m *Manager) Acquire(ctx context.Context, delegationID string) (Runner, error) {
 	if ok, reason := m.Probe(); !ok {
 		return nil, fmt.Errorf("浏览器能力不可用：%s", reason)
@@ -146,7 +146,7 @@ func (m *Manager) Acquire(ctx context.Context, delegationID string) (Runner, err
 	return &Session{mgr: m, dir: dir, env: m.sessionEnv(cdpURL)}, nil
 }
 
-// WorkspaceDir 返回某个委派的工作区目录（.browser-control 就落在它下面）。
+// WorkspaceDir returns a delegation's workspace directory (.browser-control lives under it).
 func (m *Manager) WorkspaceDir(delegationID string) string {
 	return filepath.Join(m.workspaceRoot(), SanitizeDelegationID(delegationID))
 }
@@ -162,11 +162,11 @@ func (m *Manager) workspaceRoot() string {
 	return filepath.Join(home, ".yagent", "data", "browser")
 }
 
-// profileDir 返回共享 Chrome profile 的绝对路径：显式 [browser] profile_dir 优先，
-// 否则用默认共享目录 —— 登录态跨任务复用靠它，否则每次委派都要重新登录。
+// profileDir returns the absolute path of the shared Chrome profile: an explicit [browser] profile_dir wins,
+// otherwise the default shared directory - login state is reused across tasks because of it, or every delegation would log in again.
 //
-// 默认路径必须在 workspaceRoot 之外：CleanupExpiredWorkspaces / ReapStale 按 TTL 删的是
-// workspaceRoot 下的子目录，profile 落在里面就会连同登录态被扫走。
+// The default path must be outside workspaceRoot: CleanupExpiredWorkspaces / ReapStale delete subdirectories
+// under workspaceRoot by TTL, so a profile inside it would be swept away with the login state.
 func (m *Manager) profileDir() (string, error) {
 	if m.cfg.ProfileDir != "" {
 		if !filepath.IsAbs(m.cfg.ProfileDir) {
@@ -181,8 +181,8 @@ func (m *Manager) profileDir() (string, error) {
 	return filepath.Join(home, ".yagent", "data", "browser-profile"), nil
 }
 
-// ensureChrome 返回可用的 CDP 端点：attach 配置优先，否则复用已启动实例，最后才启动新的。
-// 全程持锁：启动浏览器只应发生一次，并发委派排队复用同一个实例。
+// ensureChrome returns a usable CDP endpoint: an attach config wins, else an already started instance is reused, and only then a new one is started.
+// The lock is held throughout: the browser must be launched only once, and concurrent delegations queue to reuse the same instance.
 func (m *Manager) ensureChrome(ctx context.Context, workspaceDir string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -211,9 +211,9 @@ func (m *Manager) ensureChrome(ctx context.Context, workspaceDir string) (string
 		return "", err
 	}
 
-	// 上游把 --user-data-dir 硬编码成 `.browser-control/profile`（没有覆盖 flag），
-	// 所以跨任务复用登录态只能靠把该目录 symlink 到共享 profile（[browser] profile_dir，
-	// 为空则用默认共享目录）。attach 模式在上面就返回了，不会走到这里。
+	// Upstream hardcodes --user-data-dir to `.browser-control/profile` (no override flag), so reusing the login
+	// state across tasks is only possible by symlinking that directory to the shared profile ([browser] profile_dir,
+	// or the default shared directory when empty). Attach mode has already returned above and never reaches here.
 	if err := m.linkProfileLocked(workspaceDir); err != nil {
 		return "", err
 	}
@@ -227,7 +227,7 @@ func (m *Manager) ensureChrome(ctx context.Context, workspaceDir string) (string
 		Name:    m.bin,
 		Args:    args,
 		Dir:     workspaceDir,
-		Env:     m.sessionEnv(""), // launch 阶段还没有端点，靠 --port 指定
+		Env:     m.sessionEnv(""), // at launch time there is no endpoint yet; --port names it
 		Timeout: launchTimeout,
 	})
 	if err != nil {
@@ -253,8 +253,8 @@ func (m *Manager) ensureChrome(ctx context.Context, workspaceDir string) (string
 	return cdpURL, nil
 }
 
-// makeReadyLocked 确认端点可用后装载一次浏览器侧策略。按 ready 标记幂等。
-// 必须在持有 m.mu 时调用。
+// makeReadyLocked installs the browser-side policy once, after confirming the endpoint is alive. Idempotent via the ready flag.
+// Must be called while holding m.mu.
 func (m *Manager) makeReadyLocked(ctx context.Context, proc *chromeProc, workspaceDir string) error {
 	if proc.ready {
 		return nil
@@ -268,9 +268,9 @@ func (m *Manager) makeReadyLocked(ctx context.Context, proc *chromeProc, workspa
 	return nil
 }
 
-// waitEndpointLocked 轮询 `status` 直到 CDP 端点应答。
-// 上游 launch 只 spawn 不等，Chrome 冷启动与首次建 profile 需要时间，
-// 不等就会看到第一条命令报 "DevToolsActivePort not found"。
+// waitEndpointLocked polls `status` until the CDP endpoint answers.
+// The upstream launch only spawns and does not wait; a cold Chrome start and the first profile creation take
+// time, and without waiting the first command reports "DevToolsActivePort not found".
 func (m *Manager) waitEndpointLocked(ctx context.Context, dir string, env []string) error {
 	deadline := time.Now().Add(m.readyTimeout)
 	var last SpawnOutput
@@ -304,13 +304,13 @@ func (m *Manager) waitEndpointLocked(ctx context.Context, dir string, env []stri
 	return fmt.Errorf("浏览器 CDP 端点在 %s 内未就绪：%s", m.readyTimeout, Clip(reason, 300))
 }
 
-// linkProfileLocked 把上游硬编码的 `.browser-control/profile` 指向共享 profile 目录，
-// 让登录态跨任务复用。默认（profile_dir 为空）也生效 —— 每个工作区一份新 profile
-// 等于每次委派都要重新登录。
+// linkProfileLocked points upstream's hardcoded `.browser-control/profile` at the shared profile directory,
+// so the login state is reused across tasks. It applies to the default too (empty profile_dir) - a fresh profile per
+// workspace would mean logging in again on every delegation.
 //
-// 前提：共享 profile 意味着同一时刻只允许一个 Chrome 使用它。本 Manager 自启的 Chrome
-// 全程只有一个（ensureChrome 持锁复用 m.chrome），attach 模式在更早的分支返回，不会走到这里。
-// 必须在持有 m.mu 时调用。
+// Precondition: a shared profile allows only one Chrome to use it at a time. This Manager starts at most one
+// Chrome (ensureChrome reuses m.chrome under the lock), and attach mode returns in an earlier branch, so it never gets here.
+// Must be called while holding m.mu.
 func (m *Manager) linkProfileLocked(workspaceDir string) error {
 	shared, err := m.profileDir()
 	if err != nil {
@@ -335,9 +335,9 @@ func (m *Manager) linkProfileLocked(workspaceDir string) error {
 			return fmt.Errorf("替换 profile symlink 失败: %w", err)
 		}
 	} else if info, err := os.Lstat(link); err == nil {
-		// 旧版每工作区一份真实 profile 目录，里面可能就有用户上一次的 cookie：
-		// 迁进共享目录而不是删掉。迁不动（或这东西根本不是目录）就保留本地副本继续工作 ——
-		// 绝不删用户数据，也不阻断浏览器启动。
+		// Older versions kept a real profile directory per workspace, which may hold the user's cookies from
+		// last time: migrate it into the shared directory rather than deleting it. If the migration fails (or the
+		// thing is not a directory) keep the local copy working - never delete user data, and never block browser startup.
 		if !info.IsDir() || !takeOverWorkspaceProfile(link, shared) {
 			slog.Warn("共享 profile 无法接管该工作区的独立 profile，继续使用工作区本地副本",
 				"path", link, "profile_dir", shared)
@@ -349,8 +349,8 @@ func (m *Manager) linkProfileLocked(workspaceDir string) error {
 		if explicit {
 			return fmt.Errorf("链接 profile_dir 失败: %w", err)
 		}
-		// 默认路径：拿不到 symlink 权限（Windows 常见）时降级为每工作区独立 profile，
-		// 不能让浏览器整体不可用。
+		// Default path: when symlink permission is unavailable (common on Windows) it degrades to a per-workspace
+		// profile rather than making the browser unusable.
 		slog.Warn("共享 profile symlink 创建失败，本次委派使用工作区独立 profile",
 			"path", link, "profile_dir", shared, "error", err)
 		return nil
@@ -359,12 +359,12 @@ func (m *Manager) linkProfileLocked(workspaceDir string) error {
 	return nil
 }
 
-// takeOverWorkspaceProfile 把旧版留在工作区里的真实 profile 目录迁到共享路径。
-// 只接管空共享目录：非空说明别的委派正在用它。
+// takeOverWorkspaceProfile migrates the old version's real profile directory in the workspace into the shared path.
+// It only takes over an empty shared directory: a non-empty one means another delegation is using it.
 //
-// 先 os.Remove 再 os.Rename 而不是直接 rename：macOS 的 rename 不允许目录覆盖任何
-// 已存在目录（哪怕空的，实测返回 EEXIST），Linux 允许 —— 两步写法两边都成立。
-// 返回 true 表示 link 路径已腾空，可以建 symlink。
+// It does os.Remove then os.Rename instead of a plain rename: on macOS rename of a directory over any
+// existing directory fails (EEXIST, even for an empty one) while Linux allows it - the two-step form works on both.
+// It returns true when the link path is free and a symlink can be created.
 func takeOverWorkspaceProfile(link, shared string) bool {
 	if entries, err := os.ReadDir(shared); err != nil || len(entries) > 0 {
 		return false
@@ -373,8 +373,8 @@ func takeOverWorkspaceProfile(link, shared string) bool {
 		return false
 	}
 	if err := os.Rename(link, shared); err != nil {
-		// 迁失败也要把共享目录建回来：它刚被删空，留着不存在会让下次 Acquire 的
-		// 判据（"共享目录为空"）依赖一次 mkdir。
+		// The shared directory must be recreated even when the migration fails: it was just emptied, and leaving it
+		// absent would make the next Acquire's check ("the shared directory is empty") depend on a mkdir.
 		if err := os.MkdirAll(shared, 0o700); err != nil {
 			slog.Warn("恢复共享 profile 目录失败", "profile_dir", shared, "error", err)
 		}
@@ -383,8 +383,8 @@ func takeOverWorkspaceProfile(link, shared string) bool {
 	return true
 }
 
-// installPolicyLocked 让浏览器自身阻断本地文件与内网请求（参数级校验拦不住页面内跳转）。
-// 失败只记 Debug：上游该设置是否跨 target/导航持续生效尚未核实，CheckURL 仍是主防线。
+// installPolicyLocked makes the browser itself block local file and intranet requests (argument validation cannot stop in-page navigation).
+// Failures are only logged at Debug: whether upstream's setting persists across targets/navigation is unverified, and CheckURL is still the main line.
 func (m *Manager) installPolicyLocked(ctx context.Context, dir string, env []string) {
 	payload, err := m.policy.BlockedURLsPayload()
 	if err != nil || payload == "" {
@@ -404,19 +404,19 @@ func (m *Manager) installPolicyLocked(ctx context.Context, dir string, env []str
 	slog.Debug("浏览器侧 URL 阻断策略已装载", "blocked", payload)
 }
 
-// Close 停止自己启动的浏览器并停掉空闲回收协程。由 Yagent.Close() 调用。
+// Close stops the browser it started and the idle reaper goroutine. Called by Yagent.Close().
 func (m *Manager) Close(ctx context.Context) error {
 	m.stopOnce.Do(func() { close(m.stopCh) })
 	err := m.stopChrome(ctx, "shutdown")
-	// stopCh 关闭后回收协程最迟在一个 ticker 周期内退出；这里等它，等不到就报名字。
+	// After stopCh is closed the reaper exits within at most one ticker period; this waits for it, reporting the name if it does not.
 	if leaked := m.grp.Drain(2 * time.Second); len(leaked) > 0 {
 		slog.Warn("浏览器回收协程未退出", "leases", leaked)
 	}
 	return err
 }
 
-// stopChrome 关掉我们自己启动的浏览器。可重复调用：空闲回收后若再次启动，
-// 回收协程仍在跑，会继续盯住新的实例。
+// stopChrome closes the browser we started. Repeatable: if the idle reaper closed it and it starts again,
+// the reaper is still running and keeps watching the new instance.
 func (m *Manager) stopChrome(ctx context.Context, reason string) error {
 	m.mu.Lock()
 	chrome := m.chrome
@@ -424,7 +424,7 @@ func (m *Manager) stopChrome(ctx context.Context, reason string) error {
 	m.mu.Unlock()
 
 	if chrome == nil || chrome.attached {
-		// attach 模式连的是用户自己的浏览器，绝不能由我们关闭
+		// attach mode is the user's own browser, which we must never close
 		return nil
 	}
 	bin := m.binary()
@@ -446,9 +446,9 @@ func (m *Manager) stopChrome(ctx context.Context, reason string) error {
 	return nil
 }
 
-// ReapStale 回收上次崩溃遗留的浏览器实例。
-// 归属校验由上游 stop 负责（命令行需含 --remote-debugging-port 且 user-data-dir 匹配），
-// 因此不会误杀用户自己的 Chrome。
+// ReapStale reaps a browser instance left over from a previous crash.
+// Ownership is checked by the upstream stop (the command line must contain --remote-debugging-port and the
+// user-data-dir must match), so the user's own Chrome is never killed by mistake.
 func (m *Manager) ReapStale(ctx context.Context) {
 	if runtime.GOOS == "windows" {
 		return
@@ -473,7 +473,7 @@ func (m *Manager) ReapStale(ctx context.Context) {
 		if pid == "" {
 			continue
 		}
-		// 死 pid 的记录不需要二进制就能清掉；只有活着且自己启动过的才需要 stop
+		// A record for a dead pid needs no binary to clean up; only a live instance that we started needs a stop
 		if !pidAlive(pid) {
 			_ = os.Remove(pidPath)
 			continue
@@ -493,7 +493,7 @@ func (m *Manager) ReapStale(ctx context.Context) {
 	}
 }
 
-// CleanupExpiredWorkspaces 删除超过 WorkspaceTTL 的工作区（含 traces 与截图产物）。
+// CleanupExpiredWorkspaces deletes workspaces older than WorkspaceTTL (including traces and screenshot output).
 func (m *Manager) CleanupExpiredWorkspaces() {
 	if m.cfg.WorkspaceTTL <= 0 {
 		return
@@ -520,9 +520,9 @@ func (m *Manager) CleanupExpiredWorkspaces() {
 	}
 }
 
-// startSweeperLocked 启动惰性回收：空闲超过 IdleTTL 就关掉浏览器。
-// 必须在持有 m.mu 时调用。周期刻意用分钟级——精确回收时机不重要，
-// 别让孤儿 Chrome 长期驻留才重要。
+// startSweeperLocked starts the lazy reaper: the browser is closed after IdleTTL of inactivity.
+// Must be called while holding m.mu. The period is deliberately minutes-scale - the exact moment of
+// reclamation hardly matters, only that orphan Chromes do not linger.
 func (m *Manager) startSweeperLocked() {
 	if m.sweeperStarted {
 		return
@@ -579,9 +579,9 @@ func (m *Manager) spawnOpts(command string, args []string, dir string, env []str
 	}
 }
 
-// sessionEnv 构造注入给 CLI 的环境变量。
-// 必须显式给 CDP 端点：上游在没有任何 CDP 变量时会硬扫 9222/9223，
-// 会连到用户自己的调试浏览器或另一个 yagent 任务的页面上。
+// sessionEnv builds the environment injected into the CLI.
+// The CDP endpoint must be given explicitly: with no CDP variable upstream scans 9222/9223,
+// and would connect to the user's own debugging browser or another yagent task's page.
 func (m *Manager) sessionEnv(cdpURL string) []string {
 	env := append([]string{}, os.Environ()...)
 	if cdpURL != "" {
@@ -597,8 +597,8 @@ func (m *Manager) sessionEnv(cdpURL string) []string {
 	return env
 }
 
-// cliTimeout 是交给上游的内部 CDP 超时。
-// 上游默认只有 15s，若不抬高，`wait load 60` 会在 15s 就失败；下限与 config 层共用一个常量。
+// cliTimeout is the inner CDP timeout handed to upstream.
+// Upstream defaults to 15s; without raising it `wait load 60` fails at 15s. The lower bound shares a constant with the config layer.
 func (m *Manager) cliTimeout() time.Duration {
 	if m.cfg.CDPTimeout < config.MinBrowserCDPTimeout {
 		return config.MinBrowserCDPTimeout
@@ -606,8 +606,8 @@ func (m *Manager) cliTimeout() time.Duration {
 	return m.cfg.CDPTimeout
 }
 
-// commandTimeout 是外层超时，必须大于内部超时，否则判定权被内层抢走
-// ——模型只会看到"命令超时"，看不到上游给出的真实原因。
+// commandTimeout is the outer timeout and must exceed the inner one, or the inner layer takes over the verdict
+// - the model would only see "command timed out" and never the real reason from upstream.
 func (m *Manager) commandTimeout() time.Duration {
 	if min := m.cliTimeout() + 10*time.Second; m.cfg.CommandTimeout < min {
 		return min
@@ -615,8 +615,8 @@ func (m *Manager) commandTimeout() time.Duration {
 	return m.cfg.CommandTimeout
 }
 
-// findFreePort 从 base 起找一个可绑定端口。
-// 刻意跳过 9222/9223：上游在没有 CDP 环境变量时会硬扫这两个端口。
+// findFreePort looks for a bindable port starting at base.
+// 9222/9223 are deliberately skipped: upstream scans those two when no CDP environment variable is set.
 func findFreePort(base int) (int, error) {
 	for p := base; p < base+portScanRange; p++ {
 		if p == 9222 || p == 9223 {
@@ -646,7 +646,7 @@ func portFree(port int) bool {
 	return true
 }
 
-// parseCDPURL 从 launch 的输出里取端点（上游固定打印 BROWSER_CONTROL_CDP_URL=http://...）。
+// parseCDPURL takes the endpoint from launch output (upstream always prints BROWSER_CONTROL_CDP_URL=http://...).
 func parseCDPURL(stdout string) string {
 	for _, line := range strings.Split(stdout, "\n") {
 		line = strings.TrimSpace(line)
@@ -657,7 +657,7 @@ func parseCDPURL(stdout string) string {
 	return ""
 }
 
-// pidAlive 报告 pid 是否存活（signal 0 探测）。
+// pidAlive reports whether a pid is alive (signal 0 probe).
 func pidAlive(pid string) bool {
 	n, err := strconv.Atoi(pid)
 	if err != nil || n <= 0 {

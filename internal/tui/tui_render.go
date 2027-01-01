@@ -16,7 +16,7 @@ import (
 	"github.com/rivo/uniseg"
 )
 
-// computeFooterHeight 返回 viewport 以下所有区块的总行数，必须与 View() 的 footer 拼接逐行对应。
+// computeFooterHeight returns the total number of rows below the viewport; it must match the footer assembly in View() line by line.
 func (m *model) computeFooterHeight() int {
 	if m.footerHeightValid {
 		return m.cachedFooterHeight
@@ -24,12 +24,12 @@ func (m *model) computeFooterHeight() int {
 
 	height := 0
 
-	// 时间线浮层紧贴视口最后一行之下：View() 里那个 "\n" 只是终止视口的最后一行，不产生空行。
+	// The timeline overlay sits right below the last viewport line: the "\n" in View() only terminates that line and adds no blank row.
 	height += m.timelineFooterRows()
 
-	// 日志与输入面板之间的空行
+	// blank row between the log and the input panel
 	height += 1
-	// 正文之后的第一块：求助/授权面板（View 里拼在输入面板之前），加的是同一个字符串的高度。
+	// The first block after the body: the help/authorization panel (View assembles it before the input panel), so the same string's height is added.
 	height += m.askPanelHeight()
 	height += m.editorBlockHeight()
 
@@ -43,7 +43,7 @@ func (m *model) computeFooterHeight() int {
 		height += lipgloss.Height(dash)
 	}
 
-	// 面板与状态栏之间的空行 + 状态栏本身
+	// blank row between the panel and the status bar + the status bar itself
 	height += 2
 
 	m.cachedFooterHeight = height
@@ -51,10 +51,10 @@ func (m *model) computeFooterHeight() int {
 	return height
 }
 
-// timelineFooterRows 是正文与输入面板之间那块时间线浮层占的行数（0 = 不出现）。全仓只准这一处
-// 算法：computeFooterHeight 加它、ask_budget 的固定段扣它；漏扣只在 <120 列时超出 termHeight。
+// timelineFooterRows is the number of rows the timeline overlay between the body and the input panel takes (0 = absent). This must be
+// the only place computing it: computeFooterHeight adds it and ask_budget's fixed section deducts it; missing it only overflows termHeight below 120 columns.
 func (m *model) timelineFooterRows() int {
-	// 有待答求助时整块让位：两个表面抢同一份行数的话，被挤掉的是唯一能让 Agent 继续跑下去的那个。
+	// When a help request is pending the whole overlay yields: if the two surfaces competed for the same rows, the one thing that keeps the Agent running would be squeezed out.
 	if m.pendingAsk() != nil {
 		return 0
 	}
@@ -68,20 +68,20 @@ func (m *model) timelineFooterRows() int {
 	return lipgloss.Height(tl)
 }
 
-// editorBlockHeight 是输入面板区块的行数（不含前后空行）：上下两条手绘边框 + 正文行。
+// editorBlockHeight is the row count of the input panel block (without the blank rows around it): two hand-drawn borders plus the text rows.
 func (m *model) editorBlockHeight() int {
 	if m.commandMode {
 		return m.cmdlineHeight()
 	}
 	h := 2 + m.computeInputHeight()
 	if m.skillAutoComplete && len(m.skillSuggestions) > 0 {
-		// 组头（按实际出现的组数算，只有一组时是 1 行）+ 每条建议一行 + 末尾一行操作提示。
+		// group heading (one per group present, so 1 row when there is only one group) + one row per suggestion + a final hint row.
 		h += m.skillSuggestionHeaderCount() + len(m.skillSuggestions) + 1
 	}
 	return h
 }
 
-// tokenDashboardBlock 返回状态栏上方的 token 面板（含前置空行）；缓存分支也走同一条加空隙的路径。
+// tokenDashboardBlock returns the token panel above the status bar (with its leading blank row); the cached branch goes through the same gap path.
 func (m *model) tokenDashboardBlock() string {
 	if m.dashboardVisible() {
 		return ""
@@ -110,14 +110,14 @@ func (m *model) invalidateFooterCache() {
 	m.tokenDashboardValid = false
 	m.dashboardCache = ""
 	m.dashboardCacheKey = ""
-	// 面板的行数就是它渲染出来的那一串的行数，所以缓存必须和 footer 一起作废。
+	// The panel's height is the height of the string it renders, so the cache must be invalidated together with the footer.
 	m.askBlockCache = ""
 	m.askBlockValid = false
 }
 
-// viewportInnerWidth 是正文真正能排版到的列数：viewport 的 Style 是 Padding(0,1)（tui_model.go），
-// 而 viewport 在 SoftWrap=false 下用 ansi.Cut(lines[i], 0, Width()-frameSize) 硬切，所以传给任何
-// 渲染器的宽度预算都必须是这个内宽 —— 按外宽排的那一版恒多 2 列，切口正好落在 dashboard 左边框前。
+// viewportInnerWidth is the number of columns the body can really be laid out in: the viewport Style is Padding(0,1) (tui_model.go),
+// and with SoftWrap=false the viewport hard-cuts with ansi.Cut(lines[i], 0, Width()-frameSize), so any width budget given
+// to a renderer must be this inner width - laying out to the outer width is always 2 columns too wide and the cut lands right before the dashboard's left border.
 func (m *model) viewportInnerWidth() int {
 	w := m.viewport.Width() - m.viewport.Style.GetHorizontalFrameSize()
 	if w < 0 {
@@ -126,12 +126,12 @@ func (m *model) viewportInnerWidth() int {
 	return w
 }
 
-// glamourGutter 是 glamour 折行宽度相对正文内宽让出的列数：glamour 会再给列表/引用块加缩进，
-// 折到满宽就会被 viewport 切掉尾部，留 4 列余量。
+// glamourGutter is the number of columns glamour's wrap width gives up inside the inner width: glamour indents lists and quotes
+// further, so a full-width wrap would have its tail cut by the viewport; 4 columns of headroom are left.
 const glamourGutter = 4
 
-// markdownRenderWidth 把正文内宽换算成 glamour 的折行宽度；返回值恒 ≤ innerWidth（窄屏连 gutter
-// 都让不出时把整个内宽交给 glamour）。恒定口径是「折行宽度不许超过渲染预算」。
+// markdownRenderWidth converts the inner width into glamour's wrap width; the result is always <= innerWidth (when a narrow
+// screen cannot afford the gutter at all, the whole inner width goes to glamour). The invariant is "wrap width never exceeds the rendering budget".
 func markdownRenderWidth(innerWidth int) int {
 	w := innerWidth - glamourGutter
 	if w < 16 {
@@ -143,12 +143,12 @@ func markdownRenderWidth(innerWidth int) int {
 	return w
 }
 
-// syncGlamourWidth 让 m.glamourRenderer 跟着当前正文内宽走。dashboard 出现/消失、滚动条列
-// 出现/消失都会改内宽而不发 WindowSizeMsg，只在 resizeViewport 里刷新会让 glamour 停在旧宽度上。
+// syncGlamourWidth keeps m.glamourRenderer in step with the current inner width. The dashboard appearing or disappearing and the
+// scrollbar column appearing or disappearing change the inner width without sending a WindowSizeMsg, so refreshing only in
 func (m *model) syncGlamourWidth(inner int) {
 	w := markdownRenderWidth(inner)
 	if m.glamourWidth == w {
-		return // 宽度没变（或已试过且拿不到渲染器）：不动
+		return // Width unchanged (or already tried and no renderer is available): do nothing
 	}
 	m.glamourWidth = w
 	m.glamourRenderer = m.getGlamourRenderer(w)
@@ -182,7 +182,7 @@ func (m *model) getGlamourRenderer(width int) *glamour.TermRenderer {
 	return r
 }
 
-// resizeViewport 把 viewport 尺寸对齐到 computeBodyLayout（原先另有一套公式，不扣滚动条列也不扣 tab 栏）。
+// resizeViewport aligns the viewport size to computeBodyLayout (there used to be a second formula that deducted neither the scrollbar column nor the tab bar).
 func (m *model) resizeViewport() {
 	l := m.computeBodyLayout(m.bodyTotalLines())
 	m.viewport.SetWidth(l.contentWidth)
@@ -212,7 +212,7 @@ func (m *model) buildViewportContent() {
 	m.updateViewportCache()
 }
 
-// rebuildViewportScrollLock 重排正文；原本贴底就继续贴底（否则新内容会把最后一条推出视野）。
+// rebuildViewportScrollLock re-lays out the body and stays pinned to the bottom if it was pinned before (otherwise new content pushes the last entry out of view).
 func (m *model) rebuildViewportScrollLock() {
 	if m.termWidth <= 0 || m.termHeight <= 0 {
 		return
@@ -227,10 +227,10 @@ func (m *model) rebuildViewportScrollLock() {
 	m.updateViewportCache()
 }
 
-// streamRepaintInterval 是流式追加能合并多久再重排一次正文；必须小于 tick 周期（100ms）。
+// streamRepaintInterval is how long streamed appends may coalesce before the body is re-laid out; it must be shorter than the tick period (100ms).
 const streamRepaintInterval = 80 * time.Millisecond
 
-// streamDirtyHeld 报告当前的脏是不是"只有流式条目被追加了文本"且合并窗口还没到点（只有那种脏可推迟）。
+// streamDirtyHeld reports whether the current dirty state is "only a streaming entry had text appended" and the coalescing window has not expired (only that kind of dirty state may be deferred).
 func (m *model) streamDirtyHeld() bool {
 	if time.Since(m.lastViewportRepaint) >= streamRepaintInterval {
 		return false
@@ -250,18 +250,18 @@ func (m *model) streamDirtyHeld() bool {
 	return true
 }
 
-// rebuildContentCache 只重排"变过的条目"的正文文本，然后把行索引与窗口落地（不再拼整段 transcript）。
+// rebuildContentCache re-lays out only the changed entries and then stores the line index and window (no longer joining the whole transcript).
 func (m *model) rebuildContentCache() {
 	if m.termWidth <= 0 || m.termHeight <= 0 {
 		return
 	}
 
-	// 渲染预算必须是正文内宽（viewport.Width() 减 Style 的 Padding(0,1)）：viewport 只会给
-	// 内宽这么多列，按外宽排的成品会被 ansi.Cut 硬切在最右边。
+	// The rendering budget must be the inner width (viewport.Width() minus the Style's Padding(0,1)): the viewport only gives that many
+	// columns, so output laid out to the outer width is hard-cut at the far right by ansi.Cut.
 	currentWidth := m.viewportInnerWidth()
 	widthChanged := currentWidth != m.prevViewportWidth
 
-	// firstChanged 是"从哪一条起需要重新排版"，正文索引按它做增量重建。
+	// firstChanged is "from which entry must the text be laid out again"; the body index is rebuilt incrementally from it.
 	firstChanged := len(m.contentParts)
 	renderAll := func() {
 		m.contentParts = make([]string, len(m.logEntries))
@@ -288,9 +288,9 @@ func (m *model) rebuildContentCache() {
 
 	contentChanged := false
 
-	// 分支顺序不许调换：**先对齐 contentParts 长度、再处理脏下标**（脏下标写的就是这份派生缓存，
-	// 长度必须先行可信）；contentParts 比条目还长时只能整段重排，多出来那截是另一批条目的残留。
-	// 守卫：TestRebuildContentCache_AppendedDirtyEntryAlignsFirst。
+	// The branch order must not be swapped: align the contentParts length first, then handle the dirty index (the dirty index writes
+	// into this derived cache, so the length has to be trustworthy first); when contentParts is longer than the entries, the whole
+	// thing must be laid out again, because the extra tail is left over from another batch of entries. Guard: TestRebuildContentCache_AppendedDirtyEntryAlignsFirst.
 	if m.needFullRebuild || len(m.contentParts) > len(m.logEntries) {
 		renderAll()
 		m.needFullRebuild = false
@@ -315,12 +315,12 @@ func (m *model) rebuildContentCache() {
 		if len(m.dirtyEntryIndices) > 0 {
 			for idx := range m.dirtyEntryIndices {
 				if idx < 0 || idx >= len(m.logEntries) {
-					// 下标指向一条已经不存在的条目（另一批条目留下的脏）：留着会让 tick 永远不肯停，只能丢。
+					// The index points at an entry that no longer exists (dirty state left by another batch): keeping it would stop the tick forever, so it is dropped.
 					delete(m.dirtyEntryIndices, idx)
 					continue
 				}
 				if idx >= len(m.contentParts) {
-					// 长度对齐之后不该到这里；真到了就留给下一拍 —— delete 掉等于留下永不重排的陈旧正文。
+					// After the length is aligned this cannot be reached; if it ever is, leave it to the next tick - deleting it would leave stale text that is never re-laid out.
 					continue
 				}
 				entry := &m.logEntries[idx]
@@ -338,9 +338,9 @@ func (m *model) rebuildContentCache() {
 	}
 }
 
-// 正文虚拟化之后，"条目 → 文本"由 tui_body.go 的排版块负责，这里只留渲染单条目的入口。
+// With body virtualisation, "entry -> text" is the job of the layout block in tui_body.go; only the single-entry rendering entry point remains here.
 
-// rendersMarkdownBody 是"哪个来源的正文要按 Markdown 排版"的唯一判据（toolspec 的 Display 管的是要不要展开）。
+// rendersMarkdownBody is the single check for "which sources' bodies are rendered as Markdown" (toolspec's Display decides whether to expand).
 func rendersMarkdownBody(name string) bool {
 	switch name {
 	case "design", "deepthinking":
@@ -349,11 +349,11 @@ func rendersMarkdownBody(name string) bool {
 	return false
 }
 
-// renderSingleEntry 渲染单条日志。width 是**正文内宽**（viewport.Width() - Style 横向边框），
-// 与 rebuildContentCache 传给下面各渲染器的预算同一口径。
+// renderSingleEntry renders one log entry. width is the inner width (viewport.Width() minus the Style's horizontal border), the
+// same budget rebuildContentCache passes to the renderers below.
 //
-// 出口统一裁一刀（clipToWidth）：任何渲染器算错列宽都不许把正文顶到 dashboard 左边框外 ——
-// viewport 在 SoftWrap=false 下会用 ansi.Cut 硬切，切口正好落在 dashboard 前 2 列。
+// The exit clips once (clipToWidth): no renderer's column arithmetic may push the body past the dashboard's left border - with
+// SoftWrap=false the viewport hard-cuts with ansi.Cut exactly 2 columns before the dashboard.
 func (m *model) renderSingleEntry(entry *logEntry, width int) string {
 	return clipToWidth(m.renderEntryBody(entry, width), width)
 }
@@ -369,14 +369,14 @@ func (m *model) renderEntryBody(entry *logEntry, width int) string {
 
 	if entry.eventType == "ai_stream" {
 		if entry.streaming {
-			// 流式中不缓存、也不套样式：正文每帧都在追加。
+			// While streaming there is no cache and no styling: the body gets appended on every frame.
 			return renderStreamEntry(entry, width)
 		}
-		// 定稿的流式条目和普通条目一样进渲染缓存：它的内容不会再变。
+		// A finalised streaming entry enters the render cache like any other entry: its content no longer changes.
 		if cached, ok := entry.getCachedRender(width); ok {
 			return cached
 		}
-		// 工具自己发出去的那段流（design / deepthinking 只有 ai_chunk）在定稿这一刻才第一次套上 markdown。
+		// The stream a tool publishes itself (design / deepthinking only send ai_chunk) gets markdown styling for the first time at this point.
 		src := entry.from
 		if src == "" {
 			src = entry.agentName
@@ -390,7 +390,7 @@ func (m *model) renderEntryBody(entry *logEntry, width int) string {
 				entry.setCachedRender(rendered, width)
 				return rendered
 			}
-			// markdown 渲染失败：宁可原样显示正文，也不能把整条消息渲成空白。
+			// Markdown rendering failed: show the body as-is rather than render the whole message blank.
 		}
 		rendered := renderStreamEntry(entry, width)
 		entry.setCachedRender(rendered, width)
@@ -452,14 +452,14 @@ func (m *model) renderEntryBody(entry *logEntry, width int) string {
 	return formatted
 }
 
-// thinklinkPanelGutter 主页面 thought 面板相对 viewport.Width() 让出的列数：padding(2) + 2 列留白。
+// thinklinkPanelGutter is the number of columns the thought panel on the main page gives up inside viewport.Width(): padding(2) + 2 columns of slack.
 const thinklinkPanelGutter = 4
 
-// renderStreamEntry 渲染流式条目：已闭合的 <thought> 块渲染成面板，未闭合的尾巴保持原文。面板按块
-// memo，输出与一次性渲染全部块逐字相同（TestTUI_StreamPanelsMatchOneShot）。
+// renderStreamEntry renders a streaming entry: closed <thought> blocks become panels and the unclosed tail stays raw. Panels are
+// memoised per block, and the output is byte-identical to rendering all blocks at once (TestTUI_StreamPanelsMatchOneShot).
 //
-// 原文尾巴按显示列宽硬折行（wrapToDisplayWidth）：流式正文不套 markdown，长 URL / 长代码行按原样
-// 吐出来会宽过整个正文面板，右半截看不见（过去被 viewport 的 ansi.Cut 直接切掉）。
+// The raw tail is hard-wrapped by display width (wrapToDisplayWidth): streamed bodies carry no markdown, so a long URL or
+// code line would be wider than the body panel with its right half invisible (it used to be cut off by the viewport's ansi.Cut).
 func renderStreamEntry(entry *logEntry, width int) string {
 	content := entry.streamContent
 	if entry.streaming && content != "" {
@@ -472,7 +472,7 @@ func renderStreamEntry(entry *logEntry, width int) string {
 
 	panelW := width - thinklinkPanelGutter
 	if entry.streamPanelW != panelW || !sameThoughtBlockPrefix(entry.streamPanelSrc, blocks) {
-		// 宽度变了整段重画；块序列被改写（内容被替换而不是追加）同理。
+		// The whole thing is redrawn when the width changes, and likewise when the block sequence is rewritten (content replaced rather than appended).
 		entry.streamPanels, entry.streamPanelSrc, entry.streamPanelW = nil, nil, panelW
 	}
 	for _, block := range blocks[len(entry.streamPanels):] {
@@ -482,7 +482,7 @@ func renderStreamEntry(entry *logEntry, width int) string {
 	return joinThinklinkPanels(strings.Join(entry.streamPanels, "\n"), wrapToDisplayWidth(rest, width))
 }
 
-// sameThoughtBlockPrefix 校验已画的面板对应的那批块还是同一批（流式正文正常只追加）。
+// sameThoughtBlockPrefix checks that the blocks behind the already drawn panels are still the same (streamed bodies normally only append).
 func sameThoughtBlockPrefix(done, blocks []string) bool {
 	if len(done) > len(blocks) {
 		return false
@@ -495,7 +495,7 @@ func sameThoughtBlockPrefix(done, blocks []string) bool {
 	return true
 }
 
-// renderAssistantContent 渲染 assistant 正文：thought 块渲染成面板排在正文之前，其余走 markdown。
+// renderAssistantContent renders an assistant body: thought blocks become panels before the body, the rest goes through markdown.
 func (m *model) renderAssistantContent(content string, width int) (string, bool) {
 	blocks, body := thinklink.SplitThoughtBlocks(content)
 	hasBlocks := len(blocks) > 0
@@ -514,9 +514,9 @@ func (m *model) renderAssistantContent(content string, width int) (string, bool)
 	return joinThinklinkPanels(panels, rendered), true
 }
 
-// renderMarkdownBody 渲染去掉 thought 块之后的正文；glamour 不可用或失败时返回原文与 ok=false。
-// 折行宽度由 width（正文内宽）现算，**跟着当前列宽走**：dashboard / 滚动条列出现消失都会改内宽
-// 而不发 WindowSizeMsg，渲染器与缓存键都必须带上宽度，否则会拿旧宽度的成品去填新宽度的列。
+// renderMarkdownBody renders the body with the thought blocks removed; when glamour is unavailable or fails it returns the raw text with ok=false.
+// The wrap width is computed from width (the inner width) on the fly and follows the current column width: the dashboard and the
+// scrollbar column change the inner width without a WindowSizeMsg, so the renderer and the cache key must both carry the width, or a stale width would fill new columns.
 func (m *model) renderMarkdownBody(body string, width int) (string, bool) {
 	if body == "" {
 		return "", true
@@ -536,7 +536,7 @@ func (m *model) renderMarkdownBody(body string, width int) (string, bool) {
 	return rendered, true
 }
 
-// renderThinklinkPanels 把 thought 块逐个渲染成圆角面板；面板形态**不参与** alt+h 折叠（docs/thinking-collapse-design.md §2）。
+// renderThinklinkPanels renders each thought block as a rounded panel; the panel form does NOT take part in the alt+h collapse (docs/thinking-collapse-design.md §2).
 func renderThinklinkPanels(blocks []string, panelW int) string {
 	panels := make([]string, 0, len(blocks))
 	for _, block := range blocks {
@@ -545,9 +545,9 @@ func renderThinklinkPanels(blocks []string, panelW int) string {
 	return strings.Join(panels, "\n")
 }
 
-// renderThinklinkPanel 是单个已闭合块的面板 —— 面板之间互不依赖，流式条目可以只画新增的那个。
+// renderThinklinkPanel is the panel of one closed block - panels do not depend on each other, so a streaming entry can draw only the new one.
 func renderThinklinkPanel(block string, panelW int) string {
-	innerW := panelW - 4 // 边框(2) + 内边距(2)
+	innerW := panelW - 4 // border (2) + padding (2)
 	if innerW < 10 {
 		innerW, panelW = 10, 14
 	}
@@ -570,13 +570,13 @@ func joinThinklinkPanels(panels, body string) string {
 	}
 }
 
-// ── 显示列宽口径的裁剪与折行 ────────────────────────────────────────────────
+// Clipping and wrapping by display width
 //
-// 全仓只有一把尺子：显示列宽（uniseg.StringWidth，见 cellWidth）。rune 计数在 CJK / emoji 上
-// 会把 1 个字符当 1 列，排出来的行实际宽两列 —— viewport 兜不住，只能被 ansi.Cut 切掉。
+// The repo has exactly one ruler: display width (uniseg.StringWidth, see cellWidth). Counting runes treats a CJK or emoji
+// character as one column while the laid-out row is really two columns wide - the viewport cannot hold it and ansi.Cut drops it.
 
-// clipToWidth 把渲染结果逐行裁到 width 以内，ANSI 序列由 ansi.Truncate 负责闭合（不会把颜色
-// 截成半截转义）。本来就合规的串原样返回，一个字节都不动。
+// clipToWidth clips each rendered line to within width, with ANSI sequences closed by ansi.Truncate (colours never end up
+// as a half escape). A string that already fits is returned unchanged, not a single byte touched.
 func clipToWidth(s string, width int) string {
 	if width <= 0 || s == "" {
 		return s
@@ -595,8 +595,8 @@ func clipToWidth(s string, width int) string {
 	return strings.Join(lines, "\n")
 }
 
-// splitByDisplayWidth 按显示列宽把一个串切成若干段，每段 ≤ width，切点落在 grapheme 簇边界上。
-// 单个字符就比 width 宽（CJK 遇 width=1）时至少吃掉一个簇，保证循环终止。
+// splitByDisplayWidth splits a string into segments by display width, each <= width, cutting on grapheme cluster boundaries.
+// When one character is wider than width (CJK at width=1) at least one cluster is consumed, so the loop terminates.
 func splitByDisplayWidth(s string, width int) []string {
 	if width < 1 {
 		width = 1
@@ -621,8 +621,8 @@ func splitByDisplayWidth(s string, width int) []string {
 	return out
 }
 
-// wrapToDisplayWidth 按显示列宽硬折行：每一行切到 ≤ width。空行、缩进、制表符原样保留，
-// 不做词折叠 —— 流式正文里的代码与 URL 不能被重排。只用于无样式文本。
+// wrapToDisplayWidth hard-wraps by display width: each line is cut to <= width. Blank lines, indentation and tabs are kept,
+// no word folding - code and URLs in a streamed body must not be reflowed. For unstyled text only.
 func wrapToDisplayWidth(s string, width int) string {
 	if width <= 0 || s == "" {
 		return s
@@ -638,12 +638,12 @@ func wrapToDisplayWidth(s string, width int) string {
 	return strings.Join(out, "\n")
 }
 
-// thinkRailGutter 展开态思考块的编号+导轨列宽："  1 │ " 与 "    │ " 都是 6 列。
+// thinkRailGutter is the index plus rail column width of an expanded thinking block: "  1 │ " and "    │ " are both 6 columns.
 const thinkRailGutter = 6
 
-// renderThinkingBlock 渲染 thinking 条目：折叠态一行、展开态逐段编号折行，形态由 m.thinkDetailOpen 决定。
-// width 已是正文内宽（renderSingleEntry 的口径），这里**不再减 2** —— viewport 的 Padding(0,1)
-// 已经在 viewportInnerWidth 里扣过了，重复扣会让内容平白少两列。
+// renderThinkingBlock renders a thinking entry: one line when collapsed, numbered wrapped paragraphs when expanded, decided by m.thinkDetailOpen.
+// width is already the inner width (the renderSingleEntry measure), so 2 is NOT subtracted again - the viewport's Padding(0,1)
+// is already deducted in viewportInnerWidth, and deducting it twice would lose two columns for nothing.
 func (m *model) renderThinkingBlock(entry *logEntry, width int) string {
 	inner := width
 	if inner < 20 {
@@ -677,7 +677,7 @@ func renderThinkingCollapsed(content string, inner int) string {
 	if room < 8 {
 		room = 8
 	}
-	// 截断按显示列宽：CJK / emoji 一个字占 2 列，按 rune 数截会把行撑到两倍宽。
+	// Truncation is by display width: a CJK character or emoji takes 2 columns, so truncating by rune count would make the row twice as wide.
 	return head + thinkTextStyle.Render(truncateToDisplayWidth(paras[0], room))
 }
 
@@ -705,7 +705,7 @@ func renderThinkingExpanded(content string, inner int) string {
 	return strings.Join(out, "\n")
 }
 
-// toggleThinkDetail 切换 thinking 条目的折叠（alt+h）；两种形态行数不同，全部渲染缓存要作废。
+// toggleThinkDetail toggles the collapse of thinking entries (alt+h); the two forms have different row counts, so the whole render cache is invalidated.
 func (m *model) toggleThinkDetail() {
 	m.thinkDetailOpen = !m.thinkDetailOpen
 	for i := range m.logEntries {
@@ -783,7 +783,7 @@ func extractToolSummary(toolName string, argsJSON string) string {
 		if from != "" && to != "" {
 			return from + " → " + to
 		}
-	// 收尾工具名走 toolspec 的单一来源（其余分支是纯展示用的名字，注册表里没有对应常量）。
+	// The finalizer tool name comes from toolspec's single source (the other branches are display-only names with no matching registry constant).
 	case "thinking", toolspec.ExitToolName:
 		if reason, ok := args["reason"].(string); ok && reason != "" {
 			return reason
@@ -1293,8 +1293,8 @@ func wrapText(text string, maxWidth int) string {
 		var current string
 		var currentWidth int
 		for _, word := range words {
-			// 一个词自己就超宽（无空格长串中文、URL）：按显示列宽硬切成几段，
-			// 否则整词塞进一行，盒子右边框会被顶到正文面板外。
+			// A single word is wider than the line (a long run of CJK with no spaces, a URL): hard-cut it by display width into several
+			// segments, otherwise the whole word goes on one row and pushes the box's right border outside the body panel.
 			pieces := splitByDisplayWidth(word, maxWidth)
 			for k, piece := range pieces {
 				if k > 0 {
@@ -1384,7 +1384,7 @@ func renderDiff(entry *logEntry, width int) string {
 		prefix += " " + ParamMain.Render("· "+entry.executionSummary)
 	}
 
-	// 宽度用传入的正文内宽：写死 100 列会在窄屏上把每一行都顶出正文面板。
+	// The width uses the passed inner width: a hardcoded 100 columns would push every line out of the body panel on a narrow screen.
 	diffContent := RenderDiffContent(entry.diffText, width)
 	return prefix + "\n" + diffContent
 }

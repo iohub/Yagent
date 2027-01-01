@@ -1,11 +1,11 @@
 package memory
 
-// rollout_sessions.go — rollout 会话文件清单与元信息（读侧辅助）。
+// rollout_sessions.go - inventory and metadata of rollout session files (read-side helper).
 //
-// 职责：
-//   - 列举 rollout 根目录下的会话文件（深度≤2：root/<projectID>/<file>.jsonl），
-//     按 mtime 倒序返回，并做 head-scan 提取身份与会话预览；
-//   - 身份优先取文件头 session_meta，缺失时回退文件名解析（与 writer 命名规则对应）。
+// Responsibilities:
+// - list the session files under the rollout root (depth <= 2: root/<projectID>/<file>.jsonl),
+//   newest mtime first, head-scanning each for identity and a session preview;
+// - identity comes from the file's session_meta header when present, otherwise from the file name (mirroring the writer's naming).
 
 import (
 	"bufio"
@@ -21,55 +21,55 @@ import (
 	"unicode/utf8"
 )
 
-// ─── 常量 ───
+// Constants
 
 const (
 	rolloutFileExt                 = ".jsonl"
-	rolloutHeadScanMaxBytes        = 256 * 1024 // head-scan 字节上限
-	rolloutHeadScanMaxLines        = 300        // head-scan 行数上限，先到者停
-	rolloutPreviewMaxRunes         = 100        // Preview 截断长度（rune）
-	rolloutSessionListDefaultLimit = 200        // limit<=0 时的默认返回条数
+	rolloutHeadScanMaxBytes        = 256 * 1024 // head-scan byte limit
+	rolloutHeadScanMaxLines        = 300        // head-scan line limit, whichever comes first stops the scan
+	rolloutPreviewMaxRunes         = 100        // Preview truncation length (runes)
+	rolloutSessionListDefaultLimit = 200        // default number of entries when limit <= 0
 )
 
-// ─── 会话信息 ───
+// Session information
 
-// RolloutSessionInfo 单个 rollout 会话文件的清单条目。
+// RolloutSessionInfo is one inventory entry for a rollout session file.
 type RolloutSessionInfo struct {
-	Path      string // 文件绝对路径（只读，不修改）
-	ProjectID string // 所属 projectID（root 直下文件为空）
-	SessionID string // 优先 meta.session_id，回退文件名解析
-	TaskID    string // meta.task_id（写侧自 B1 起落盘；存量文件为空）
-	// BoardID 是这次会话用的便签板（meta.board_id）。board 升到 session 级之后，
-	// 一块板横跨多个 task，/resume 只有拿到它才能续上便签；存量文件这里是空串。
+	Path      string // absolute path of the file (read-only, never modified)
+	ProjectID string // the projectID it belongs to (empty for files directly under root)
+	SessionID string // meta.session_id when present, otherwise parsed from the file name
+	TaskID    string // meta.task_id (written since B1; empty for older files)
+	// BoardID is the blackboard used by this session (meta.board_id). Since boards moved to session level,
+	// one board spans several tasks, and /resume can only resume the notes if it knows it; empty for older files.
 	BoardID string
-	// DelegationID 是这份文件对应的父 Director `delegate_*` 的 tool_call_id
-	//（meta.delegation_id）。空 = 要么它是 Director 自己的会话，要么它是本次改动之前
-	// 写的存量文件 —— 恢复侧必须把空串读成"没有坐标、不能原样重放"，而不是"它就是根"。
+	// DelegationID is the tool_call_id of the parent Director's `delegate_*` for this file
+	// (meta.delegation_id). Empty means either it is the Director's own session or an older file written before
+	// this change - the restore side must read an empty string as "no coordinates, cannot be replayed verbatim", not as "it is the root".
 	DelegationID string
-	// ParentSessionID 是父 rollout 的 session_id，让父子双向定位（§5.1）。
+	// ParentSessionID is the parent rollout's session_id, so parent and child can be located both ways (§5.1).
 	ParentSessionID string
-	AgentName       string // 仅文件名带 agent 段时非空（sub-agent 文件）
-	CWD             string // 首个 session_meta.cwd / 首个 turn_context.cwd
-	Model           string // 首个 turn_context.model
-	GitBranch       string // 首个 session_meta.git.branch
-	Preview         string // 首条 user 消息文本截 100 rune（超长消息跳过，见 headScanLine）
+	AgentName       string // non-empty only when the file name has an agent segment (sub-agent files)
+	CWD             string // the first session_meta.cwd / the first turn_context.cwd
+	Model           string // the first turn_context.model
+	GitBranch       string // the first session_meta.git.branch
+	Preview         string // the first user message text truncated to 100 runes (very long messages are skipped, see headScanLine)
 	StartedAt       time.Time
 	ModTime         time.Time
 	SizeBytes       int64
-	// HeadMessages head-scan 窗口内观测到的 message 类 response_item 条数。
+	// HeadMessages is the number of message-type response_items seen in the head-scan window.
 	HeadMessages int
-	// Empty 整个文件已扫描完（未触发窗口截断）且没有任何 message 条目——
-	// 这类文件恢复必然报 "no messages"，清单直接过滤。
+	// Empty means the whole file was scanned (the window did not truncate it) and it holds no message entry -
+	// restoring such a file always reports "no messages", so the inventory filters it out.
 	Empty bool
 }
 
-// ListRolloutSessions 列举 rollout 会话文件。
+// ListRolloutSessions lists the rollout session files.
 //
-// root 为 rollout 根目录（生产代码传 RolloutRootDir()）。filepath.WalkDir 收集
-// 深度≤2 的 *.jsonl（忽略符号链接/权限错误/非 jsonl），os.Stat 后按 mtime 倒序，
-// 取前 limit 条（limit<=0 用默认 200），每文件 head-scan（≤256KB 或前 300 行，
-// 先到者停）提取元信息。扫描失败的坏文件不跳过：保留文件名回退身份并返回
-// （仅当文件本身打不开导致 Stat 不可得时才从结果中缺席）。
+// root is the rollout root (production code passes RolloutRootDir()). filepath.WalkDir collects *.jsonl up
+// to depth 2 (ignoring symlinks / permission errors / non-jsonl), os.Stat then sorts newest mtime first and
+// takes the first limit entries (limit <= 0 uses the default 200); each file is head-scanned (<= 256KB or the
+// first 300 lines, whichever comes first) for metadata. A corrupt file is not skipped: the file name fallback
+// identity is kept and returned (it is absent from the result only when the file itself cannot be opened to Stat).
 func ListRolloutSessions(root string, limit int) ([]RolloutSessionInfo, error) {
 	if limit <= 0 {
 		limit = rolloutSessionListDefaultLimit
@@ -88,7 +88,7 @@ func ListRolloutSessions(root string, limit int) ([]RolloutSessionInfo, error) {
 
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil // 权限/删除竞态等：跳过该子树或文件
+			return nil // permission / delete races and the like: skip that subtree or file
 		}
 		if d.IsDir() {
 			if path == root {
@@ -99,14 +99,14 @@ func ListRolloutSessions(root string, limit int) ([]RolloutSessionInfo, error) {
 				return fs.SkipDir
 			}
 			if strings.Count(rel, string(filepath.Separator)) >= 2 {
-				return fs.SkipDir // 更深目录整树跳过（文件最多取深度 2）
+				return fs.SkipDir // a deeper directory is skipped entirely (files are only taken to depth 2)
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() { // 符号链接/设备等：忽略
+		if !d.Type().IsRegular() { // symlinks / devices and the like: ignored
 			return nil
 		}
-		if filepath.Ext(path) != rolloutFileExt { // 非 jsonl：忽略
+		if filepath.Ext(path) != rolloutFileExt { // not jsonl: ignored
 			return nil
 		}
 		rel, rerr := filepath.Rel(root, path)
@@ -137,10 +137,10 @@ func ListRolloutSessions(root string, limit int) ([]RolloutSessionInfo, error) {
 		return nil, fmt.Errorf("rollout sessions: walk %s: %w", root, walkErr)
 	}
 
-	// mtime 倒序（新在前），截 limit。
+	// newest mtime first, cut at limit.
 	sort.Slice(files, func(i, j int) bool {
 		if files[i].modTime.Equal(files[j].modTime) {
-			return files[i].path < files[j].path // 同 mtime 稳定排序保障确定性
+			return files[i].path < files[j].path // a stable sort on equal mtime keeps the result deterministic
 		}
 		return files[i].modTime.After(files[j].modTime)
 	})
@@ -152,39 +152,39 @@ func ListRolloutSessions(root string, limit int) ([]RolloutSessionInfo, error) {
 	for _, fm := range files {
 		si := headScanRolloutFile(fm.path, fm.projectID, fm.modTime, fm.size)
 		if si == nil {
-			continue // 打不开（如已被删除）：跳过
+			continue // cannot be opened (already deleted, for example): skip
 		}
 		if si.Empty {
-			continue // 整文件可扫描完且无消息条目：恢复必然失败，清单不展示
+			continue // the whole file was scanned and holds no message entry: restoring would always fail, so it is not listed
 		}
 		result = append(result, *si)
 	}
 	return result, nil
 }
 
-// ─── head-scan ───
+// head-scan
 
-// rolloutHeadScanState head-scan 目标收集状态。
+// rolloutHeadScanState is the collection state of the head-scan targets.
 type rolloutHeadScanState struct {
 	metaSeen    bool
 	turnSeen    bool
 	previewDone bool
-	// previewFallback 首条超长 user 消息（如 delegate 注入的角色定义块，实测
-	// 13k+ 字符）——不直接当 preview，留作"后续无短消息"时的兜底素材。
+	// previewFallback is the first over-long user message (such as a delegate-injected role definition block, 13k+ characters
+	// in practice) - not used directly as the preview, kept as fallback material for "no short message follows".
 	previewFallback string
 }
 
-// complete 是否三个提取目标均已拿到（可提前终止扫描）。
+// complete: whether all three extraction targets were obtained (the scan may stop early).
 func (s *rolloutHeadScanState) complete() bool {
 	return s.metaSeen && s.turnSeen && s.previewDone
 }
 
-// rolloutPreviewMaxUserRunes 单条 user 消息作 preview 的长度上限：超过视为注入
-// 的上下文块而非真实任务描述（resolveDelegateRefs 会把上下文打包进 delegate 任务）。
+// rolloutPreviewMaxUserRunes is the length limit for one user message used as a preview: anything longer is treated as an
+// injected context block rather than a real task description (resolveDelegateRefs packs context into the delegate task).
 const rolloutPreviewMaxUserRunes = 2000
 
-// headScanRolloutFile 对单个会话文件做 head-scan（只读）。
-// 文件打不开返回 nil；内容坏行容忍：身份回退文件名解析结果。
+// headScanRolloutFile head-scans one session file (read-only).
+// Returns nil when the file cannot be opened; corrupt lines are tolerated: identity falls back to the file name parse.
 func headScanRolloutFile(path, projectID string, modTime time.Time, size int64) *RolloutSessionInfo {
 	si := &RolloutSessionInfo{
 		Path:      path,
@@ -193,7 +193,7 @@ func headScanRolloutFile(path, projectID string, modTime time.Time, size int64) 
 		SizeBytes: size,
 	}
 
-	// 身份回退：文件名解析（writer 命名形状：<date>_<time>_<session...>[_<agentName>].jsonl）。
+	// Identity fallback: parsed from the file name (the writer's shape: <date>_<time>_<session...>[_<agentName>].jsonl).
 	stem := strings.TrimSuffix(filepath.Base(path), rolloutFileExt)
 	si.SessionID, si.AgentName = parseRolloutFilename(stem)
 
@@ -214,7 +214,7 @@ func headScanRolloutFile(path, projectID string, modTime time.Time, size int64) 
 			si.headScanLine(raw, &state)
 		}
 		if readErr != nil {
-			// io.EOF → 整文件扫完，Empty 判定可用；其它 IO 错误不判空
+			// io.EOF -> the whole file was scanned, so the Empty verdict is usable; other IO errors do not decide emptiness
 			scanComplete = readErr == io.EOF
 			break
 		}
@@ -223,14 +223,14 @@ func headScanRolloutFile(path, projectID string, modTime time.Time, size int64) 
 		}
 	}
 	if si.Preview == "" && state.previewFallback != "" {
-		// 只有超长注入块时的兜底：任务描述通常在块尾，取尾部作 preview
+		// fallback for when there is only an over-long injected block: the task description is usually at the end of the block, so the tail is used
 		r := []rune(state.previewFallback)
 		if len(r) > rolloutPreviewMaxRunes {
 			r = r[len(r)-rolloutPreviewMaxRunes:]
 		}
 		si.Preview = string(r)
 	}
-	// 整文件可扫描完且窗口内没有任何 message 条目 → 恢复必然报 no messages
+	// the whole file was scanned and the window holds no message entry -> restoring would report no messages
 	si.Empty = scanComplete && si.HeadMessages == 0
 	if si.StartedAt.IsZero() {
 		si.StartedAt = modTime
@@ -238,8 +238,8 @@ func headScanRolloutFile(path, projectID string, modTime time.Time, size int64) 
 	return si
 }
 
-// headScanLine 解析一行，按序提取首个 session_meta / 首个 turn_context 的 model/cwd /
-// 首条 user 消息 preview / 首个 envelope 时间戳。坏行静默忽略。
+// headScanLine parses one line, extracting in order: the first session_meta / the model and cwd of the first
+// turn_context / the first user message preview / the first envelope timestamp. Corrupt lines are ignored silently.
 func (si *RolloutSessionInfo) headScanLine(raw []byte, state *rolloutHeadScanState) {
 	line := trimJSONLRaw(raw)
 	if len(line) == 0 {
@@ -247,7 +247,7 @@ func (si *RolloutSessionInfo) headScanLine(raw []byte, state *rolloutHeadScanSta
 	}
 	var env rawEnvelope
 	if err := json.Unmarshal(line, &env); err != nil {
-		return // 坏行容忍
+		return // tolerate corrupt lines
 	}
 	if si.StartedAt.IsZero() {
 		if ts, ok := parseRolloutTimestamp(env.Timestamp); ok {
@@ -257,7 +257,7 @@ func (si *RolloutSessionInfo) headScanLine(raw []byte, state *rolloutHeadScanSta
 	switch env.Type {
 	case "session_meta":
 		if state.metaSeen {
-			return // 首个为基准
+			return // the first one is the baseline
 		}
 		var meta SessionMeta
 		if err := json.Unmarshal(env.Payload, &meta); err != nil {
@@ -279,7 +279,7 @@ func (si *RolloutSessionInfo) headScanLine(raw []byte, state *rolloutHeadScanSta
 		}
 	case "turn_context":
 		if state.turnSeen {
-			return // 首个为基准（与 reader 的"最新"语义不同：清单追求首回合身份）
+			return // the first one is the baseline (unlike the reader's "latest" semantics: the inventory wants first-turn identity)
 		}
 		var tc TurnContext
 		if err := json.Unmarshal(env.Payload, &tc); err != nil {
@@ -289,7 +289,7 @@ func (si *RolloutSessionInfo) headScanLine(raw []byte, state *rolloutHeadScanSta
 		if tc.Model != "" {
 			si.Model = tc.Model
 		}
-		if si.CWD == "" && tc.Cwd != "" { // meta 缺 cwd 时回退 turn_context
+		if si.CWD == "" && tc.Cwd != "" { // when meta has no cwd, fall back to turn_context
 			si.CWD = tc.Cwd
 		}
 	case "response_item":
@@ -305,7 +305,7 @@ func (si *RolloutSessionInfo) headScanLine(raw []byte, state *rolloutHeadScanSta
 		}
 		text := rolloutExtractText(item.Content, "input_text")
 		if utf8.RuneCountInString(text) > rolloutPreviewMaxUserRunes {
-			// 超长消息跳过（多为注入的上下文块），留作兜底继续找真实任务描述
+			// over-long messages are skipped (mostly injected context blocks) and kept as fallback while looking for a real task description
 			if state.previewFallback == "" {
 				state.previewFallback = text
 			}
@@ -316,16 +316,16 @@ func (si *RolloutSessionInfo) headScanLine(raw []byte, state *rolloutHeadScanSta
 	}
 }
 
-// ─── 文件名解析（writer 命名规则的读侧镜像） ───
+// File name parsing (the read-side mirror of the writer's naming rule)
 
-// parseRolloutFilename 从 rollout 文件名 stem 解析身份（回退路径）。
+// parseRolloutFilename parses identity from the rollout file name stem (the fallback path).
 //
-// writer 生成形状：<date>_<time>_<sessionID>[_<agentName>].jsonl，其中
-// <date>_<time> 为文件创建时间戳（2 段），<sessionID> 自身为 <date>_<time>_<hex>
-// （3 段）。故按 "_" 分段后：
-//   - len>=6：前 2 段文件时间戳 + 3 段 sessionID + 剩余段 join 为 agentName；
-//   - 3<=len<6：前 2 段为文件时间戳，其余段整体为 sessionID（无 agentName）；
-//   - len<3（畸形文件名）：整段当 sessionID。
+// The writer produces <date>_<time>_<sessionID>[_<agentName>].jsonl, where
+// <date>_<time> is the file creation timestamp (2 segments) and <sessionID> is itself <date>_<time>_<hex>
+// (3 segments). So, splitting on "_":
+// - len >= 6: the first 2 segments are the file timestamp, the next 3 the sessionID, the rest joined is agentName;
+// - 3 <= len < 6: the first 2 segments are the file timestamp, the rest is the sessionID (no agentName);
+// - len < 3 (malformed name): the whole stem is the sessionID.
 func parseRolloutFilename(stem string) (sessionID, agentName string) {
 	seg := strings.Split(stem, "_")
 	switch {
@@ -338,9 +338,9 @@ func parseRolloutFilename(stem string) (sessionID, agentName string) {
 	}
 }
 
-// ─── 工具 ───
+// Helpers
 
-// truncateRunes 按 rune 数截断字符串（无标记、超长时截断）。
+// truncateRunes truncates a string by rune count (no marker, only when over-long).
 func truncateRunes(s string, max int) string {
 	if max <= 0 || utf8.RuneCountInString(s) <= max {
 		return s
@@ -348,7 +348,7 @@ func truncateRunes(s string, max int) string {
 	return string([]rune(s)[:max])
 }
 
-// trimJSONLRaw 去除行尾 \r\n 与首尾空白。
+// trimJSONLRaw strips the trailing \r\n and leading/trailing whitespace.
 func trimJSONLRaw(raw []byte) []byte {
 	return []byte(strings.TrimSpace(string(raw)))
 }

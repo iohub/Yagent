@@ -1,9 +1,9 @@
-// session.go — ACP 会话状态与"总线事件 → session/update"的映射。
+// session.go - ACP session state and the "bus event -> session/update" mapping.
 //
-// 映射逻辑除了 ai_chunk（有状态：要缓冲跨 chunk 的 <thought> 块，见 thought_markdown.go）
-// 全是纯函数（eventToUpdate / toolKind / blocksToText / permissionOptions …）：
-// 它们是"一条 yagent 事件在 IDE 里长什么样"的唯一判据，抽出来才能表驱动钉住
-// （session_test.go / permission_test.go），而不是靠跑一整轮 agent 才验得到。
+// Aside from ai_chunk (stateful: it buffers <thought> blocks across chunks, see thought_markdown.go)
+// the mapping is pure (eventToUpdate / toolKind / blocksToText / permissionOptions ...):
+// they are the single source of truth for what a yagent event looks like in the IDE, extracted so
+// table-driven tests can pin them (session_test.go / permission_test.go) without running a full agent turn.
 package acp
 
 import (
@@ -21,28 +21,28 @@ import (
 	"yagent/internal/messaging"
 )
 
-// directorAgentName 是 Director 主循环发布 ai_chunk / thinking / ai_response 时用的 agent 名。
-// 出处：internal/agents/director/planner_llm.go（thinking / ai_response 的 payload["agent"]
-// 与 Source 都是 "director"）与 planner_steer_interrupt.go（ai_chunk 同理）。
-// 子 Agent 的流（"Coding" / "Repo" …）在 ACP 里没有展示位，一并丢弃 —— 丢错方向是
-// "IDE 里出现别人说的话"，所以这个判据只认一个常量。
+// directorAgentName is the agent name the Director main loop uses when publishing ai_chunk / thinking / ai_response.
+// Source: internal/agents/director/planner_llm.go (payload["agent"] and Source for thinking / ai_response
+// are both "director") and planner_steer_interrupt.go (the same for ai_chunk).
+// Sub-Agent streams ("Coding" / "Repo" ...) have no place in ACP and are dropped: the wrong direction
+// would be "someone else's words showing up in the IDE", so the check accepts exactly one constant.
 const directorAgentName = "director"
 
-// maxToolResultBytes 是 tool_call_result 进 ACP 的截断上限（约 4KB，不切断多字节字符）。
-// IDE 侧渲染全文比 TUI 更贵，而摘要足够看清"这个工具回了什么"。
+// maxToolResultBytes is the truncation limit for tool_call_result into ACP (about 4KB, never splitting a multi-byte character).
+// Rendering the full text is more expensive on the IDE side than in the TUI, and a summary shows enough of "what did this tool return".
 const maxToolResultBytes = 4096
 
-// Session 是一个 ACP 会话。id / cwd / mem 在 NewSession 时定下；cancel / streamed / filter
-// 是"这一轮"的（resetTurn 每轮清零）：cancel 是正在跑的那一轮的 task ctx cancel
-// （Agent.Cancel 会调它），streamed 记本轮是否已经流式发过 agent_message_chunk（收尾决定
-// 要不要补发 ai_response 的全文），filter 是把流式 <thought> 块渲染成 markdown 的状态机
-// （标签会跨 chunk 边界，状态必须跨事件保留）。
+// Session is one ACP session. id / cwd / mem are fixed at NewSession; cancel / streamed / filter
+// belong to the current turn (resetTurn clears them each turn): cancel cancels the running turn's task ctx
+// (Agent.Cancel calls it), streamed records whether this turn already streamed agent_message_chunk (the
+// finalizer uses it to decide whether to resend the whole ai_response), and filter is the state machine
+// that renders streaming <thought> blocks as markdown (tags span chunk boundaries, so state must persist).
 //
-// 与之相对，plan* 那几个字段是**会话级**的：计划跨步、跨轮演进，resetTurn 刻意不重置
-// （理由见 resetTurn 里的注释）。
+// By contrast the plan* fields are session-level: a plan evolves across steps and turns, and resetTurn
+// deliberately does not reset them (see the comment in resetTurn).
 //
-// filter 与 streamed 一样被两个 goroutine 碰（HandleEvent 在 dispatcher 消费 goroutine 上，
-// FlushThoughts 在 Prompt 主 goroutine 上），所以一律在 mu 里动；plan 状态同样只在 mu 里动。
+// filter, like streamed, is touched by two goroutines (HandleEvent on the dispatcher consumer goroutine,
+// FlushThoughts on the Prompt goroutine), so both always run under mu; plan state is also mu-only.
 type Session struct {
 	id    acpsdk.SessionId
 	cwd   string
@@ -54,18 +54,18 @@ type Session struct {
 	streamed bool
 	filter   thoughtStreamFilter
 
-	// —— 计划（plan）状态：会话级，跨步跨轮演进，resetTurn 刻意不清（理由见那里）——
+	// Plan state: session-level, evolving across steps and turns, deliberately not cleared by resetTurn.
 	//
-	// planCapable：Initialize 里 client 是否声明了 clientCapabilities.plan（非 nil 即
-	// 支持 plan_update / plan_removed 两个 UNSTABLE 变体）。false 时降级用稳定的
-	// plan 变体（见 plan.go）。
+	// planCapable: whether the client declared clientCapabilities.plan in Initialize (non-nil means
+	// the UNSTABLE plan_update / plan_removed variants are supported). When false it falls back to the
+	// stable plan variant (see plan.go).
 	planCapable bool
-	// planID：本会话固定的 plan 标识，同一 id 反复全量替换（见 plan.go 的 sessionPlanID）。
+	// planID: the fixed plan identifier for this session; the same id is replaced wholesale repeatedly (see sessionPlanID in plan.go).
 	planID string
-	// planSent：本会话是否已经给客户端发过一份非空计划 —— plan_removed 的前置条件。
+	// planSent: whether this session has already sent a non-empty plan to the client - a precondition for plan_removed.
 	planSent bool
-	// planDigest：上一次发出的 entries 的摘要，用来跳过没变的计划：Director 每一步
-	// 都会把同一份 <thought> 块重新发一遍。
+	// planDigest: a digest of the last sent entries, used to skip an unchanged plan: the Director
+	// resends the same <thought> block on every step.
 	planDigest string
 }
 
@@ -75,20 +75,20 @@ func newSession(id acpsdk.SessionId, cwd string, a *Agent) *Session {
 		cwd:         cwd,
 		mem:         memory.NewConversationMemory(300),
 		agent:       a,
-		planCapable: a.clientPlanCapable(), // 取 Initialize 协商出来的当前值（协议不保证它先到）
+		planCapable: a.clientPlanCapable(), // the current value negotiated by Initialize (the protocol does not guarantee it arrives first)
 		planID:      sessionPlanID,
 	}
 }
 
-// setPlanCapable 更新本会话的 plan 能力。Initialize 协商出结果之后由 Agent 传播过来：
-// 协议没规定 Initialize 一定早于 session/new，晚到的能力也得让已有会话用上。
+// setPlanCapable updates this session's plan capability. The Agent propagates it once Initialize has
+// negotiated: the protocol does not require Initialize to precede session/new, so a late capability is applied to existing sessions.
 func (s *Session) setPlanCapable(v bool) {
 	s.mu.Lock()
 	s.planCapable = v
 	s.mu.Unlock()
 }
 
-// ID / Cwd 是 Runner 实现方（含外部包）读得到的会话坐标。
+// ID / Cwd are the session coordinates readable by Runner implementations (including external packages).
 func (s *Session) ID() acpsdk.SessionId { return s.id }
 func (s *Session) Cwd() string          { return s.cwd }
 
@@ -98,7 +98,7 @@ func (s *Session) setCancel(cancel context.CancelFunc) {
 	s.mu.Unlock()
 }
 
-// cancelTurn 只取消正在跑的这一轮；没有在跑就是 no-op（Agent.Cancel 在等待锁期间也可能到）。
+// cancelTurn cancels only the running turn; with nothing running it is a no-op (Agent.Cancel may also arrive while waiting for the lock).
 func (s *Session) cancelTurn() {
 	s.mu.Lock()
 	cancel := s.cancel
@@ -111,11 +111,11 @@ func (s *Session) cancelTurn() {
 func (s *Session) resetTurn() {
 	s.mu.Lock()
 	s.streamed = false
-	s.filter.Reset() // 上一轮的半截标签/块内缓冲不能污染新一轮
-	// 计划状态（planCapable / planID / planSent / planDigest）刻意**不**在这里重置：
-	// 一份任务是跨步、跨轮演进的（用户追问时 Director 还会接着同一份 plan 往下推），
-	// 每轮清零会让同一份计划被当成新计划重发一遍（IDE 里闪一下），plan_removed 的
-	// 前置条件也会失效。planID 更是整个会话一份 —— 换 id 只在 newSession 时发生。
+	s.filter.Reset() // Half-written tags or buffered blocks from the previous turn must not pollute the new one.
+	// The plan state (planCapable / planID / planSent / planDigest) is deliberately NOT reset here:
+	// a task evolves across steps and turns (the Director keeps pushing the same plan when the user follows up),
+	// and clearing it each turn would resend the same plan as a new one (a flicker in the IDE), while the
+	// plan_removed precondition would also break. planID is one per session anyway - the id only changes at newSession.
 	s.mu.Unlock()
 }
 
@@ -131,20 +131,20 @@ func (s *Session) streamedThisTurn() bool {
 	return s.streamed
 }
 
-// Consume 让 Session 直接当 dispatcher 的（旧版）消费者用。
+// Consume lets a Session be used directly as a dispatcher's (legacy) consumer.
 func (s *Session) Consume(evt *messaging.MessageEvent) error {
 	s.HandleEvent(evt)
 	return nil
 }
 
-// HandleEvent 把一条总线事件映射成 0..N 条 ACP session 更新并发出去。
-// 它跑在 dispatcher 的消费 goroutine 上：不阻塞、不重入 dispatcher（Publish 会死锁）。
+// HandleEvent maps one bus event to 0..N ACP session updates and publishes them.
+// It runs on the dispatcher's consumer goroutine: it must not block or re-enter the dispatcher (Publish would deadlock).
 //
-// ai_chunk 不走 eventToUpdate：它是有状态流（<thought> 块会跨 chunk 边界），必须先喂
-// thoughtStreamFilter 再决定发什么（见 thought_markdown.go），所以单独分流。
+// ai_chunk does not go through eventToUpdate: it is a stateful stream (<thought> blocks span chunk
+// boundaries) and must be fed to thoughtStreamFilter first (see thought_markdown.go), so it is branched separately.
 //
-// thinklink_entry 同理不进纯函数：计划要去重、要判断该不该发 plan_removed，判据依赖
-// 会话级状态（发过什么、client 支持哪种变体），入口是 handleThinklinkEntry（见 plan.go）。
+// thinklink_entry likewise is not a pure function: plan deduplication and the plan_removed decision depend
+// on session-level state (what was sent, which variant the client supports); the entry point is handleThinklinkEntry (see plan.go).
 func (s *Session) HandleEvent(evt *messaging.MessageEvent) {
 	if evt != nil && string(evt.Type) == "ai_chunk" {
 		s.handleChunk(evt)
@@ -166,11 +166,11 @@ func (s *Session) HandleEvent(evt *messaging.MessageEvent) {
 	}
 }
 
-// handleChunk 是 director 流式正文的入口。子 Agent 的 chunk 一律丢弃（ACP 没有它们的
-// 展示位 —— 丢错方向就是 IDE 里出现别人说的话），空 chunk 也丢（发了空 chunk 会置
-// streamed，非流式引擎那一轮唯一的正文就再也补不出来）：判据与 eventToUpdate 原样保留。
+// handleChunk is the entry point for the director's streamed body. Sub-Agent chunks are always dropped (ACP has no
+// place for them - the wrong direction would put someone else's words in the IDE), and empty chunks are dropped too
+// (an empty chunk sets streamed, and then the non-streaming engine's only body could never be filled in): the check is kept as-is.
 //
-// 正文喂给 filter 后逐段发出：块外正文立即流出去，<thought> 块在闭合时整段渲染成 markdown。
+// The body is fed to the filter and emitted segment by segment: text outside a block streams out at once, a <thought> block is rendered as markdown when it closes.
 func (s *Session) handleChunk(evt *messaging.MessageEvent) {
 	content, agent, _ := contentAndAgent(evt.Content)
 	if agent != directorAgentName || content == "" {
@@ -182,8 +182,8 @@ func (s *Session) handleChunk(evt *messaging.MessageEvent) {
 	s.sendMessageSegments(segs)
 }
 
-// FlushThoughts 冲刷流式过滤器的残留：模型漏写 </thought> 时块内正文全在缓冲里，
-// 不冲出来这一轮思考就整段丢了。收尾在 Prompt 里调（runner.Run 返回之后）。
+// FlushThoughts flushes what is left in the streaming filter: when the model omits </thought> the block body
+// stays in the buffer, and without a flush the whole thinking segment of this turn is lost. Called from Prompt at the end (after runner.Run returns).
 func (s *Session) FlushThoughts() {
 	s.mu.Lock()
 	segs := s.filter.Flush()
@@ -191,8 +191,8 @@ func (s *Session) FlushThoughts() {
 	s.sendMessageSegments(segs)
 }
 
-// sendMessageSegments 逐段发 agent_message_chunk（锁内不碰 IO：Feed/Flush 拿到段就放锁）。
-// 至少有一段真发出去才置流式标记 —— 全被缓冲（块还没闭合）时置了会吞掉收尾补发。
+// sendMessageSegments emits agent_message_chunk segment by segment (no IO under the lock: Feed/Flush release it as soon as they have the segment).
+// The streamed flag is set only if at least one segment was really sent - setting it when everything is buffered (block not closed) would swallow the final resend.
 func (s *Session) sendMessageSegments(segs []string) {
 	sent := false
 	for _, seg := range segs {
@@ -210,16 +210,16 @@ func (s *Session) sendMessageSegments(segs []string) {
 	}
 }
 
-// eventToUpdate 是纯函数：一条总线事件 → 一条 ACP session 更新。
+// eventToUpdate is pure: one bus event -> one ACP session update.
 //
-//   - ok=false：这条事件不该转发（子 Agent 的流、无关类型、缺关键字段、空正文）。
-//   - marksStreamed=true：这条更新是一条 agent 正文（本轮已经流式发过，收尾不再补发全文）。
+// - ok=false: this event should not be forwarded (sub-Agent streams, unrelated types, missing key fields, empty body).
+// - marksStreamed=true: this update is an agent body (this turn has already streamed, so the full text is not resent at the end).
 //
-// ai_chunk 不在这里：它要跨 chunk 缓冲 <thought> 块，是有状态处理，入口在 HandleEvent 的
-// handleChunk + thoughtStreamFilter。这个函数保持纯，才好在 session_test.go 里表驱动钉住映射。
+// ai_chunk is not here: it has to buffer <thought> blocks across chunks, which is stateful; see handleChunk and
+// thoughtStreamFilter in HandleEvent. Keeping this function pure is what allows session_test.go to pin the mapping with a table.
 //
-// 空正文刻意丢弃而不是发一条空 chunk：发空 chunk 会把 streamed 置真，于是非流式引擎
-// 那一轮的唯一一条正文再也补不出来。
+// An empty body is deliberately dropped instead of sending an empty chunk: an empty chunk would set streamed, and then
+// the only body of a non-streaming engine turn could never be filled in.
 func eventToUpdate(evt *messaging.MessageEvent, streamed bool) (update acpsdk.SessionUpdate, ok bool, marksStreamed bool) {
 	if evt == nil {
 		return acpsdk.SessionUpdate{}, false, false
@@ -270,8 +270,8 @@ func eventToUpdate(evt *messaging.MessageEvent, streamed bool) (update acpsdk.Se
 		), true, false
 
 	case "ai_response":
-		// 只有"这一轮还没流过正文"时才补这一条：流式引擎的 ai_chunk 已经把全文发完了，
-		// 再发一遍 ai_response 就是 IDE 里看到两遍回答。Source 不是 director 的回执不发。
+		// This line is added only when "this turn has not streamed a body yet": a streaming engine's ai_chunk has already
+		// sent the full text, and sending ai_response again shows the answer twice in the IDE. Receipts whose Source is not the director are not sent.
 		if streamed || evt.Source != directorAgentName {
 			return acpsdk.SessionUpdate{}, false, false
 		}
@@ -279,8 +279,8 @@ func eventToUpdate(evt *messaging.MessageEvent, streamed bool) (update acpsdk.Se
 		if text == "" {
 			return acpsdk.SessionUpdate{}, false, false
 		}
-		// 非流式全文里同样可能带 <thought> 块：先渲染成 markdown 再发，否则 IDE 里
-		// 就是一堆裸标签。只含空块时 formatted 为空，同样按空正文丢弃（理由同上）。
+		// The non-streaming full text may also carry <thought> blocks: render them as markdown before sending, otherwise the IDE
+		// shows bare tags. When only empty blocks are present formatted is empty, so it is dropped as an empty body (same reason as above).
 		formatted := FormatThoughtsInText(text)
 		if formatted == "" {
 			return acpsdk.SessionUpdate{}, false, false
@@ -290,14 +290,14 @@ func eventToUpdate(evt *messaging.MessageEvent, streamed bool) (update acpsdk.Se
 	return acpsdk.SessionUpdate{}, false, false
 }
 
-// toolKindByName 是 tool_name → ACP ToolKind 的表（每个值都是 IDE 选图标/UI 的依据）。
-// 表外的名字一律 other；唯一的前缀规则是 browser_* → fetch。
+// toolKindByName is the tool_name -> ACP ToolKind table (every value is what the IDE uses to pick an icon / UI).
+// Names outside the table are always other; the only prefix rule is browser_* -> fetch.
 var toolKindByName = map[string]acpsdk.ToolKind{
-	// 文件读
+	// File reading
 	"read_file":      acpsdk.ToolKindRead,
 	"list_dir":       acpsdk.ToolKindRead,
 	"print_dir_tree": acpsdk.ToolKindRead,
-	// 搜索与知识查询
+	// Search and knowledge queries
 	"search_by_regex":      acpsdk.ToolKindSearch,
 	"semantic_search":      acpsdk.ToolKindSearch,
 	"query_code_skeleton":  acpsdk.ToolKindSearch,
@@ -310,14 +310,14 @@ var toolKindByName = map[string]acpsdk.ToolKind{
 	"read_artifact":        acpsdk.ToolKindSearch,
 	"read_blueprint":       acpsdk.ToolKindSearch,
 	"load_tool":            acpsdk.ToolKindSearch,
-	// 写
+	// Writing
 	"create_file":            acpsdk.ToolKindEdit,
 	"search_replace_in_file": acpsdk.ToolKindEdit,
 	"delete_file":            acpsdk.ToolKindDelete,
 	"rename_file":            acpsdk.ToolKindMove,
-	// 命令
+	// Commands
 	"run_bash": acpsdk.ToolKindExecute,
-	// 思考类工具
+	// Thinking tools
 	"thinking":     acpsdk.ToolKindThink,
 	"micro_agent":  acpsdk.ToolKindThink,
 	"deepthinking": acpsdk.ToolKindThink,
@@ -334,11 +334,11 @@ func toolKind(name string) acpsdk.ToolKind {
 	return acpsdk.ToolKindOther
 }
 
-// blocksToText 把 ACP prompt 的内容块拼成一条用户消息。
+// blocksToText joins the ACP prompt content blocks into one user message.
 //
-// text 原样；resource 的文本体加一行"文件名 (uri)"头；resource_link 只提一句 uri/name；
-// image / audio 忽略 —— Initialize 刻意不广告这两种能力（内部没有多模态通道），
-// 客户端发了也不该把 base64 塞进上下文。
+// text is used verbatim; a resource's text body gets a "filename (uri)" header line; resource_link only mentions uri/name;
+// image / audio are ignored - Initialize deliberately does not advertise those capabilities (there is no
+// multimodal channel inside), and base64 should not enter the context even if a client sends it.
 func blocksToText(blocks []acpsdk.ContentBlock) string {
 	parts := make([]string, 0, len(blocks))
 	for _, b := range blocks {
@@ -350,7 +350,7 @@ func blocksToText(blocks []acpsdk.ContentBlock) string {
 		case b.Resource != nil:
 			trc := b.Resource.Resource.TextResourceContents
 			if trc == nil {
-				continue // 二进制 blob：没有可读的文本体
+				continue // binary blob: no readable text body
 			}
 			parts = append(parts, fmt.Sprintf("[%s]\n%s", resourceLabel(trc.Uri), trc.Text))
 		case b.ResourceLink != nil:
@@ -368,7 +368,7 @@ func blocksToText(blocks []acpsdk.ContentBlock) string {
 	return strings.Join(parts, "\n\n")
 }
 
-// resourceLabel 是嵌入资源那一行头里的"文件名"：uri 的最后一段，取不到就退回整个 uri。
+// resourceLabel is the "filename" in the embedded-resource header line: the last segment of the uri, or the whole uri when that fails.
 func resourceLabel(uri string) string {
 	if uri == "" {
 		return "resource"
@@ -379,8 +379,8 @@ func resourceLabel(uri string) string {
 	return uri
 }
 
-// contentAndAgent 读 ai_chunk / thinking 的 payload：两者都是 map{content, agent}
-// （thinking 另有 model，这里不关心）。
+// contentAndAgent reads the ai_chunk / thinking payload: both are map{content, agent}
+// (thinking also has model, which is not needed here).
 func contentAndAgent(v interface{}) (content, agent string, ok bool) {
 	m := contentMap(v)
 	if m == nil {
@@ -412,8 +412,8 @@ func stringField(m map[string]interface{}, key string) string {
 	return s
 }
 
-// rawJSONOrString 让 rawInput 保持"模型给的参数就是 JSON 对象"的形状：合法 JSON 原样进去
-// （json.RawMessage 不经 json.Marshal 的字符串转义），否则退成字符串，总之不丢参数。
+// rawJSONOrString keeps rawInput in the shape "the arguments the model gave are a JSON object": valid JSON goes in
+// unchanged (json.RawMessage skips json.Marshal string escaping), otherwise it degrades to a string, so the arguments are never lost.
 func rawJSONOrString(args string) interface{} {
 	trimmed := strings.TrimSpace(args)
 	if trimmed == "" {
@@ -425,7 +425,7 @@ func rawJSONOrString(args string) interface{} {
 	return args
 }
 
-// truncateBytes 把 s 截到不超过 max 字节，且不切断多字节字符；截断时补一行可见说明。
+// truncateBytes cuts s to at most max bytes without splitting a multi-byte character, and appends a visible note when it truncates.
 func truncateBytes(s string, max int) string {
 	if len(s) <= max {
 		return s
