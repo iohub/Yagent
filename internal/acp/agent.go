@@ -1,9 +1,9 @@
-// agent.go — ACP 的 Agent 实现（acpsdk.Agent 的 12 个方法）。
+// agent.go — ACP Agent implementation (the 12 methods of acpsdk.Agent).
 //
-// 只广告 Initialize 里那几样能力：会话创建、prompt、取消、以及带 embeddedContext 的
-// prompt 内容块。其余方法（session/load、list、delete、close、resume、set_mode、
-// set_config_option、logout）一律 method-not-found —— 广告了却做不到比不广告更糟：
-// 客户端会照着能力表去调，然后拿到一个它没法解释的失败。
+// Only the capabilities advertised in Initialize: session creation, prompt, cancel, and prompt
+// content blocks with embeddedContext. Every other method (session/load, list, delete, close,
+// resume, set_mode, set_config_option, logout) is method-not-found — advertising what we cannot
+// do is worse than not advertising: the client would call it per the capability table and get a failure it cannot explain.
 package acp
 
 import (
@@ -23,18 +23,18 @@ import (
 	"yagent/internal/supervise"
 )
 
-// agentVersion 是 Initialize 报给客户端的版本串。仓库**没有**版本变量：
-// globalctx 的 Version/BuildTime/GitCommit 只被 ldflags 注入、字段本身不存在
-// （见 internal/AGENTS.md 的 globalctx 一节），所以这里用一个静态值。
+// agentVersion is the version string Initialize reports to the client. The repo has no version
+// variable: globalctx's Version/BuildTime/GitCommit are ldflags-injected and the fields do not
+// exist (see the globalctx section of internal/AGENTS.md), so a static value is used here.
 const agentVersion = "0.1.0"
 
-// unknownSessionCode 是"这个会话不存在"的错误码（-32002 是 JSON-RPC 服务器保留段里的
-// "资源不存在"槽位）。data 里带 sessionId —— 客户端同时开多个会话时，光看消息分不清是哪个。
+// unknownSessionCode is the "no such session" error code (-32002 is the "resource not found"
+// slot in the JSON-RPC server reserved range). data carries sessionId: with several sessions open, the message alone does not say which one.
 const unknownSessionCode = -32002
 
 var _ acpsdk.Agent = (*Agent)(nil)
 
-// Agent 实现 acpsdk.Agent。它同时是会话表（sessions）与三条并发闸门的所有者。
+// Agent implements acpsdk.Agent. It also owns the session table and the three concurrency gates.
 type Agent struct {
 	runner Runner
 
@@ -42,26 +42,26 @@ type Agent struct {
 	conn     *acpsdk.AgentSideConnection
 	sessions map[acpsdk.SessionId]*Session
 
-	// sendMu 串行化所有 session/update 出站写。SDK 的 Connection 自己也有一把写锁
-	// （writeMu），这一层是我们自己"同一条会话的更新不交错"的顺序保证。
+	// sendMu serializes all outbound session/update writes. The SDK Connection has its own write
+	// lock (writeMu); this layer is our own ordering guarantee that updates for one session do not interleave.
 	//
-	// RequestPermission **不**在这把锁里：它要阻塞到用户在 IDE 里点完按钮，
-	// 拿它当锁会把整条会话的流式输出一起冻住。
+	// RequestPermission is NOT held under this lock: it blocks until the user clicks in the IDE, and
+	// using it as a lock would freeze streaming output for the whole session.
 	sendMu sync.Mutex
 
-	// turnToken 是进程级 turn 互斥（容量 1，channel 而不是 sync.Mutex：等锁要能替 ctx 让路）。
+	// turnToken is the process-wide turn mutex (capacity 1; a channel rather than a sync.Mutex so waiting can yield to ctx).
 	//
-	// 为什么必须串行：yagent.IntegrateMessaging 换的是**全局单** dispatcher 的引用
-	// （app.Yagent.dispatcher 与 globalCtx.Publisher 上的那一个），两个会话的 turn
-	// 同时跑会把 A 会话的事件投到 B 会话的 dispatcher 上 —— 现场是"回答跑到了别人的
-	// 对话里"，而且没有报错。
+	// Why turns must be serialized: yagent.IntegrateMessaging swaps the single global dispatcher
+	// reference (app.Yagent.dispatcher and the one on globalCtx.Publisher). Two sessions running a
+	// turn at the same time would deliver session A's events to session B's dispatcher — the symptom
+	// is "the answer landed in someone else's conversation", with no error raised.
 	turnToken chan struct{}
 
-	// planCapable 是 Initialize 里 client 声明的 clientCapabilities.plan（非 nil
-	// = 收得了 plan_update / plan_removed 这两个 UNSTABLE 变体）。
+	// planCapable is clientCapabilities.plan as declared by the client in Initialize (non-nil
+	// = it accepts the two UNSTABLE variants plan_update / plan_removed).
 	//
-	// 用 atomic 而不是 mu：写它的是 Initialize 所在的读循环，读它的是 dispatcher 消费
-	// goroutine 上的 session/update 发送路径 —— 为这个布尔让发送路径去抢 Agent.mu 不划算。
+	// atomic rather than mu: Initialize's read loop writes it, while the session/update send path on
+	// the dispatcher consumer goroutine reads it — forcing that path to take Agent.mu is not worth it.
 	planCapable atomic.Bool
 }
 
@@ -73,8 +73,8 @@ func NewAgent(runner Runner) *Agent {
 	}
 }
 
-// SetConnection 把构造好的连接存回 Agent（SDK 没有导出的 AgentConnAware 类型，
-// 只能等 NewAgentSideConnection 建完之后自己回填）。
+// SetConnection stores the built connection back on the Agent (the SDK exposes no AgentConnAware
+// type, so we backfill it after NewAgentSideConnection returns).
 func (a *Agent) SetConnection(conn *acpsdk.AgentSideConnection) {
 	a.mu.Lock()
 	a.conn = conn
@@ -93,8 +93,8 @@ func (a *Agent) session(id acpsdk.SessionId) *Session {
 	return a.sessions[id]
 }
 
-// clientPlanCapable 报"这个 client 收得了 plan_update / plan_removed 吗"。
-// nil-safe：测试里裸构造的 Session 可能没有 Agent。
+// clientPlanCapable reports whether this client accepts plan_update / plan_removed.
+// nil-safe: a Session constructed bare in tests may have no Agent.
 func (a *Agent) clientPlanCapable() bool {
 	if a == nil {
 		return false
@@ -102,7 +102,7 @@ func (a *Agent) clientPlanCapable() bool {
 	return a.planCapable.Load()
 }
 
-// sessionUpdate 是全部 session/update 的唯一出口（sendMu 只包这一处）。
+// sessionUpdate is the single exit for every session/update (sendMu guards only this spot).
 func (a *Agent) sessionUpdate(s *Session, update acpsdk.SessionUpdate) error {
 	conn := a.connection()
 	if conn == nil {
@@ -116,18 +116,18 @@ func (a *Agent) sessionUpdate(s *Session, update acpsdk.SessionUpdate) error {
 	})
 }
 
-// Initialize 只协商协议 v1：客户端要 1 就回 1；要别的版本也回 1（"我支持的最新版本"），
-// 由客户端按协议自己决定要不要断开。
+// Initialize negotiates protocol v1 only: a client asking for 1 gets 1, and any other version
+// also gets 1 ("the latest we support"); the client decides per protocol whether to disconnect.
 //
-// 唯一读的客户端能力是 clientCapabilities.plan：非 nil 表示 client 收得了 plan_update /
-// plan_removed（两个都还是 UNSTABLE 变体），省略或 null 就只能用稳定的 plan 变体。
-// 结果既记在 Agent 上（之后新建的会话从它取初值），也立刻传播给**已有**会话 —— 协议
-// 没规定 Initialize 一定早于 session/new。
+// The only client capability read is clientCapabilities.plan: non-nil means the client accepts plan_update /
+// plan_removed (both still UNSTABLE); omitted or null means only the stable plan variant.
+// The result is recorded on the Agent (new sessions take their initial value from it) and propagated
+// immediately to existing sessions — the protocol does not require Initialize to precede session/new.
 func (a *Agent) Initialize(_ context.Context, params acpsdk.InitializeRequest) (acpsdk.InitializeResponse, error) {
 	planCapable := params.ClientCapabilities.Plan != nil
 	a.planCapable.Store(planCapable)
-	// 先在 a.mu 里拷一份会话列表、放锁之后再逐个 setPlanCapable：反过来的嵌套
-	// （a.mu → s.mu）会让别的路径上的锁序有歧义，这里把两把锁岔开最省事。
+	// Copy the session list under a.mu and call setPlanCapable after releasing it: the opposite
+	// nesting (a.mu -> s.mu) would make the lock order ambiguous, so the two locks are kept apart.
 	a.mu.Lock()
 	sessions := make([]*Session, 0, len(a.sessions))
 	for _, s := range a.sessions {
@@ -145,23 +145,23 @@ func (a *Agent) Initialize(_ context.Context, params acpsdk.InitializeRequest) (
 			Version: agentVersion,
 		},
 		AgentCapabilities: acpsdk.AgentCapabilities{
-			// 没有 /resume、/load 那套会话重放：历史在 yagent 的 memory/rollout 里，
-			// 不在 ACP 的 session/load 语义下。
+			// No /resume or /load session replay: history lives in yagent's memory/rollout,
+			// not under ACP's session/load semantics.
 			LoadSession: false,
-			// 只广告 embeddedContext（resource 块）。image / audio 不广告：
-			// 内部没有多模态通道，广告了就会收到 base64 然后丢进纯文本消息里。
+			// Only embeddedContext (resource blocks) is advertised. image / audio are not: there is no
+			// multimodal channel internally, so advertising them would put base64 into plain-text messages.
 			PromptCapabilities: acpsdk.PromptCapabilities{EmbeddedContext: true},
 		},
 		AuthMethods: []acpsdk.AuthMethod{},
 	}, nil
 }
 
-// Authenticate 是 no-op：AuthMethods 是空表，没有可选的认证方式。
+// Authenticate is a no-op: AuthMethods is empty, so there is no auth method to choose.
 func (a *Agent) Authenticate(_ context.Context, _ acpsdk.AuthenticateRequest) (acpsdk.AuthenticateResponse, error) {
 	return acpsdk.AuthenticateResponse{}, nil
 }
 
-// NewSession 建会话。cwd 必须是绝对路径（协议要求，且它会被当成这个会话的项目目录）。
+// NewSession creates a session. cwd must be an absolute path (the protocol requires it, and it becomes the session's project directory).
 func (a *Agent) NewSession(_ context.Context, params acpsdk.NewSessionRequest) (acpsdk.NewSessionResponse, error) {
 	if params.Cwd == "" || !filepath.IsAbs(params.Cwd) {
 		return acpsdk.NewSessionResponse{}, acpsdk.NewInvalidParams(map[string]interface{}{
@@ -177,11 +177,11 @@ func (a *Agent) NewSession(_ context.Context, params acpsdk.NewSessionRequest) (
 	a.mu.Lock()
 	a.sessions[id] = s
 	a.mu.Unlock()
-	// 不广告 modes / configOptions：没有会话模式，也没有可调的配置项。
+	// modes / configOptions are not advertised: there are no session modes and no tunable config options.
 	return acpsdk.NewSessionResponse{SessionId: id}, nil
 }
 
-// newSessionID 造 sess_<32 hex>。随机而不是自增：客户端可能跨进程复用同一份会话记录。
+// newSessionID makes sess_<32 hex>. Random rather than sequential: a client may reuse the same session record across processes.
 func newSessionID() (acpsdk.SessionId, error) {
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
@@ -190,19 +190,19 @@ func newSessionID() (acpsdk.SessionId, error) {
 	return acpsdk.SessionId("sess_" + hex.EncodeToString(buf)), nil
 }
 
-// Prompt 跑一轮。顺序固定，每一步的理由都在下面那段注释里。
+// Prompt runs one turn. The order is fixed; the reason for each step is in the comments below.
 func (a *Agent) Prompt(ctx context.Context, params acpsdk.PromptRequest) (acpsdk.PromptResponse, error) {
-	// 1. 会话：先查存在性再取 turn 锁。连接 ctx 已取消时（例如 stdin 立即 EOF），
-	//    turnToken 分支与 ctx.Done() 分支同时就绪，Go 的 select 随机选 —— 未知会话
-	//    会概率性返回 stopReason=cancelled 而不是 -32002。把 session/内容校验放在
-	//    取 turn 锁之前，保证未知会话在连接已取消时也确定性返回 -32002。
+	// 1. Session: check existence before taking the turn lock. When the connection ctx is already
+	//    cancelled (e.g. stdin hits EOF immediately), turnToken and ctx.Done() are ready at the same
+	//    time and Go's select picks at random — an unknown session would probabilistically return
+	//    stopReason=cancelled instead of -32002. Validating session/content before the turn lock makes -32002 deterministic.
 	s := a.session(params.SessionId)
 	if s == nil {
 		return acpsdk.PromptResponse{}, acpsdk.NewRequestError(unknownSessionCode,
 			"session not found", map[string]interface{}{"sessionId": string(params.SessionId)})
 	}
 
-	// 2. 内容块 → 一条用户消息
+	// 2. Content blocks -> one user message
 	text := blocksToText(params.Prompt)
 	if strings.TrimSpace(text) == "" {
 		return acpsdk.PromptResponse{}, acpsdk.NewInvalidParams(map[string]interface{}{
@@ -210,7 +210,7 @@ func (a *Agent) Prompt(ctx context.Context, params acpsdk.PromptRequest) (acpsdk
 		})
 	}
 
-	// 3. 进程级 turn 互斥（见 turnToken）。等锁期间被取消 → 照样是 cancelled，不是错误。
+	// 3. Process-wide turn mutex (see turnToken). Cancelled while waiting still yields cancelled, not an error.
 	select {
 	case a.turnToken <- struct{}{}:
 		defer func() { <-a.turnToken }()
@@ -218,18 +218,18 @@ func (a *Agent) Prompt(ctx context.Context, params acpsdk.PromptRequest) (acpsdk
 		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonCancelled}, nil
 	}
 
-	// 4. 任务 ctx：唯一装配点 http.NewTaskContext（TUI/HTTP 同款）。暂停闸门、steering 邮箱、
-	//    supervise 域与 shutdown 根都在这里挂上；自己拼 context.WithCancel 会缺一整套。
-	//    根是 shutdown.Root()：一次 SIGINT/SIGTERM 取消全部在飞的轮次。
+	// 4. Task ctx: the single assembly point http.NewTaskContext (same as TUI/HTTP). The pause gate, steering
+	//    mailbox, supervise domain and shutdown root are all attached here; a hand-rolled context.WithCancel would miss the whole set.
+	//    The root is shutdown.Root(): one SIGINT/SIGTERM cancels every in-flight turn.
 	taskCtx, cancel := http.NewTaskContext(0)
 	defer cancel()
 
-	// 5. cancel 存给 Agent.Cancel，并把 SDK 的 Prompt ctx 取消联动到它 ——
-	//    session/cancel 到达时 SDK 会取消它交给 Prompt 的这个 ctx（agent_gen.go 的
-	//    registerPrompt），那是唯一能打断正在跑的 yagent 轮次的信号。
+	// 5. Store cancel for Agent.Cancel and link the SDK Prompt ctx cancellation to it — when
+	//    session/cancel arrives, the SDK cancels the ctx it handed to Prompt (registerPrompt in
+	//    agent_gen.go); that is the only signal able to interrupt a running yagent turn.
 	//
-	//    watcher 挂在 **SDK ctx 的域**（就是 Root）而不是任务域：它的生命周期等于整轮，
-	//    而 runner 收尾会 Drain 任务域 —— 挂任务域的话每一轮 Drain 都要等自己等满 5 秒。
+	//    The watcher lives in the SDK ctx's domain (the Root), not the task domain: its lifetime is the whole
+	//    turn, while the runner drains the task domain at the end — in the task domain every Drain would wait its full 5s.
 	s.setCancel(cancel)
 	defer s.setCancel(nil)
 	supervise.From(ctx).Go("acp/turn-watch", func(context.Context) {
@@ -240,24 +240,24 @@ func (a *Agent) Prompt(ctx context.Context, params acpsdk.PromptRequest) (acpsdk
 		}
 	})
 
-	// 6. 本轮状态重置 + 跑
+	// 6. Reset per-turn state and run
 	s.resetTurn()
 	result, err := a.runner.Run(taskCtx, s, text)
 
-	// 7. 取消不是错误：协议里它是 stopReason=cancelled 的正常响应。
-	//    取消路径刻意不 flush：残留属于被打断的轮次，不该再往 IDE 里补。
+	// 7. Cancellation is not an error: the protocol defines it as a normal stopReason=cancelled response.
+	//    The cancel path deliberately does not flush: leftovers belong to the interrupted turn and must not be pushed to the IDE.
 	if taskCtx.Err() != nil || ctx.Err() != nil {
 		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonCancelled}, nil
 	}
 	if err != nil {
 		return acpsdk.PromptResponse{}, err
 	}
-	// 8. 冲刷流式过滤器：模型漏写 </thought> 时块内正文全在 filter 缓冲里，不冲出来
-	//    就整段丢了；发出去的残留段同样算"本轮流过正文"（决定第 9 步补不补全文）。
+	// 8. Flush the streaming filter: when the model omits </thought>, the block text sits in the filter
+	//    buffer and would be lost; whatever is flushed also counts as "text streamed this turn" (decides step 9).
 	s.FlushThoughts()
 
-	// 9. 非流式引擎（没有 ai_chunk 的那种）也要把正文交出去。正文同样要过
-	//    FormatThoughtsInText：全文里的 <thought> 块不能以裸标签进 IDE。
+	// 9. Non-streaming engines (those without ai_chunk) must also deliver their text. The text goes through
+	//    FormatThoughtsInText too: <thought> blocks must not reach the IDE as bare tags.
 	if result != "" && !s.streamedThisTurn() {
 		if formatted := FormatThoughtsInText(result); formatted != "" {
 			if sendErr := a.sessionUpdate(s, acpsdk.UpdateAgentMessageText(formatted)); sendErr != nil {
@@ -270,9 +270,9 @@ func (a *Agent) Prompt(ctx context.Context, params acpsdk.PromptRequest) (acpsdk
 	return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonEndTurn}, nil
 }
 
-// Cancel 是 session/cancel 通知。SDK 在调它之前已经取消过那一轮的 Prompt ctx
-// （handler 里的 cancelPrompt），这里再调一次会话存的 cancel 是幂等的兜底：
-// 两处任一成立都能停住，且 Cancel 自己绝不阻塞（它在读循环的串行队列上跑）。
+// Cancel is the session/cancel notification. The SDK has already cancelled that turn's Prompt ctx
+// (cancelPrompt in the handler); calling the stored cancel again is an idempotent fallback: either
+// one stops the turn, and Cancel itself never blocks (it runs on the read loop's serial queue).
 func (a *Agent) Cancel(_ context.Context, params acpsdk.CancelNotification) error {
 	if s := a.session(params.SessionId); s != nil {
 		s.cancelTurn()
@@ -280,7 +280,7 @@ func (a *Agent) Cancel(_ context.Context, params acpsdk.CancelNotification) erro
 	return nil
 }
 
-// —— 未广告的可选方法：一律 method-not-found ——
+// Unadvertised optional methods: all return method-not-found.
 
 func (a *Agent) Logout(_ context.Context, _ acpsdk.LogoutRequest) (acpsdk.LogoutResponse, error) {
 	return acpsdk.LogoutResponse{}, acpsdk.NewMethodNotFound(acpsdk.AgentMethodLogout)

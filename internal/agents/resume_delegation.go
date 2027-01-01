@@ -1,17 +1,17 @@
 package agents
 
-// resume_delegation.go — B 层（检查点重放）与 C 层（交接兜底）的执行侧。
+// resume_delegation.go — execution side of tier B (checkpoint replay) and tier C (handoff fallback).
 //
-// 一个"继续"动作，按可用性依次降级（§1）：
-//   A 进程还活着且停在闸门上 → 直接放开（internal/pause）
-//   B 进程没了 / 换了机器    → 按 delegation_id 找到子 Agent 的 rollout，重建消息重放
-//   C 重放不可行            → 合成一份真实报告交回 Director，由它重新委派
+// A "continue" action degrades in order of availability (§1):
+//   A process still alive and parked at the gate -> release it directly (internal/pause)
+//   B process gone / different machine -> find the child Agent rollout by delegation_id, rebuild messages and replay
+//   C replay not feasible -> synthesize a factual report back to the Director, which delegates again
 //
-// 三段共用同一份检查点、同一个 delegation_id、同一个入口。
+// All three tiers share the same checkpoint, the same delegation_id and the same entry point.
 //
-// C 不是"罕见的兜底"：换机器场景下用户 pull 之后 git HEAD 必然变（§6.4 判据 5），
-// 所以判据 5 的默认策略是 warn 而不是 block。降级必须显式 —— 每一句都写进结果头部，
-// 让 Director 和用户都知道这次不是精确重放（AGENTS.md §11 的头号病是错了不报错）。
+// C is not a rare fallback: on another machine git HEAD inevitably changes after the user pulls (§6.4 criterion 5),
+// so criterion 5 defaults to warn rather than block. Degradation must be explicit — every item goes into the result header so
+// the Director and the user know this is not an exact replay (AGENTS.md §11's top disease is failing silently).
 
 import (
 	"context"
@@ -30,34 +30,34 @@ import (
 	"yagent/internal/tokenutil"
 )
 
-// DelegationStop 是"这一轮停在一次委派上"的落点。
+// DelegationStop is where a turn stopped on a delegation.
 type DelegationStop struct {
 	DirectorRolloutPath string
-	ChildRolloutPath    string // 空 = 找不到子 Agent 的 rollout（判据 1）
+	ChildRolloutPath    string // empty = no child Agent rollout found (criterion 1)
 	DelegationID        string
 	ToolName            string
 	AgentName           string
-	OriginalArgs        string // 重放必须原样复用参数：重新生成参数等于换了个任务
+	OriginalArgs        string // replay must reuse the arguments verbatim: regenerating them is a different task
 	Step                int
 	MaxSteps            int
 	StopKind            string
-	// Replayable / Reasons 是判据的结论。理由必须能显示出来 —— "不能继续"而不说为什么，
-	// 用户只能猜，那是另一种静默。
+	// Replayable / Reasons are the criteria verdict. Reasons must be shown — saying "cannot continue"
+	// without saying why leaves the user guessing, which is another form of silence.
 	Replayable bool
 	Reasons    []string
 }
 
-// ScanDelegationStops 扫一个 rollout 目录，找出"停在某次委派上、且有对应子 Agent 文件"的落点。
+// ScanDelegationStops scans a rollout directory for stops at a delegation that have a matching child Agent file.
 //
-// 顺序沿用 ListRolloutSessions（mtime 新→旧），所以调用方拿到的第一条就是最近一次。
+// Order follows ListRolloutSessions (mtime newest first), so the first entry is the most recent.
 func ScanDelegationStops(root string) ([]DelegationStop, error) {
 	sessions, err := memory.ListRolloutSessions(root, 0)
 	if err != nil {
 		return nil, fmt.Errorf("resume: list rollout dir %s: %w", root, err)
 	}
 
-	// 先按 delegation_id 把子 Agent 的文件索引起来：一份 Director 会话可能对应多个
-	// 同角色的子文件（同一个 Agent 在一个任务里会被委派多次），只能靠 id 配对。
+	// Index child Agent files by delegation_id first: one Director session may map to several
+	// same-role child files (an Agent delegated many times in one task), so only the id can pair them.
 	children := map[string]string{}
 	for _, s := range sessions {
 		if s.DelegationID != "" {
@@ -68,7 +68,7 @@ func ScanDelegationStops(root string) ([]DelegationStop, error) {
 	var stops []DelegationStop
 	for _, s := range sessions {
 		if s.AgentName != "" {
-			continue // 只看 Director 那份（子 Agent 文件的 AgentName 非空）
+			continue // only look at the Director file (child Agent files have a non-empty AgentName)
 		}
 		replay, err := memory.ReadRolloutForReplay(s.Path, memory.ReplayOptions{})
 		if err != nil && replay == nil {
@@ -76,7 +76,7 @@ func ScanDelegationStops(root string) ([]DelegationStop, error) {
 		}
 		dangling, ok := replay.LastDangling()
 		if !ok || !strings.HasPrefix(dangling.Name, "delegate_") {
-			continue // 没停在委派上：要么正常结束，要么停在别的工具上
+			continue // not stopped at a delegation: either a normal end or stopped at another tool
 		}
 		stop := DelegationStop{
 			DirectorRolloutPath: s.Path,
@@ -100,19 +100,19 @@ func ScanDelegationStops(root string) ([]DelegationStop, error) {
 	return stops, nil
 }
 
-// assessReplay 是 §6.4 的八条判据里"不需要真跑一次就能判"的那几条。
-// 判据 8（重放过程中 LLM 报错）只能在 resumeDelegation 里现场判定。
+// assessReplay covers the §6.4 criteria that can be judged without actually running
+// the replay. Criterion 8 (LLM error during replay) can only be judged live in resumeDelegation.
 func assessReplay(stop DelegationStop) (bool, []string) {
 	var reasons []string
 	if stop.ChildRolloutPath == "" {
-		// 判据 1：没有带这个 delegation_id 的子文件。存量 rollout（本次改动之前写的）
-		// 与 ~/.yagent 没同步过去都会落在这里。
+		// Criterion 1: no child file carries this delegation_id. Legacy rollouts (written before this change)
+		// and a ~/.yagent that was not synced both land here.
 		reasons = append(reasons, "1: no sub-agent rollout carries this delegation_id")
 	}
 	if stop.AgentName == "browser" {
-		// 判据 8 之外的第 6 条（D8）：页面、滚动位置、JS 上下文、CDP 会话都不可序列化，
-		// 而且 [browser] idle_ttl 默认 15m 会把会话回收掉。硬做的结果是
-		// "看起来恢复了，实际上页面早就不是那个页面"。
+		// Criterion 6 outside the §6.4 eight (D8): page, scroll position, JS context and CDP session are not serializable,
+		// and [browser] idle_ttl defaults to 15m and reclaims the session. Forcing it would yield
+		// "looks restored, but the page is long gone".
 		reasons = append(reasons, "6: browser delegation state is not serializable (design D8)")
 	}
 	if stop.StopKind == StopKindMaxSteps {
@@ -120,8 +120,8 @@ func assessReplay(stop DelegationStop) (bool, []string) {
 	}
 	switch stop.StopKind {
 	case StopKindIdleTimeout, StopKindTotalTimeout:
-		// 不在 §6.4 的八条里，但同样致命：超时那一步可能已经把失败结果记进了 rollout，
-		// 原样重放就是重复执行副作用。宁可交报告，让 Director 重新决定。
+		// Not one of the §6.4 eight, but just as fatal: the timed-out step may already have recorded a failure in the rollout,
+		// so replaying verbatim would repeat side effects. Better to hand back a report and let the Director decide again.
 		reasons = append(reasons, "extra: stopped on a timeout; the interrupted step may already be recorded in the rollout")
 	}
 	if len(reasons) > 0 {
@@ -153,16 +153,16 @@ func assessReplay(stop DelegationStop) (bool, []string) {
 			total += est(m.Content) + est(m.Reasoning)
 		}
 		if total > budget {
-			// 判据 4：立刻就会触发压缩，重放失去意义 —— 降级成一份短报告反而有用。
+			// Criterion 4: compaction triggers immediately, so replay is pointless — a short report is more useful.
 			return false, []string{fmt.Sprintf("4: rebuilt context is %d tokens, over the %d budget", total, budget)}
 		}
 	}
 
 	ws := replay.Checkpoint.Workspace
 	if ws.GitSHA == "" {
-		// "没记下 sha"与"sha 变了"是两件事：前者是没有判据（比如 --prompt 模式跑在
-		// 非仓库目录里），后者才是工作区动了。把前者当成后者，等于任何一份
-		// 没有 git 身份的会话都被拒绝重放。
+		// "no sha recorded" and "sha changed" are different things: the former means there is no criterion (e.g. --prompt mode
+		// in a non-repo directory), the latter means the workspace moved. Treating the former as the latter would
+		// reject replay for every session without a git identity.
 		return true, []string{"5: no git identity recorded in the checkpoint; workspace check skipped"}
 	}
 	if head, herr := currentGitSHA(); herr == nil && !memory.WorkspaceMatchesHead(ws, head) {
@@ -170,17 +170,17 @@ func assessReplay(stop DelegationStop) (bool, []string) {
 			return false, []string{fmt.Sprintf("5: workspace moved %s → %s and [resume].degrade_on_workspace_change = \"block\"",
 				ws.GitSHA, head)}
 		}
-		// warn：换机器场景下这条几乎必然命中（用户 pull 之后 HEAD 就变了）。
-		// 默认 block 会让 B 层在最主要的场景里失效，所以缺省是"降级说明 + 继续重放"。
+		// warn: on another machine this almost always hits (HEAD changes after the user pulls).
+		// Defaulting to block would break tier B in its main scenario, so the default is "explain the degradation + replay anyway".
 		return true, []string{fmt.Sprintf("5: workspace moved %s → %s; replaying anyway ([resume] policy = warn)",
 			ws.GitSHA, head)}
 	}
 	return true, nil
 }
 
-// replayTokenBudget 决定"重放后还能不能塞进模型"。
-// 显式配置优先；没配置就用模型目录的压缩阈值 —— 超过那个值，第一步就会被压缩改写，
-// 重放的意义（模型看到与暂停前相同的世界）当场失效。
+// replayTokenBudget decides whether the replayed context still fits the model.
+// Explicit config wins; otherwise the model catalog's compaction threshold — beyond it the first step is rewritten by compaction,
+// and the point of replay (the model sees the same world as before the pause) is lost immediately.
 func replayTokenBudget(rc config.ResumeConfig, model string) int {
 	if rc.ReplayTokenBudget > 0 {
 		return rc.ReplayTokenBudget
@@ -188,8 +188,8 @@ func replayTokenBudget(rc config.ResumeConfig, model string) int {
 	return compression.ResolveThreshold(model, 0)
 }
 
-// currentGitSHA 取当前工作区的 HEAD。取不到（不在仓库里）返回 err，调用方据此跳过判据 5，
-// 而不是把"不知道"当成"没变"。
+// currentGitSHA reads the current workspace HEAD. When it cannot (not a repo) it returns err so the caller skips
+// criterion 5 rather than treating "unknown" as "unchanged".
 func currentGitSHA() (string, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -202,10 +202,10 @@ func currentGitSHA() (string, error) {
 	return ws.GitSHA, nil
 }
 
-// resumeDelegation 执行一次重放（B），失败时退回交接报告（C）。
+// resumeDelegation performs one replay (tier B), falling back to a handoff report (tier C) on failure.
 //
-// 返回的文本就是要交回 Director 的那条 tool result；degraded 是这一路降级的事实，
-// 由调用方显示在便签与 UI 上。
+// The returned text is the tool result handed back to the Director; degraded is the fact of degradation,
+// which the caller shows on the board note and in the UI.
 func (a *DirectorAgent) resumeDelegation(ctx context.Context, stop DelegationStop) (string, []string) {
 	replayable, reasons := assessReplay(stop)
 	if !replayable {
@@ -215,7 +215,7 @@ func (a *DirectorAgent) resumeDelegation(ctx context.Context, stop DelegationSto
 	opts := memory.ReplayOptions{MaxMessages: config.GlobalResume().MaxReplayMessages}
 	replay, err := memory.ReadRolloutForReplay(stop.ChildRolloutPath, opts)
 	if err != nil {
-		// ErrReplayTooLarge 也要拿到已重建的内容：报告要用它。
+		// ErrReplayTooLarge still yields the rebuilt content: the report needs it.
 		return a.degradedHandoff(stop, append(reasons, "4: "+err.Error()))
 	}
 
@@ -228,8 +228,8 @@ func (a *DirectorAgent) resumeDelegation(ctx context.Context, stop DelegationSto
 	}
 	task, _ := params["task"].(string)
 
-	// 重放的 ctx：delegation_id 让子文件能被回连，ResumeState 是执行状态的接缝，
-	// 新的 writer 会产生第二份 _{agent}.jsonl —— 靠 delegation_id 与第一份串起来。
+	// Replay ctx: delegation_id lets the child file be linked back, ResumeState is the execution-state seam,
+	// and the new writer produces a second _{agent}.jsonl chained to the first by delegation_id.
 	runCtx := memory.WithDelegationID(ctx, stop.DelegationID)
 	runCtx = WithResumeState(runCtx, &ResumeState{
 		Messages:     replay.Messages,
@@ -246,8 +246,8 @@ func (a *DirectorAgent) resumeDelegation(ctx context.Context, stop DelegationSto
 
 	result, rerr := a.delegateTo(runCtx, target, params)
 	if rerr != nil {
-		// 判据 8：重放过程中就失败了（provider 变了、模型下线、参数在新工作区不成立）。
-		// 原样报错等于把一次恢复失败当成"委派失败"，Director 会去重做整段 —— 交回报告。
+		// Criterion 8: the replay itself failed (provider changed, model retired, arguments invalid in the new workspace).
+		// Reporting the raw error would turn a failed recovery into a "delegation failure" and the Director would redo everything — hand back a report.
 		return a.degradedHandoff(stop, []string{"8: replay failed: " + rerr.Error()})
 	}
 
@@ -264,11 +264,11 @@ func (a *DirectorAgent) resumeDelegation(ctx context.Context, stop DelegationSto
 	return text, degraded
 }
 
-// writeResumedNote 把恢复出来的交付落到便签板上。
+// writeResumedNote lands the resumed delivery on the board.
 //
-// 为什么必须落：这次的结果交回 Director 之后，它的正文会进 memory、也可能被压缩改写掉；
-// 而"上次到底交付了什么"是后续委派唯一能复核的事实。降级的那些理由尤其要留痕 ——
-// 没有便签上的 degraded 标记，下一次委派就会把这份报告当成精确结论继续往上盖。
+// Why it is required: after this result goes back to the Director its body enters memory and may be
+// rewritten by compaction; "what was delivered last time" is the only fact later delegations can re-check.
+// Degradation reasons especially must be recorded — without the degraded marker on the note, the next delegation would build on this report as if it were exact.
 func (a *DirectorAgent) writeResumedNote(stop DelegationStop, body string, degraded []string) string {
 	if !blackboardEnabled() || a.boardID == "" {
 		return ""
@@ -302,11 +302,11 @@ func (a *DirectorAgent) writeResumedNote(stop DelegationStop, body string, degra
 	return noteRef
 }
 
-// degradedHandoff 合成 §7.2 的那份报告并落一张 status=degraded 的便签。
+// degradedHandoff synthesizes the §7.2 report and writes a status=degraded note.
 //
-// 便签引用要写回报告正文：Director 的提示词让它把 note ref 放进下一次委派的
-// context_refs，那样新接手的 Agent 才能直接读到全文；只把 ref 记在日志里的话，
-// 这份报告就成了这次交接的一次性文本，下一个 Agent 还得重新调查一遍。
+// The note ref goes back into the report body: the Director's prompt tells it to put the note ref into the next
+// delegation's context_refs so the new Agent can read the full text directly; recording the ref only in the log
+// would make this report a one-off text of this handoff and the next Agent would have to re-investigate.
 func (a *DirectorAgent) degradedHandoff(stop DelegationStop, reasons []string) (string, []string) {
 	text := degradedReport(stop, reasons)
 	noteRef := a.writeResumedNote(stop, text, reasons)
@@ -317,14 +317,14 @@ func (a *DirectorAgent) degradedHandoff(stop DelegationStop, reasons []string) (
 	return text, reasons
 }
 
-// degradedReport 是那份交接报告。**不调 LLM**：
-// 暂停的时候可能正好没有可用的 provider，而且让模型来总结"上次做到哪"会引入
-// 不确定性 —— 报告里每一项都必须是从账本（rollout）里抠出来的事实。
+// degradedReport is that handoff report. It does NOT call an LLM:
+// when pausing there may be no provider available at all, and having a model summarize "where we got to" adds
+// uncertainty — every item in the report must be a fact dug out of the ledger (rollout).
 func degradedReport(stop DelegationStop, reasons []string) string {
 	child, err := memory.ReadRolloutForReplay(stop.ChildRolloutPath, memory.ReplayOptions{})
 	if err != nil {
-		// 连子文件都读不到：只能凭 Director 那份的悬空记录说话。
-		// err 可能是"超预算"（此时已重建的内容仍然可用），所以 child 未必为 nil。
+		// Cannot even read the child file: only the Director's dangling record can speak.
+		// err may be "over budget" (rebuilt content is still usable), so child is not necessarily nil.
 		if child == nil {
 			child = &memory.Replay{}
 		}
@@ -380,8 +380,8 @@ func degradedReport(stop DelegationStop, reasons []string) string {
 	return strings.TrimRight(b.String(), "\n") + "\n"
 }
 
-// completedLines 从"成功的工具输出 + 最后的 assistant 正文"里抠出已完成的事实。
-// 判据是账本而不是模型回忆：只有确实拿到了 output 的调用才算做完。
+// completedLines extracts completed facts from successful tool output + the last assistant text.
+// The criterion is the ledger, not the model's memory: only a call with an actual output counts as done.
 func completedLines(r *memory.Replay) []string {
 	var out []string
 	answered := false
@@ -398,8 +398,8 @@ func completedLines(r *memory.Replay) []string {
 			answered = true
 		case llm.RoleAssistant:
 			if txt := strings.TrimSpace(m.Content); txt != "" {
-				// 只取第一行：assistant 正文常常就是那个 <thought> 块，整块抄进
-				// "已完成"会把没做完的条目也列成已完成 —— 那正是这份报告要避免的误导。
+				// Only the first line: the assistant text is often the <thought> block itself, and copying it whole into
+				// "completed" would list unfinished items as done — exactly the misleading report this is meant to avoid.
 				out = append(out, "assistant: "+firstLine(txt))
 				answered = true
 			}
@@ -414,12 +414,12 @@ func completedLines(r *memory.Replay) []string {
 	return out
 }
 
-// openPlanLines 取最后一个 T&P 块里没做完的条目（[ ] 与 [>]），原文照抄。
-// 改写它会丢掉模型当时写的措辞，而"接着做下去"恰恰需要那句话本身。
+// openPlanLines takes the open items ([ ] and [>]) from the last T&P block, copied verbatim.
+// Rewriting them would lose the model's own wording, and "carry on from there" needs exactly that sentence.
 //
-// 两个来源，按可靠性排序：thinklink 事件（P0.4 之后子 Agent 也会落盘），
-// 以及直接从 assistant 正文里抽 <thought> 块 —— 后者让存量 rollout 与
-// 没有建 thinklink store 的那几个子 Agent（repo/chat/devops）也能交出这份报告。
+// Two sources, in order of reliability: thinklink events (child Agents persist them after P0.4),
+// then extracting <thought> blocks from assistant text — the latter lets legacy rollouts and
+// the few child Agents without a thinklink store (repo/chat/devops) produce this report too.
 func openPlanLines(r *memory.Replay) []string {
 	last := ""
 	for _, e := range r.ThinkLink {
@@ -536,4 +536,4 @@ func stringifyResult(result interface{}) string {
 	}
 }
 
-// replayStopKind 是 memory.Replay 上取停止原因的便捷读法（没有检查点时为空）。
+// replayStopKind is a convenience accessor for the stop reason on memory.Replay (empty without a checkpoint).

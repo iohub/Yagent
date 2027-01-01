@@ -1,28 +1,28 @@
 package artifact
 
-// gc.go — artifact 磁盘清理（TTL + 每项目配额）。
+// gc.go — artifact disk cleanup (TTL + per-project quota).
 //
-// 为什么需要它：artifact 是"只写不删"的（前三个 Phase 只加了读侧能力：LoadMeta /
-// WalkBody / List / search_artifact），`{root}/{projectID}/` 下的文件会无限堆积。
-// docs/plasma-architecture.md 明确写着「artifact 无 GC 的坑不重犯」，本文件就是那个坑的补丁。
+// Why it exists: artifacts are write-only (the first three phases only added read-side capability: LoadMeta /
+// WalkBody / List / search_artifact), so files under `{root}/{projectID}/` pile up without bound.
+// docs/plasma-architecture.md states "do not repeat the artifact-without-GC pitfall"; this file is the patch for that pitfall.
 //
-// 可复用先例：internal/blackboard/gc.go 的 GC(opts, activeBoardIDs) —— 幂等、无状态、
-// 显式 Lstat 拒 symlink、单条失败 slog.Warn 后 continue、零值=不做、只有根目录
-// ReadDir 的非 NotExist 错误才返回 error。取向逐条照搬，只有一处刻意不同，见下。
+// Reusable precedent: internal/blackboard/gc.go's GC(opts, activeBoardIDs) — idempotent, stateless,
+// explicit Lstat rejecting symlinks, single-item failure logged with slog.Warn then continue, zero value = do nothing,
+// only a non-NotExist ReadDir error on the root returns an error. The approach is copied item by item, with one deliberate difference, see below.
 //
-// **TTL 的判据是单个 artifact 的创建时间，不是项目目录的 mtime**：
-// blackboard 的 board 是会话级容器（一次会话一个板，整板过期合理），所以它看目录 mtime；
-// artifact 的 project 是长期容器（一个仓库一个目录，每次新写入都会刷新 project 目录的
-// mtime），照搬目录 mtime 判 TTL 会永远不触发 —— 只要还在这个项目干活，老 artifact 就
-// 永远不会被清掉。所以这里逐文件判它的自身创建时间。
+// The TTL criterion is a single artifact's creation time, NOT the project directory's mtime:
+// a blackboard board is a session-level container (one board per session, whole-board expiry makes sense), so it uses the directory mtime;
+// an artifact project is a long-lived container (one directory per repository, and every new write refreshes the project directory's
+// mtime), so copying directory-mtime TTL would never trigger — as long as work continues in this project, old artifacts
+// would never be cleaned up. So each file is judged by its own creation time.
 //
-// **已知缺口（本轮不做，产品决策未定）**：本清理不看引用关系 —— 一份 artifact 可能正被
-// 某条 blackboard 便签的 artifact_ids、某轮 messages 的引用文本或某个 agent 的
-// AgentResult.ArtifactRef 指着，GC 照样会把它删掉（被删之后 read_artifact 会回
-// "artifact not found"）。要豁免必须先有一份"谁引用了它"的索引，而 artifact 包目前
-// 没有任何反向引用信息（引用在 blackboard / memory 各包手里），跨包建索引不是清理逻辑
-// 能单方面决定的事。默认关闭（两个阈值都为 0 = 一件都不删）就是为了让这个缺口在
-// 用户显式打开开关之前不产生任何影响。
+// Known gap (not addressed this round, product decision pending): this cleanup ignores references — an artifact may still be pointed at by
+// some blackboard note's artifact_ids, some turn's messages reference text, or some agent's
+// AgentResult.ArtifactRef, and GC deletes it anyway (afterwards read_artifact returns
+// "artifact not found"). Exempting it would need an index of "who references it", and the artifact package has
+// no reverse-reference information today (references live in blackboard / memory), so building one across packages is not
+// something cleanup logic can decide alone. Off by default (both thresholds 0 = delete nothing) is exactly so this gap has no effect
+// until the user explicitly flips the switch.
 
 import (
 	"errors"
@@ -36,33 +36,33 @@ import (
 	"time"
 )
 
-// GCOptions 是 artifact 清理参数。**零值与负值都表示"不做这件事"** ——
-// 也就是说默认的一对零值不会删掉任何文件，删除必须由用户显式打开。
+// GCOptions are the artifact cleanup parameters. Both zero and negative mean "do not do this" —
+// i.e. the default pair of zeros deletes no file; deletion must be enabled explicitly by the user.
 type GCOptions struct {
-	// TTL 是单个 artifact 的存活时长：创建时间比 now-TTL 更早的删除。
-	// <=0 表示不做 TTL 淘汰。
+	// TTL is a single artifact's lifetime: those created before now-TTL are removed.
+	// <=0 means no TTL eviction.
 	TTL time.Duration
-	// MaxFilesPerProject 是单个 projectID 目录保留的最新 artifact 个数，
-	// 超出时按文件名升序（= 时间序）删最旧的，直到 <= 上限。
-	// <=0 表示不做配额淘汰。
+	// MaxFilesPerProject is how many newest artifacts a projectID directory keeps;
+	// beyond that they are removed oldest-first by ascending file name (= time order) until <= the cap.
+	// <=0 means no quota eviction.
 	MaxFilesPerProject int
 }
 
-// artifactIDTimeLayout 是 ID 前缀 {YYYYMMDD-HHmmss} 的布局（UTC）。
-// 单独定义是为了让长度（len(artifactIDTimeLayout) == 15）能直接当切片边界用。
+// artifactIDTimeLayout is the layout of the ID prefix {YYYYMMDD-HHmmss} (UTC).
+// Defined separately so its length (len(artifactIDTimeLayout) == 15) can be used as the slice bound directly.
 const artifactIDTimeLayout = "20060102-150405"
 
-// GC 清理 artifact 根目录，返回删除的文件数。
+// GC cleans the artifact root and returns the number of deleted files.
 //
-// 根目录与写侧同源：走 DefaultStore()（即每次读 YAGENT_ARTIFACT_ROOT，未设置时为
-// ~/.yagent/data/artifacts），绝不另立一套路径解析。
+// The root has the same origin as the write side: it goes through DefaultStore() (which reads YAGENT_ARTIFACT_ROOT each time,
+// default ~/.yagent/data/artifacts), and never invents a second path resolution.
 //
-// 幂等、无状态、可重入；只有根目录 ReadDir 的非 NotExist 错误才返回 error ——
-// 单个文件删不掉只 slog.Warn 后继续，不能让一个坏条目挡住整轮清理。
-// 调用方（internal/app 的启动装配）负责决定要不要调：YAGENT_ARTIFACT_DISABLE=1 时跳过，
-// 与写侧共用同一个 kill switch。
+// Idempotent, stateless, re-entrant; only a non-NotExist ReadDir error on the root returns an error —
+// an undeletable single file is logged with slog.Warn and skipped so one bad entry cannot block the whole cleanup.
+// The caller (startup assembly in internal/app) decides whether to call it: skipped when YAGENT_ARTIFACT_DISABLE=1,
+// sharing the same kill switch as the write side.
 func GC(opts GCOptions) (removed int, err error) {
-	// 两个阈值都没开：一件都不删，连目录都不用读（"默认不启用删除"的落点）。
+	// Neither threshold enabled: delete nothing, not even read the directory (the landing point of "deletion off by default").
 	if opts.TTL <= 0 && opts.MaxFilesPerProject <= 0 {
 		return 0, nil
 	}
@@ -71,9 +71,9 @@ func GC(opts GCOptions) (removed int, err error) {
 	if err != nil {
 		return removed, err
 	}
-	// 埋点：removed 计数 + 耗时 + opts（写侧零埋点的现状在这里补上，否则清理是否生效
-	// 无从度量）。清理跑在启动路径上、每次进程一条，所以安静时不刷屏：删到东西才 Info，
-	// 空跑走 Debug。日志里没有任何正文。
+	// Telemetry: removed count + duration + opts (the write side has no telemetry today; this fills the gap, otherwise there is
+	// no way to tell whether cleanup works). Cleanup runs on the startup path once per process, so stay quiet when idle: Info only when
+	// something was removed, Debug for a no-op run. The log carries no body text.
 	attrs := []any{
 		"removed", removed,
 		"ttl", opts.TTL.String(),
@@ -88,13 +88,13 @@ func GC(opts GCOptions) (removed int, err error) {
 	return removed, nil
 }
 
-// gcRoot 遍历根目录的一层子目录（每个 = 一个 projectID）。
+// gcRoot walks the subdirectories of the root (each = one projectID).
 func gcRoot(s *Store, opts GCOptions) (int, error) {
 	root := s.root
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return 0, nil // 还没落过任何 artifact：不是错误
+			return 0, nil // no artifact written yet: not an error
 		}
 		return 0, fmt.Errorf("artifact: gc read root: %w", err)
 	}
@@ -103,15 +103,15 @@ func gcRoot(s *Store, opts GCOptions) (int, error) {
 	removed := 0
 	for _, e := range entries {
 		name := e.Name()
-		// projectID 白名单与读写路径同源：不合法的目录（人手放进去的杂物、日后的新布局）
-		// 一律不碰 —— 清理是破坏性操作，判据只能比读路径更严，不能更松。
+		// The projectID whitelist has the same origin as the read/write paths: invalid directories (hand-placed junk, future layouts)
+		// are never touched — cleanup is destructive, so the criterion can only be stricter than the read path, never looser.
 		if !projectIDPattern.MatchString(name) {
 			slog.Debug("artifact: gc skips a root entry that is not a project dir", "root", root, "entry", name)
 			continue
 		}
 		dir := filepath.Join(root, name)
-		// 显式 Lstat 而不是只看 DirEntry 的类型位：本包绝不跟随 symlink，
-		// 跟随意味着按别处的目录内容删别处的文件。
+		// Explicit Lstat rather than relying on the DirEntry type bits: this package never follows symlinks;
+		// following would delete files elsewhere based on another directory's contents.
 		fi, err := os.Lstat(dir)
 		if err != nil {
 			slog.Warn("artifact: gc cannot stat project dir, skipping", "project_id", name, "error", err)
@@ -130,14 +130,14 @@ func gcRoot(s *Store, opts GCOptions) (int, error) {
 	return removed, nil
 }
 
-// gcCandidate 是一个待判定/待删除的 artifact 文件。
+// gcCandidate is an artifact file to be judged/removed.
 type gcCandidate struct {
 	id      string
 	path    string
-	modTime time.Time // 文件 mtime：ID 与 front-matter 都取不到创建时间时的兜底
+	modTime time.Time // file mtime: fallback when neither the ID nor the front-matter yields a creation time
 }
 
-// gcProject 清理单个项目目录：先 TTL，再配额（两者可同时生效）。
+// gcProject cleans one project directory: TTL first, then quota (both can apply at once).
 func gcProject(s *Store, projectID, dir string, opts GCOptions, now time.Time) int {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -150,11 +150,11 @@ func gcProject(s *Store, projectID, dir string, opts GCOptions, now time.Time) i
 		name := e.Name()
 		id, ok := strings.CutSuffix(name, ".json")
 		if !ok || !idPattern.MatchString(id) {
-			continue // 非法文件名（.tmp 残留、杂物）、目录
+			continue // invalid file name (.tmp leftovers, junk) or a directory
 		}
 		path := filepath.Join(dir, name)
-		// IsRegular() 对 symlink 是 false（DirEntry 不跟随 symlink），这里再叠一次
-		// Lstat：有些文件系统 d_type 是 DT_UNKNOWN，Type() 那时不可信，而这条路是删除。
+		// IsRegular() is false for symlinks (DirEntry does not follow them); here an extra
+		// Lstat is layered on: on some filesystems d_type is DT_UNKNOWN and Type() is then untrustworthy, and this path deletes.
 		fi, err := os.Lstat(path)
 		if err != nil || !fi.Mode().IsRegular() {
 			continue
@@ -166,9 +166,9 @@ func gcProject(s *Store, projectID, dir string, opts GCOptions, now time.Time) i
 	}
 
 	removed := 0
-	// ① TTL：逐个文件判它自己的创建时间。
-	// 删不掉的（权限、被占用）留在盘上，因此还要参与下面的配额计数 —— 否则
-	// "配额说只留 3 个、盘上却有 4 个"这种自相矛盾的状态会被日志掩盖。
+	// (1) TTL: judge each file by its own creation time.
+	// Undeletable files (permissions, in use) stay on disk, so they must still count toward the quota below — otherwise a
+	// self-contradictory state like "quota says keep 3, disk has 4" would be hidden by the log.
 	survivors := make([]gcCandidate, 0, len(cands))
 	for _, c := range cands {
 		if opts.TTL > 0 {
@@ -184,7 +184,7 @@ func gcProject(s *Store, projectID, dir string, opts GCOptions, now time.Time) i
 		survivors = append(survivors, c)
 	}
 
-	// ② 配额：ID 以 UTC 时间戳开头 ⇒ 按 ID 升序排完，前面就是最旧的。
+	// (2) Quota: IDs start with a UTC timestamp => sorted by ascending ID, the front is the oldest.
 	if opts.MaxFilesPerProject > 0 && len(survivors) > opts.MaxFilesPerProject {
 		sort.Slice(survivors, func(i, j int) bool { return survivors[i].id < survivors[j].id })
 		for _, c := range survivors[:len(survivors)-opts.MaxFilesPerProject] {
@@ -196,15 +196,15 @@ func gcProject(s *Store, projectID, dir string, opts GCOptions, now time.Time) i
 	return removed
 }
 
-// artifactCreatedAt 判定单个 artifact 的创建时间（TTL 的唯一判据）。
+// artifactCreatedAt determines a single artifact's creation time (the sole criterion for TTL).
 //
-// 三级回退，前两级都不打开正文：
-//  1. ID 前缀里的 UTC 时间戳 —— 写侧 newArtifactID() 恒用它，绝大多数情况下到这一级就结束，
-//     连文件都不用打开（GC 扫一个几千文件的目录不该变成几千次 open+parse）；
-//  2. front-matter 的 created_at（LoadMeta 只读元数据）—— 兜 ID 时间戳解析失败的形态
-//     （比如手工造的文件用了非日期 ID）；
-//  3. 文件 mtime —— 坏文件、残缺 front-matter 的兜底：一定要给它一个时间，否则这类文件
-//     永远不会过期，会永远赖在盘上。
+// Three-level fallback, the first two without opening the body:
+//  1. UTC timestamp in the ID prefix — the write side's newArtifactID() always uses it, so most cases stop here,
+//     without opening the file (GC scanning a directory of thousands of files should not become thousands of open+parse);
+//  2. the front-matter created_at (LoadMeta only reads metadata) — covers ID timestamps that fail to parse
+//     (e.g. hand-made files with a non-date ID);
+//  3. file mtime — the fallback for corrupt files and broken front-matter: it must get a time, otherwise such files
+//     would never expire and would stay on disk forever.
 func artifactCreatedAt(s *Store, projectID string, c gcCandidate) time.Time {
 	if t, ok := timeFromArtifactID(c.id); ok {
 		return t
@@ -217,8 +217,8 @@ func artifactCreatedAt(s *Store, projectID string, c gcCandidate) time.Time {
 	return c.modTime
 }
 
-// timeFromArtifactID 从 {YYYYMMDD-HHmmss UTC}-{8 hex} 形态的 ID 解析出创建时间。
-// 解析失败（非法日期、长度不足）返回 ok=false，由调用方回退到 front-matter / mtime。
+// timeFromArtifactID parses the creation time from an ID shaped {YYYYMMDD-HHmmss UTC}-{8 hex}.
+// Returns ok=false on parse failure (invalid date, too short), letting the caller fall back to front-matter / mtime.
 func timeFromArtifactID(id string) (time.Time, bool) {
 	if len(id) < len(artifactIDTimeLayout) {
 		return time.Time{}, false
@@ -230,9 +230,9 @@ func timeFromArtifactID(id string) (time.Time, bool) {
 	return t, true
 }
 
-// removeCandidate 删一个 artifact 文件，返回是否计作"已删除"。
-// 不存在不算失败（幂等重跑：上一次已删掉）—— 与 blackboard 的删便签口径一致。
-// reason 只进日志，说明这一条是被 TTL 还是配额淘汰的。
+// removeCandidate deletes one artifact file and reports whether it counts as "removed".
+// Not existing is not a failure (idempotent rerun: a previous run already deleted it) — same as blackboard's note deletion.
+// reason only goes to the log, saying whether TTL or quota evicted this entry.
 func removeCandidate(c gcCandidate, projectID, reason string) bool {
 	if err := os.Remove(c.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		slog.Warn("artifact: gc failed to remove artifact",

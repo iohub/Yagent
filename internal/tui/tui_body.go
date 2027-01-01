@@ -6,53 +6,53 @@ import (
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 正文虚拟化
+// Body virtualization
 //
-// bubbles 的 viewport.SetContent 是 O(全部行) 的活：逐行重切一遍，再扫一遍最大行宽
-// （viewport.maxLineWidth）。transcript 只会长，所以这里把整段正文变成一份可寻址的
-// 行索引 —— 条目 → 排版块 → 行数前缀和；滚动游标是**绝对行号**并由 model 拥有，
-// viewport 降级成"把窗口那几行排成固定网格"的渲染器。
+// bubbles' viewport.SetContent is O(all lines) work: re-splitting every line and re-scanning the max line width
+// (viewport.maxLineWidth). The transcript only grows, so here the whole body becomes an addressable
+// line index — entry -> layout block -> line-count prefix sums; the scroll cursor is an absolute line number
+// owned by the model, and the viewport degrades into a renderer that lays out just the window rows.
 //
-// 索引必须精确到行。旧的 contentPartLinePrefix 只按条目原始行数累加（不认被跳过的
-// verbose/空条目、不认插入的 agent 分隔行、也不认 thinking 合并成续行后少掉的行），
-// 拿来"大概圈个范围给动画重渲染"够用，拿来切片会整屏上下错位。
+// The index must be exact to the line. The old contentPartLinePrefix just summed raw entry line counts (it ignored
+// skipped verbose/empty entries, inserted agent separator rows, and rows lost when thinking merges into a continuation),
+// which was fine for roughly bounding an animation re-render but misaligned the whole screen when slicing.
 // ─────────────────────────────────────────────────────────────────────────────
 
-// bodyBlock 是一个日志条目在正文里贡献的部分：可选的一行 agent 分隔/徽标 + 正文。
-// text 通常就是 contentParts[i]（Go 字符串只共享底层数组，不复制），只有 thinking
-// 连续成续行时才是另渲染出来的串。
+// bodyBlock is one log entry's contribution to the body: an optional agent separator/badge line plus the text.
+// text is usually contentParts[i] (Go strings only share the backing array, no copy); only when thinking
+// continues onto a continuation line is it a separately rendered string.
 type bodyBlock struct {
 	head  string
 	text  string
 	lines int
 }
 
-// bodyEmitState 是排版条目时必须顺序携带的状态：上一个可见条目是谁。
+// bodyEmitState is the state that must be carried in order while laying out entries: which entry was last visible.
 type bodyEmitState struct {
 	lastAgent string
 }
 
-// bodyIndex 是虚拟化的全部状态。它整体随会话标签页保存/恢复 —— 每个 tab 有自己的滚动位置
-// 与行索引，所以不许在第二个地方逐字段抄它。clone 只复制三个切片（块文本是字符串，共享
-// 底层数组就够），切标签页每下一次的量。
+// bodyIndex is all the virtualization state. It is saved/restored whole per session tab — each tab has its own scroll
+// position and line index, so it must not be copied field-by-field elsewhere. clone copies only three slices (block
+// texts are strings whose backing array is shared), which is the cost of a tab switch.
 //
-// scrolledUp 是反着写的："跟随尾部"必须是零值。日志视图的默认状态就在底部，而 model 新建、
-// 清空会话、恢复 tab 都是拿零值起步的 —— 用 followTail=true 的话，任何一处忘了置位，
-// 症状都是"流式输出停在开头，界面看着像死了"。
+// scrolledUp is written in reverse: "follow the tail" must be the zero value. The log view defaults to the bottom, and a new
+// model, a cleared session and a restored tab all start from the zero value — with followTail=true, any place that
+// forgets to set it shows up as "streaming output stays at the top and the UI looks dead".
 type bodyIndex struct {
-	top         int             // 可见窗口第一行的绝对行号
-	scrolledUp  bool            // 用户往上翻过：新内容不再把视野拽走
-	version     int             // 索引版本：内容或头部变了就 +1，用来跳过没有变化的落地
-	validFrom   int             // [0, validFrom) 的排版块是新的
-	header      string          // 头部文本（banner + tagline + cwd），行数与取词都用这一份
-	headerLines int             // 头部行数
-	indexWidth  int             // 索引是按哪个视口宽度排的（分隔行与续行都跟宽度有关）
-	blocks      []bodyBlock     // 每个条目的贡献文本与行数
-	states      []bodyEmitState // 排完该条目之后的顺序状态
-	prefix      []int           // 行数前缀和，prefix[0] = 头部行数
+	top         int             // top is the absolute line number of the first visible window row
+	scrolledUp  bool            // scrolledUp is true once the user scrolled up: new content no longer drags the view
+	version     int             // index version: bumped when content or header changes, used to skip unchanged renders
+	validFrom   int             // [0, validFrom) layout blocks are fresh
+	header      string          // header text (banner + tagline + cwd); both line counting and extraction use this one
+	headerLines int             // header line count
+	indexWidth  int             // viewport width the index was laid out for (separator and continuation lines depend on width)
+	blocks      []bodyBlock     // each entry's contribution text and line count
+	states      []bodyEmitState // the ordered state after laying out that entry
+	prefix      []int           // line-count prefix sums, prefix[0] = header line count
 
-	builtBlocks    int // 上次补齐索引时覆盖的条目数：条目数一变，命中扫描与窗口都要重来
-	renderedTop    int // 上一次真正喂给 viewport 的窗口
+	builtBlocks    int // number of entries covered at the last index build: any change means hit scanning and the window redo
+	renderedTop    int // the window last actually fed to the viewport
 	renderedHeight int
 	renderedVer    int
 }
@@ -65,8 +65,8 @@ func (b bodyIndex) clone() bodyIndex {
 	return out
 }
 
-// forget 作废索引但保留游标：清空会话与从历史恢复都走它，
-// 留下的 top 会在下一次 ensure 时被夹回合法范围。
+// forget invalidates the index but keeps the cursor: clearing a session and restoring from history both go through it,
+// and the remaining top is clamped back into range by the next ensure.
 func (b *bodyIndex) forget() {
 	b.validFrom = 0
 	b.builtBlocks = -1
@@ -81,8 +81,8 @@ func countBodyLines(s string) int {
 	return strings.Count(s, "\n") + 1
 }
 
-// bodyInvalidate 把条目 from 之后的排版块与前缀和作废。凡是改变"某条目的贡献文本"
-// 或可能改变"后一条目的合并形态"的操作都要调它。
+// bodyInvalidate invalidates the layout blocks and prefix sums from entry `from` onward. Any operation that changes an
+// entry's contribution text, or may change how the next entry merges, must call it.
 func (m *model) bodyInvalidate(from int) {
 	if from < 0 {
 		from = 0
@@ -94,23 +94,23 @@ func (m *model) bodyInvalidate(from int) {
 	m.body.version++
 }
 
-// bodyEnsureIndex 把排版块与前缀和补齐到当前条目数。只有 validFrom 之后的条目会被重新
-// 排版，所以流式追加一行的成本是 O(1) 而不是 O(历史)。
+// bodyEnsureIndex fills the layout blocks and prefix sums up to the current entry count. Only entries after validFrom are
+// re-laid out, so streaming one extra line costs O(1) rather than O(history).
 func (m *model) bodyEnsureIndex() {
 	b := &m.body
-	// 条目数的唯一权威是 logEntries。contentParts 只是它的派生渲染缓存，两切片可以短暂
-	// 不等长（恢复了一个条目更少的历史、或新条目的正文还没渲染）—— 拿缓存长度当上界，
-	// 索引一作废（清空会话、恢复历史、View 纠正视口宽度都走 validFrom=0）就会沿着更长的
-	// 缓存走到 m.logEntries[i] 上越界，症状是从历史里恢复一个短会话时整屏崩掉。
+	// logEntries is the only authority for the entry count. contentParts is just its derived render cache; the two slices may
+	// temporarily differ in length (a shorter history was restored, or a new entry's text is not rendered yet) — using the cache
+	// length as the bound, once the index is invalidated (clearing a session, restoring history and View correcting the
+	// viewport width all go through validFrom=0) would walk past m.logEntries[i] and crash the whole screen when a short session is restored.
 	n := len(m.logEntries)
 
 	b.blocks = growBodySlice(b.blocks, n)
 	b.states = growBodySlice(b.states, n)
 	b.prefix = growBodySlice(b.prefix, n+1)
 
-	// 索引覆盖的条目数与实际对不上：变多是追加（只补新的那几条），
-	// 变少是历史被整体换掉（清空会话、换标签页）—— 那种情况下前缀和的旧值
-	// 属于另一批条目，必须从头重排。
+	// The index's covered entry count does not match reality: more means appends (only fill the new ones),
+	// fewer means the history was swapped wholesale (session cleared, tab switched) — in that case the old prefix
+	// sums belong to another set of entries and everything must be laid out from scratch.
 	if n != b.builtBlocks {
 		if n < b.builtBlocks {
 			b.validFrom = 0
@@ -119,8 +119,8 @@ func (m *model) bodyEnsureIndex() {
 		b.version++
 	}
 
-	// 头部跟宽度、cwd、"有没有日志"都有关，而"行数没变、内容变了"（换项目但排版宽度
-	// 一样）完全可能 —— 所以按整段文本比对，不能只比行数。
+	// The header depends on width, cwd and "is there any log", and "same line count, different content"
+	// (switching project with the same layout width) is entirely possible — so compare the whole text, not just the line count.
 	head := m.renderWelcomePanel()
 	if head != b.header || m.viewport.Width() != b.indexWidth {
 		b.header = head
@@ -147,8 +147,8 @@ func (m *model) bodyEnsureIndex() {
 	b.validFrom = n
 }
 
-// growBodySlice 把切片长度改成 n，并**保留已有内容**：直接 make 会让前面已经排好的
-// 块变成零值，而 validFrom 表示的是"排到哪儿了"，它不知道数组被换过。
+// growBodySlice resizes the slice to n while keeping existing content: a bare make would zero out blocks
+// already laid out, and validFrom only says "how far we got", not that the array was replaced.
 func growBodySlice[T any](s []T, n int) []T {
 	if len(s) >= n {
 		return s[:n]
@@ -156,14 +156,14 @@ func growBodySlice[T any](s []T, n int) []T {
 	return append(s, make([]T, n-len(s))...)
 }
 
-// bodyBlockFor 排出条目 i 的贡献文本并推进顺序状态。它同时是行数统计与取词的唯一入口 ——
-// 两处必须严格同构，否则窗口切片会错位。
+// bodyBlockFor lays out entry i's contribution text and advances the ordered state. It is also the single entry point
+// for line counting and text extraction — the two must be strictly isomorphic or window slicing misaligns.
 //
-// m.logEntries 是条目数的唯一权威，m.contentParts 只是它的渲染缓存：两切片可以短暂不等长
-// （恢复了更短的历史、或新增条目还没走 rebuildContentCache），这里必须以 logEntries 为准，
-// 并且对两边都夹住边界 —— 排版发生在 View 的调用链上，越界一次就是整屏 panic。
-// 缓存还没跟上的那条按 0 行计，等 rebuildContentCache 补齐尾部时 bodyRepaint(firstChanged)
-// 会把这一段重新排出来。
+// m.logEntries is the only authority for the entry count; m.contentParts is just its render cache: the two slices may
+// temporarily differ in length (shorter history restored, or a new entry not yet passed through rebuildContentCache), so
+// logEntries must win here and both sides must be bounds-clamped — layout runs on the View call chain, and one out-of-range is a full-screen panic.
+// An entry whose cache has not caught up counts as 0 lines; when rebuildContentCache fills the tail,
+// bodyRepaint(firstChanged) re-lays out that range.
 func (m *model) bodyBlockFor(state *bodyEmitState, i int) bodyBlock {
 	if i < 0 || i >= len(m.logEntries) {
 		return bodyBlock{}
@@ -183,8 +183,8 @@ func (m *model) bodyBlockFor(state *bodyEmitState, i int) bodyBlock {
 	block := bodyBlock{}
 	if entry.from != "" && entry.from != state.lastAgent {
 		if entry.eventType == "ai_response" {
-			// 分隔行排在 viewport 的 Padding(0,1) 之内，必须按内宽排：
-			// 按外宽排的那版恒比内宽多 2 列，把整块正文顶宽（口径见 viewportInnerWidth）。
+			// The separator is rendered inside the viewport's Padding(0,1), so it must use the inner width:
+			// rendering at the outer width is always 2 columns too wide and stretches the whole body (see viewportInnerWidth).
 			block.head = RenderAgentSeparator(entry.from, m.viewportInnerWidth())
 		} else {
 			block.head = RenderAgentBadge(entry.from)
@@ -197,13 +197,13 @@ func (m *model) bodyBlockFor(state *bodyEmitState, i int) bodyBlock {
 	return block
 }
 
-// bodyTotalLines 是整段正文（含头部）的行数。
+// bodyTotalLines is the line count of the whole body (including the header).
 func (m *model) bodyTotalLines() int {
 	m.bodyEnsureIndex()
 	return m.body.prefix[len(m.body.prefix)-1]
 }
 
-// bodyHeight 是可见正文的行数。viewport 的高度由 View 的 bodyLayout 设定，这里只兜底。
+// bodyHeight is the number of visible body lines. The viewport height is set by View's bodyLayout; this is just a fallback.
 func (m *model) bodyHeight() int {
 	if h := m.viewport.Height(); h > 0 {
 		return h
@@ -215,8 +215,8 @@ func (m *model) bodyMaxTop() int {
 	return max(m.bodyTotalLines()-m.bodyHeight(), 0)
 }
 
-// bodySync 把可见区间喂给 viewport。窗口没变（游标、索引版本、高度都没动）就一个字节都
-// 不做；viewport 自己的游标恒为 0，滚动只发生在 body.top 上 —— 两处都能滚就会错位。
+// bodySync feeds the visible interval to the viewport. If the window did not change (cursor, index version and height
+// all unchanged) it does nothing; the viewport's own cursor stays 0 and scrolling happens only on body.top — both scrolling would misalign.
 func (m *model) bodySync() {
 	b := &m.body
 	height := m.bodyHeight()
@@ -238,14 +238,14 @@ func (m *model) bodySync() {
 	b.renderedTop, b.renderedHeight, b.renderedVer = b.top, height, b.version
 }
 
-// bodyRepaint 是"内容变了，把窗口重新落一遍"的统一入口：作废范围 → 重排 → 刷新正文缓存。
+// bodyRepaint is the single entry for "content changed, re-render the window": invalidate range -> re-layout -> refresh the body cache.
 func (m *model) bodyRepaint(from int) {
 	m.bodyInvalidate(from)
 	m.bodySync()
 	m.updateViewportCache()
 }
 
-// ── 滚动操作：全部按绝对行号说话 ─────────────────────────────────────────────
+// Scroll operations: all in terms of absolute line numbers
 
 func (m *model) bodyScrollTo(line int) {
 	m.bodyEnsureIndex()
@@ -278,7 +278,7 @@ func (m *model) bodyScrollPercent() float64 {
 	return float64(m.body.top) / float64(span)
 }
 
-// visibleEntryIndices 圈出与可见窗口相交的条目区间，动画分支只重渲染这一段。
+// visibleEntryIndices bounds the entry range intersecting the visible window; the animation branch re-renders only that range.
 func (m *model) visibleEntryIndices() (start, end int) {
 	m.bodyEnsureIndex()
 	b := &m.body
@@ -297,10 +297,10 @@ func (m *model) visibleEntryIndices() (start, end int) {
 	return start, min(end, n-1)
 }
 
-// ── 取词 ────────────────────────────────────────────────────────────────────
+// Text extraction
 
-// bodyText 返回绝对行区间 [start, start+count) 的文本：只走窗口用到的行，
-// 窗口之外的历史既不复制也不拼接。
+// bodyText returns the text of the absolute line range [start, start+count); it only touches the lines the window needs,
+// history outside the window is neither copied nor concatenated.
 func (m *model) bodyText(start, count int) string {
 	if count <= 0 {
 		return ""
@@ -317,8 +317,8 @@ func (m *model) bodyText(start, count int) string {
 
 	var out strings.Builder
 	wrote := false
-	// put 写 text 覆盖的绝对行区间 [cursor, cursor+lines) 与 [start, end) 的交集。
-	// 分隔符按"已经写过"判断而不是按 out 非空 —— 空行也是一行，正文里就有。
+	// put writes the intersection of the absolute line range covered by text, [cursor, cursor+lines), with [start, end).
+	// The separator is decided by "already wrote" rather than out being non-empty — an empty line is still a line and exists in the body.
 	put := func(text string, cursor, lines int) {
 		lo, hi := max(start, cursor), min(end, cursor+lines)
 		if lo >= hi {
@@ -355,8 +355,8 @@ func (m *model) bodyText(start, count int) string {
 	return out.String()
 }
 
-// sliceBodyLines 取 s 的第 from 行起的 count 行（不含行尾换行符）。
-// 两端都只在原串上移动游标，不逐行复制；不足 count 行时给到串尾。
+// sliceBodyLines returns count lines of s starting at line from (without trailing newlines).
+// Both ends only move a cursor over the original string without copying line by line; fewer than count lines yields up to the end.
 func sliceBodyLines(s string, from, count int) string {
 	if from < 0 || count <= 0 {
 		return ""
@@ -370,7 +370,7 @@ func sliceBodyLines(s string, from, count int) string {
 		pos += nl + 1
 	}
 	start := pos
-	// 走到区间最后一行的行首，再在它的换行处收尾（最后一行是串尾时没有换行）。
+	// Walk to the start of the range's last line, then stop at its newline (the last line has none when it is the string end).
 	for i := from; i < from+count-1; i++ {
 		nl := strings.IndexByte(s[pos:], '\n')
 		if nl < 0 {

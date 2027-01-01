@@ -1,16 +1,16 @@
-// Package sandbox 把一份与机制无关的权限意图（Policy）编译成两端可执行的 OS 级沙箱前缀：
-// macOS 生成 SBPL 交绝对路径 /usr/bin/sandbox-exec（seatbelt.go），Linux 走 __sandbox_exec
-// re-exec（当前为 mock，见 linux_mock.go）。设计稿：docs/sandbox-implementation-design.md。
+// Package sandbox compiles a mechanism-independent permission intent (Policy) into an OS-level sandbox prefix
+// for both platforms: on macOS it generates SBPL for /usr/bin/sandbox-exec (seatbelt.go); on Linux it re-execs
+// via __sandbox_exec (currently a mock, see linux_mock.go). Design doc: docs/sandbox-implementation-design.md.
 //
-// 三条不变量（改代码前先读）：
-//   - fail-closed：探针不过或策略编译失败一律返回 error，绝不静默降级；唯一降级闸门是
-//     [tools.sandbox] min_tier = "none"，且配置侧 SetGlobalSandbox 已 slog.Warn 留痕；
-//   - Wrap 只重写 cmd.Path / cmd.Args / cmd.Env：进程组（Setpgid）、取消（Cancel）、
-//     WaitDelay、Dir、Stdout/Stderr 一个字不动 —— 那些是既有回归闸门钉住的行为；
-//   - env 清洗独立于 enabled：关沙箱不等于要把 API key 递给 bash -c（§7.2）。
+// Three invariants (read before changing code):
+//   - fail-closed: a failing probe or a failed policy compile always returns an error, never a silent downgrade; the only
+//     downgrade gate is [tools.sandbox] min_tier = "none", and config-side SetGlobalSandbox already logs a slog.Warn;
+//   - Wrap rewrites only cmd.Path / cmd.Args / cmd.Env: process group (Setpgid), cancel (Cancel),
+//     WaitDelay, Dir, Stdout/Stderr are not touched at all — those behaviours are pinned by existing regression gates;
+//   - env scrubbing is independent of enabled: disabling the sandbox does not mean handing API keys to bash -c (§7.2).
 //
-// 本文件（policy.go）不挂构建标签：Policy 与路径表是两端共用的唯一事实源，
-// 只有平台实现（seatbelt.go / linux_mock.go）才分平台。
+// This file (policy.go) carries no build tag: Policy and the path tables are the single source of truth shared by
+// both platforms; only the platform implementations (seatbelt.go / linux_mock.go) are platform-specific.
 package sandbox
 
 import (
@@ -25,33 +25,33 @@ import (
 )
 
 const (
-	// HelperArg 是 Linux 侧 re-exec 的隐藏子命令名（main.go 的接缝认它）。
-	// 常量放在无构建标签的文件里，保证 main.go 能跨平台引用。
+	// HelperArg is the hidden subcommand name for the Linux-side re-exec (the main.go seam recognizes it).
+	// The constant lives in an untagged file so main.go can reference it on every platform.
 	HelperArg = "__sandbox_exec"
 
-	// SpecEnv 是父进程把序列化后的策略递给 helper 的环境变量名。
+	// SpecEnv is the env var name by which the parent hands the serialized policy to the helper.
 	SpecEnv = "YAGENT_SANDBOX_SPEC"
 
-	// ProfileWorkspaceWrite 是缺省画像：工作区与 tmp 可写，其余只读。
+	// ProfileWorkspaceWrite is the default profile: workspace and tmp are writable, everything else read-only.
 	ProfileWorkspaceWrite = "workspace-write"
-	// ProfileReadOnly 下写白名单为空（工作区也写不了）。
+	// ProfileReadOnly leaves the write whitelist empty (the workspace is not writable either).
 	ProfileReadOnly = "read-only"
 )
 
-// Tier 是隔离档位：TierOS 表示内核 / OS 强制策略真的生效了。
+// Tier is the isolation tier: TierOS means the kernel / OS enforced policy is actually active.
 type Tier string
 
 const (
-	// TierOS 是唯一"有边界"的档位。
+	// TierOS is the only tier that has a boundary.
 	TierOS Tier = "os"
-	// TierNone 表示没有 OS 边界 —— 只在 min_tier = "none" 时被接受。
+	// TierNone means there is no OS boundary — accepted only with min_tier = "none".
 	TierNone Tier = "none"
 )
 
-// Policy 是一份与机制无关的权限意图（§3）。
+// Policy is a mechanism-independent permission intent (§3).
 //
-// 同一份结构会被编译成两套完全不同的东西：SBPL（last-match-wins，有真 deny）与
-// Landlock（纯 allow-list，没有 deny）—— 语义差由 Normalize 的交集硬校验抹平。
+// The same struct is compiled into two very different things: SBPL (last-match-wins, with real deny) and
+// Landlock (pure allow-list, no deny) — the semantic gap is closed by Normalize's hard intersection check.
 type Policy struct {
 	Profile   string // workspace-write | read-only
 	Workspace string
@@ -61,38 +61,38 @@ type Policy struct {
 	Network   bool
 }
 
-// 缺省路径表（DefaultPolicy 的唯一事实源）。集中成包级变量的理由：两端、两种画像、
-// 以及测试都引用同一张表，散在各处就等于五份会各自漂走的副本。
+// Default path tables (the single source of truth for DefaultPolicy). Kept as package-level variables because both
+// platforms, both profiles and the tests share the same table; scattering copies would mean five copies drifting apart.
 var (
-	// 系统只读集：任何 shell 工具都要读这些。Linux 上不存在的（/System、/Library）
-	// 由 pathExists 过滤掉，不报错 —— 同一张表两端共用。
+	// System read-only set: any shell tool needs to read these. Paths missing on Linux (/System, /Library)
+	// are filtered out by pathExists without error — one table serves both platforms.
 	defaultSystemReadPaths = []string{
 		"/usr", "/bin", "/sbin", "/etc", "/lib", "/lib64", "/opt",
 		"/System", "/Library", "/private/etc",
 	}
-	// 运行时前缀：darwin 的 python3 / git 常在 /opt/homebrew，/usr/local 是另一处。
+	// Runtime prefixes: python3 / git on darwin often live in /opt/homebrew, /usr/local is the other spot.
 	defaultRuntimePrefixes = []string{"/usr/local", "/opt/homebrew"}
-	// 工具链缓存（$HOME 相对，同时进 FSRead 与 FSWrite）：go build / pip install --user /
-	// npm 要写这里。必须是精确子路径 —— 写成 $HOME 就等于把 ~/.ssh 一并放行。
+	// Toolchain caches ($HOME relative, added to both FSRead and FSWrite): go build / pip install --user /
+	// npm need to write here. Must be exact subpaths — $HOME would allow ~/.ssh through too.
 	defaultToolchainCaches = []string{
 		"go", ".cache", ".cargo", ".rustup", ".npm", ".local", ".pyenv", ".nvm",
 	}
-	// 单文件只读：git commit 要读 ~/.gitconfig（刻意不含 ~/.git-credentials）。
+	// Single read-only files: git commit needs ~/.gitconfig (deliberately not ~/.git-credentials).
 	defaultReadOnlyFiles = []string{".gitconfig"}
-	// 缺省敏感集（$HOME 相对，进 Deny）：Seatbelt 侧显式 deny，Linux 侧只能靠
-	// "不在白名单里" 表达。~/.yagent 同时装着 PTC runner 与含 API key 的配置。
+	// Default sensitive set ($HOME relative, goes into Deny): Seatbelt denies them explicitly; on Linux the only
+	// way to express it is "not in the whitelist". ~/.yagent holds both the PTC runner and the config with API keys.
 	defaultSensitivePaths = []string{
 		".ssh", ".aws", ".gnupg", ".yagent", ".netrc", ".npmrc", ".pypirc",
 		".kube", ".docker/config.json", ".config/gh",
 	}
-	// 可写临时目录：os.TempDir() 之外再放两个惯用位置（存在才加）。
+	// Writable temp dirs: two more conventional locations besides os.TempDir() (added only if they exist).
 	defaultTempWritePaths = []string{"/tmp", "/var/tmp"}
 )
 
-// DefaultPolicy 按缺省路径表构造一份 workspace-write 策略。
+// DefaultPolicy builds a workspace-write policy from the default path tables.
 //
-// 缺省集用 os.Stat 过滤不存在（这样一张表两端通用），但 Workspace 不过滤 ——
-// 调用方说的就是它，缺了 WorkingDir 该由 Normalize 报错而不是被悄悄丢掉。
+// The default sets are filtered with os.Stat (so one table works on both platforms), but Workspace is not —
+// the caller said so; a missing Workdir should be reported by Normalize, not silently dropped.
 func DefaultPolicy(workspace string) Policy {
 	home := os.Getenv("HOME")
 
@@ -122,7 +122,7 @@ func DefaultPolicy(workspace string) Policy {
 	if workspace != "" {
 		write = append(write, workspace)
 	}
-	// os.TempDir() 不过滤：进程自己在用它，它就该可写。
+	// os.TempDir() is not filtered: the process is using it, so it must be writable.
 	write = append(write, os.TempDir())
 	for _, p := range defaultTempWritePaths {
 		if pathExists(p) {
@@ -141,11 +141,11 @@ func DefaultPolicy(workspace string) Policy {
 	}
 }
 
-// Normalize 把 Policy 规范成可直接编译的形态：展开 ~ 与相对路径、去重排序、
-// 空切片归一成 nil、并对 FSRead/FSWrite 与 Deny 做交集硬校验。
+// Normalize turns Policy into a directly compilable form: expand ~ and relative paths, dedupe and sort,
+// normalize empty slices to nil, and hard-check FSRead/FSWrite against Deny.
 //
-// 顺序在这里定死而不是留给编译器各自排序：编译产物（SBPL）要求字节稳定，
-// golden 测试就是钉这一点的。
+// Order is fixed here rather than left to each compiler: the compiled artifact (SBPL) must be byte-stable,
+// which is what the golden tests pin.
 func (p *Policy) Normalize() error {
 	if strings.TrimSpace(p.Workspace) == "" {
 		return errors.New("sandbox: Policy.Workspace 为空 —— 不知道该把哪个目录放行为工作区，不猜")
@@ -165,25 +165,25 @@ func (p *Policy) Normalize() error {
 	return checkDenyIntersection(*p)
 }
 
-// PolicyForWorkspace 用缺省表 + [tools.sandbox] 拼出 run_bash 的策略。
-// 显式配置的路径在这里做存在性校验（拼错的路径必须报错，不是静默忽略）。
+// PolicyForWorkspace builds the run_bash policy from the default tables + [tools.sandbox].
+// Explicitly configured paths get an existence check here (a typo must error, not be silently ignored).
 func PolicyForWorkspace(workspace string) (Policy, error) {
 	return applySandboxConfig(DefaultPolicy(workspace), workspace)
 }
 
-// PolicyForPTC 用缺省表 + [tools.sandbox] 拼出 PTC runner 的策略。
+// PolicyForPTC builds the PTC runner policy from the default tables + [tools.sandbox].
 //
-// runnerPath 是 runner 本体（ptc.RunnerPath()）：python 要读它，所以它所在的目录必须在
-// FSRead 里 —— 生产是 ~/.yagent/bin，go test 回落到仓库的 dist/bin。传空串才退回缺省位置，
-// 因为"runner 在哪儿"只有调用方知道，policy 这边猜不到。
+// runnerPath is the runner itself (ptc.RunnerPath()): python must read it, so its directory must be in
+// FSRead — ~/.yagent/bin in production, the repo's dist/bin under go test. Pass empty to fall back to the default,
+// because only the caller knows where the runner is; policy cannot guess it.
 //
-// 与 PolicyForWorkspace 的两处本质差别：
-//   - FSWrite 重置为 workDir + os.TempDir()：runner 不该能写工作区与工具链缓存，
-//     它只需要自己的 /tmp/ptc/u<euid>/<projectID> 目录（§7.3）；
-//   - FSRead 追加 python 前缀、workDir 及其上两级 rootDir（runner 要读脚本与状态文件；
-//     测试里 rootDir 会被重定向到 TempDir，所以不能硬编码 /tmp/ptc）、以及 runner 所在目录。
-//     刻意不含 ~/.yagent/config —— API key 在那里，而 Deny 的 ~/.yagent 只 deny 写，
-//     读靠"不在 FSRead 白名单里"。
+// Two essential differences from PolicyForWorkspace:
+//   - FSWrite is reset to workDir + os.TempDir(): the runner must not write the workspace or toolchain caches;
+//     it only needs its own /tmp/ptc/u<euid>/<projectID> directory (§7.3);
+//   - FSRead adds the python prefix, workDir and rootDir two levels up (the runner reads scripts and state files;
+//     tests redirect rootDir to TempDir, so /tmp/ptc cannot be hardcoded), plus the runner's directory.
+//     Deliberately excludes ~/.yagent/config — API keys live there, and Deny's ~/.yagent only denies writes;
+//     reads are protected by "not in the FSRead whitelist".
 func PolicyForPTC(workspace, pythonPath, workDir, runnerPath string) (Policy, error) {
 	if strings.TrimSpace(pythonPath) == "" || strings.TrimSpace(workDir) == "" {
 		return Policy{}, fmt.Errorf("sandbox: PolicyForPTC 需要 pythonPath 与 workDir（当前 pythonPath=%q workDir=%q）", pythonPath, workDir)
@@ -201,7 +201,7 @@ func PolicyForPTC(workspace, pythonPath, workDir, runnerPath string) (Policy, er
 		}
 	}
 	pol.FSRead = append(pol.FSRead, workDir)
-	// workDir = <rootDir>/u<euid>/<projectID>，上两级即 rootDir。
+	// workDir = <rootDir>/u<euid>/<projectID>, so two levels up is rootDir.
 	if rootDir := filepath.Dir(filepath.Dir(filepath.Clean(workDir))); pathExists(rootDir) {
 		pol.FSRead = append(pol.FSRead, rootDir)
 	}
@@ -209,15 +209,15 @@ func PolicyForPTC(workspace, pythonPath, workDir, runnerPath string) (Policy, er
 	return applySandboxConfig(pol, workspace)
 }
 
-// applySandboxConfig 把 [tools.sandbox] 的显式配置叠到已构造好的缺省策略上：
-// 按 profile 归零 FSWrite、追加三组显式路径（做存在性校验）、赋值 Network、最后 Normalize。
+// applySandboxConfig overlays the explicit [tools.sandbox] config onto the constructed default policy:
+// zero FSWrite per profile, append the three explicit path groups (with existence checks), set Network, then Normalize.
 func applySandboxConfig(pol Policy, workspace string) (Policy, error) {
 	g := config.GlobalSandbox()
 	pol.Profile = g.Profile
 	if g.Profile == config.SandboxProfileReadOnly {
 		pol.FSWrite = nil
 	}
-	// 显式路径即便在 read-only 下也追加：用户写下来的就是他要的。
+	// Explicit paths are appended even under read-only: what the user wrote is what they want.
 	read, err := expandExplicitPaths("extra_read_paths", g.ExtraReadPaths, workspace)
 	if err != nil {
 		return Policy{}, err
@@ -244,8 +244,8 @@ func applySandboxConfig(pol Policy, workspace string) (Policy, error) {
 	return pol, nil
 }
 
-// expandExplicitPaths 展开并校验用户显式写的路径。缺省集可以跳过不存在的路径，
-// 但显式写的路径拼错必须报错 —— 否则用户以为自己放行了某处，实际什么都没放行。
+// expandExplicitPaths expands and validates user-written paths. The default set may skip missing paths,
+// but a typo in an explicit path must error — otherwise the user thinks something is allowed when nothing is.
 func expandExplicitPaths(key string, in []string, workspace string) ([]string, error) {
 	if len(in) == 0 {
 		return nil, nil
@@ -264,7 +264,7 @@ func expandExplicitPaths(key string, in []string, workspace string) ([]string, e
 	return out, nil
 }
 
-// normalizePolicyPaths 逐项展开 + 去重 + 排序；空结果归一成 nil。
+// normalizePolicyPaths expands each item, dedupes and sorts; an empty result becomes nil.
 func normalizePolicyPaths(field, workspace string, in []string) ([]string, error) {
 	if len(in) == 0 {
 		return nil, nil
@@ -286,8 +286,8 @@ func normalizePolicyPaths(field, workspace string, in []string) ([]string, error
 	return out, nil
 }
 
-// expandPolicyPath 展开 ~（取 $HOME，不查 passwd 数据库：策略该跟随当前进程的 HOME，
-// 否则测试重定向 HOME 就失效）与相对路径（按 Workspace 解析），最后 Clean。
+// expandPolicyPath expands ~ (using $HOME, not the passwd database: the policy follows the process's HOME,
+// otherwise a test redirecting HOME would not work) and relative paths (resolved against Workspace), then cleans.
 func expandPolicyPath(raw, workspace string) (string, error) {
 	p := strings.TrimSpace(raw)
 	if p == "" {
@@ -306,12 +306,12 @@ func expandPolicyPath(raw, workspace string) (string, error) {
 	return filepath.Clean(p), nil
 }
 
-// checkDenyIntersection 只做**精确相等**的硬校验：Deny 里的路径不得同时出现在
-// FSRead / FSWrite 里（那是一条自相矛盾的策略，两端行为还不一样 —— Seatbelt 上
-// deny 赢、Landlock 上 allow 赢）。
+// checkDenyIntersection only hard-checks exact equality: a path in Deny must not also appear in
+// FSRead / FSWrite (that policy contradicts itself, and the two platforms disagree — on Seatbelt
+// deny wins, on Landlock allow wins).
 //
-// 刻意不做父/子包含判断：PTC 的 FSRead 含 ~/.yagent/bin 而 Deny 含 ~/.yagent 是
-// 合法且必要的组合（runner 要读，但不能写整个 ~/.yagent）。
+// Parent/child containment is deliberately not checked: PTC's FSRead contains ~/.yagent/bin while Deny contains ~/.yagent,
+// which is valid and necessary (the runner may read but must not write all of ~/.yagent).
 func checkDenyIntersection(p Policy) error {
 	deny := make(map[string]bool, len(p.Deny))
 	for _, d := range p.Deny {
@@ -330,7 +330,7 @@ func checkDenyIntersection(p Policy) error {
 	return nil
 }
 
-// pathExists 是缺省路径表的过滤器：不存在就跳过，不报错。
+// pathExists filters the default path tables: skip what does not exist without error.
 func pathExists(p string) bool {
 	if p == "" {
 		return false
@@ -339,7 +339,7 @@ func pathExists(p string) bool {
 	return err == nil
 }
 
-// homeJoin 拼 $HOME 相对路径；HOME 为空时返回 ""（调用方的 pathExists 会拒掉它）。
+// homeJoin joins a $HOME-relative path; returns "" when HOME is empty (the caller's pathExists rejects it).
 func homeJoin(home, rel string) string {
 	if home == "" {
 		return ""
@@ -347,7 +347,7 @@ func homeJoin(home, rel string) string {
 	return filepath.Join(home, rel)
 }
 
-// existingHomePaths 返回 $HOME 下真实存在的那些相对路径（绝对化后的）。
+// existingHomePaths returns those $HOME-relative paths that really exist (absolute).
 func existingHomePaths(home string, rels []string) []string {
 	if home == "" {
 		return nil

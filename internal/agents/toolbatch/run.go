@@ -9,61 +9,61 @@ import (
 	"yagent/internal/supervise"
 )
 
-// Hooks 是一段调度上的两个回调，区别只在"何时"与"哪个线程"：
+// Hooks is a pair of scheduling callbacks, differing only in "when" and "on which thread":
 //
-//   - OnCommit   有序：每个元素恰好一次，父线程单线程、按 seg.Indices 原索引序
-//     （tool 消息必须与 tool_calls 顺序一一配对，所以顺序不能由完成时刻决定）。
-//   - OnItemDone 即时：每个元素恰好一次，元素一算完就在**该元素自己的 goroutine**
-//     上调用，不保证顺序、也不等兄弟元素 —— 上层用它立刻发"某元素已完成"的事件。
+//   - OnCommit   ordered: exactly once per element, from the parent thread, in seg.Indices order
+//     (tool messages must pair 1:1 with tool_calls order, so order cannot be decided by completion time).
+//   - OnItemDone immediate: exactly once per element, called on that element's own goroutine right after it
+//     finishes, with no ordering guarantee and not waiting for siblings — the upper layer uses it to emit a "done" event at once.
 //
-// 同一元素上 OnItemDone 先于 OnCommit（就绪信号在两者之间置位）。panic 被
-// guardedExec 折成 T 零值后两个回调照常触发，所以 OnItemDone **不是**成功信号；
-// 需要区分成败的调用方应在自己的 exec 闭包里 recover 并格式化（见 planner_delegate）。
+// For the same element OnItemDone precedes OnCommit (the ready signal is set between them). A panic is folded by
+// guardedExec into the zero value of T and both callbacks still fire, so OnItemDone is NOT a success signal;
+// callers that must distinguish success should recover and format inside their own exec closure (see planner_delegate).
 //
-// 两个字段都可为 nil：nil 的 OnCommit 表示"只执行不提交"，nil 的 OnItemDone
-// 表示"不需要即时通知"。
+// Both fields may be nil: a nil OnCommit means "execute only, no commit"; a nil OnItemDone
+// means "no immediate notification needed".
 type Hooks[T any] struct {
 	OnCommit   func(i int, res T)
 	OnItemDone func(i int, res T)
 }
 
-// Run 是 RunWithHooks 的无即时通知简写（等价于只填 OnCommit）。
-// 语义、时序、panic 防守全部继承，实现只在 RunWithHooks 一处。
+// Run is the short form of RunWithHooks without immediate notification (equivalent to setting only OnCommit).
+// Semantics, ordering and panic defense are all inherited; the implementation exists only in RunWithHooks.
 func Run[T any](ctx context.Context, seg Segment, parallel int,
 	exec func(ctx context.Context, i int) T,
 	onCommit func(i int, res T)) {
 	RunWithHooks(ctx, seg, parallel, exec, Hooks[T]{OnCommit: onCommit})
 }
 
-// RunWithHooks 按给定 Segment 调度执行，并把每个元素送回两个回调（语义见 Hooks）：
+// RunWithHooks schedules a Segment and reports each element to the two callbacks (semantics in Hooks):
 //
-//   - 串行段（Parallel=false）或单元素并行段或并行度 ≤1：
-//     走无 goroutine 的串行快路径 —— 逐元素 SyncExec + OnItemDone + OnCommit，
-//     与"调用方自己 for 循环串行执行"的行为与事件顺序完全一致；
-//   - 多元素并行段：组内并发执行（channel 信号量限流 parallel），每 goroutine 只写
-//     自己的结果槽（预分配 []T，免锁），算完**立刻**触发 OnItemDone，然后关闭自己的
-//     就绪信号 ready[slot]；父线程按 seg.Indices（=原索引序）逐个等 ready[slot] 并
-//     OnCommit —— 前序元素一完成就立刻提交。
+//   - serial segment (Parallel=false), a single-element parallel segment, or parallelism <= 1:
+//     take the goroutine-free serial fast path — per element SyncExec + OnItemDone + OnCommit,
+//     identical in behaviour and event order to a plain for loop in the caller;
+//   - multi-element parallel segment: run concurrently within the group (channel semaphore caps it at `parallel`); each goroutine writes only
+//     its own result slot (preallocated []T, lock-free), fires OnItemDone immediately when done, then closes its own
+//     ready[slot]; the parent thread waits ready[slot] in seg.Indices (original index) order and calls
+//     OnCommit — an earlier element commits as soon as it is done.
 //
-// 为什么不再拿 WaitGroup join 当提交门（上一版的语义）：join 是一把整组共享的门，
-// 组里最慢的那个兄弟会把所有已完成的元素一起扣住 —— 一个快元素配一个数分钟的
-// delegate_*，快元素的 tool 消息、rollout 与 tool_call_result 全都要等慢元素返回
-// 才落账，现场表现是 rollout 长时间零新行、界面一片静止。现在提交顺序仍确定
-// （原索引序、父线程单线程、回调方的线程安全前提不变），但等待被拆成每个元素
-// 各自的一格信号：慢兄弟只挡它自己。
+// Why the WaitGroup join is no longer the commit gate (the previous version): join is one gate shared by the whole
+// group, and the slowest sibling held back every finished element — a fast element paired with a minutes-long
+// delegate_* had its tool message, rollout and tool_call_result all wait for the slow sibling before landing,
+// which looked like a rollout with no new lines and a frozen UI. Now the commit order is still deterministic
+// (original index order, single parent thread, the callback thread-safety assumption unchanged), but waiting is split
+// into one signal per element: a slow sibling blocks only itself.
 //
-// ctx 传播：exec 收到的即传入的父 ctx；单个元素的失败/取消不影响兄弟元素，
-// 不做元素间共享 cancel（元素 per-call ctx 由调用方在 exec 闭包内自行派生）。
-// 父 ctx 取消时传播到所有在飞工具；信号量排队中尚未启动的调用也会照常启动
-// （以已取消 ctx 调用 exec）并正常走 commit —— 保证"每个元素必有对应产物"。
+// ctx propagation: exec receives the incoming parent ctx; one element's failure/cancel does not affect siblings,
+// and there is no shared cancel between elements (per-call ctx is derived by the caller inside the exec closure).
+// Cancelling the parent ctx propagates to all in-flight tools; calls still queued on the semaphore also start as usual
+// (invoking exec with the cancelled ctx) and commit normally — ensuring "every element has its artifact".
 //
-// panic 防守（相对纯串行行为的有意变化）：exec 的 panic 在 goroutine 内被
-// recover 并 slog 记录堆栈，转化为该元素的失败（T 零值），兄弟元素不受影响。
-// 业务侧如需展示 panic 文案，应在自身 exec 闭包内用具名返回值 recover 并
-// 格式化（两道防线：本层兜底防进程崩溃，业务层负责用户可见格式）。
+// Panic defense (a deliberate change from pure serial behaviour): a panic in exec is recovered inside the goroutine
+// and the stack logged via slog, turning into a failure of that element (zero value of T) with siblings unaffected.
+// If the business layer must show the panic message, it should recover with a named return in its own exec closure and
+// format it (two lines of defense: this layer prevents a process crash, the business layer owns the user-visible text).
 //
-// maxParallel ≤0 视为并行度 1；=1 时严格串行（kill-switch 语义，事件顺序
-// 与串行时代完全一致）。
+// maxParallel <= 0 is treated as 1; =1 means strictly serial (kill-switch semantics; event order
+// is identical to the serial era).
 func RunWithHooks[T any](ctx context.Context, seg Segment, parallel int,
 	exec func(ctx context.Context, i int) T,
 	hooks Hooks[T]) {
@@ -75,9 +75,9 @@ func RunWithHooks[T any](ctx context.Context, seg Segment, parallel int,
 		parallel = 1
 	}
 
-	// 串行快路径：非并行段（原位元素）、组大小 1、并行度 1（kill-switch）。
-	// 无 goroutine，逐元素 exec + 通知 + commit，事件顺序与逐元素串行完全一致。
-	// 通知照发：上层（如委派完成事件）不该因为元素落在串行段就少收一条。
+	// Serial fast path: non-parallel segment (in-place elements), group size 1, parallelism 1 (kill-switch).
+	// No goroutines; per element exec + notify + commit, event order identical to element-by-element serial.
+	// Notification still fires: the upper layer (e.g. the delegation-done event) should not lose one because an element landed in a serial segment.
 	if !seg.Parallel || len(seg.Indices) == 1 || parallel == 1 {
 		for _, i := range seg.Indices {
 			res := guardedExec(ctx, i, exec)
@@ -91,10 +91,10 @@ func RunWithHooks[T any](ctx context.Context, seg Segment, parallel int,
 		return
 	}
 
-	// 并发路径：结果槽预分配，每 goroutine 只写自己下标（免锁）。
+	// Concurrent path: result slots preallocated, each goroutine writes only its own index (lock-free).
 	results := make([]T, len(seg.Indices))
-	// ready[slot] 是本版的提交门：该元素的 exec 结果与 OnItemDone 都已完成才关闭。
-	// 父线程按 slot 升序逐个等它 —— 门从"整组一把"细化成"每个元素一格"。
+	// ready[slot] is the commit gate of this version: it closes once the element's exec result and OnItemDone are both done.
+	// The parent thread waits on it in ascending slot order — the gate went from "one for the group" to "one cell per element".
 	ready := make([]chan struct{}, len(seg.Indices))
 	for slot := range ready {
 		ready[slot] = make(chan struct{})
@@ -102,31 +102,31 @@ func RunWithHooks[T any](ctx context.Context, seg Segment, parallel int,
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, parallel)
 
-	// WaitGroup 留着、不交给 supervise.Drain：这一批的每个槽位都必须真的算完才能 commit，
-	// 而 Drain 是有预算的 —— 预算用尽就会把零值结果提交进对话（把"超时"伪装成"工具返回空"）。
-	// 域在这里只负责两件事：给每条元素一个出现在退出报告里的名字，和一层 recover 兜底。
-	// 本版里 wg 已经**不是**提交门（门是 ready[slot]），只作末尾的收尾保险 ——
-	// 走到那里时所有槽位都已被消费完，Wait 只是一句"goroutine 都退干净了"的确认。
+	// The WaitGroup is kept and not handed to supervise.Drain: every slot of this batch must really be computed before commit,
+	// while Drain has a budget — exhausting it would commit zero-value results into the conversation (disguising a timeout as an empty tool result).
+	// The domain only does two things here: give each element a name that shows up in the exit report, and one layer of recover.
+	// In this version wg is no longer the commit gate (ready[slot] is); it is only an end-of-function safeguard —
+	// by then every slot has been consumed, so Wait merely confirms that all goroutines have exited.
 	grp := supervise.From(ctx)
-	// 执行用的必须是**传入的** ctx，而不是域的 ctx：域是创建时刻抓的那份祖先 ctx，
-	// 看不到这里派生出来的超时/取消（取消只往下传）。误用域 ctx 的表现不是崩溃，
-	// 是"用户取消了，工具还在跑" —— 所以单测专门钉这一条。
+	// Execution must use the incoming ctx, not the domain ctx: the domain is the ancestor ctx captured at creation
+	// and cannot see timeouts/cancels derived here (cancel only propagates down). Misusing the domain ctx does not crash,
+	// it shows up as "the user cancelled but the tool keeps running" — which is why a unit test pins this.
 	batchCtx := ctx
 
 	for slot, i := range seg.Indices {
 		wg.Add(1)
 		grp.Go("toolbatch/item", func(context.Context) {
 			defer wg.Done()
-			// 就绪信号挂 defer：OnItemDone 若 panic（supervise.Go 会 recover 并记账），
-			// 不 close 就会让父线程永久卡在 <-ready[slot] 上 —— 卡死比少一条通知严重。
+			// The ready signal is deferred: if OnItemDone panics (supervise.Go recovers and records it), failing to
+			// close would leave the parent thread blocked forever on <-ready[slot] — a hang is worse than one missed notification.
 			defer close(ready[slot])
-			// 信号量在 per-call ctx 创建之前获取（设计定稿）。
-			// 父 ctx 已取消时不阻塞等待信号量，也【不】执行释放（acquired
-			// 标志保证从未获取的 goroutine 不做 `<-sem` 接收，否则会与其他
-			// 释放方的接收竞争、令 WaitGroup 永久无法 Done 而死锁）：
-			// 直接以已取消 ctx 启动调用，由业务 exec 产出错误结果并照常
-			// commit —— 与串行现状一致（每个 tool_call 都有对应 tool 消息），
-			// 只是本就取消、立即失败。
+			// The semaphore is acquired before the per-call ctx is created (frozen design).
+			// When the parent ctx is already cancelled, do not block on the semaphore and do NOT release (the acquired
+			// flag ensures a goroutine that never acquired does not do `<-sem`, otherwise it would race with other
+			// releasers and the WaitGroup could never reach Done, deadlocking):
+			// start the call with the cancelled ctx instead, let the business exec produce an error result and commit as usual
+			// — same as the serial behaviour (every tool_call gets a tool message),
+			// just already cancelled and failing immediately.
 			acquired := false
 			select {
 			case sem <- struct{}{}:
@@ -139,18 +139,18 @@ func RunWithHooks[T any](ctx context.Context, seg Segment, parallel int,
 			res := guardedExec(batchCtx, i, exec)
 			results[slot] = res
 
-			// 完成即通知：不等兄弟、不要求顺序、在元素自己的 goroutine 上。
-			// 放在 close(ready[slot]) 之前是有意的 —— 同一元素上 OnItemDone
-			// 一定先于 OnCommit，上层不用为"通知和落账谁先"做竞态防守。
+			// Notify on completion: no waiting for siblings, no ordering, on the element's own goroutine.
+			// Deliberately placed before close(ready[slot]) — for the same element OnItemDone
+			// always precedes OnCommit, so the upper layer need not race-guard "notification vs. commit".
 			if hooks.OnItemDone != nil {
 				hooks.OnItemDone(i, res)
 			}
 		})
 	}
 
-	// 有序游标提交（父线程单线程）：按原索引序逐个等就绪，前序一完成就立刻提交，
-	// 不再被慢兄弟挡住。后序元素若先完成，它的 OnItemDone 已经发出（不阻塞），
-	// 只是 commit 仍按序等前面的元素 —— tool 消息与 tool_calls 的顺序配对不能破。
+	// Ordered cursor commit (single parent thread): wait for each element in original index order and commit as soon as
+	// the earlier one is done, no longer blocked by a slow sibling. A later element that finishes first has already sent its
+	// OnItemDone (non-blocking); its commit still waits for earlier elements — the tool message/tool_calls pairing must hold.
 	for slot, i := range seg.Indices {
 		<-ready[slot]
 		if hooks.OnCommit != nil {
@@ -158,14 +158,14 @@ func RunWithHooks[T any](ctx context.Context, seg Segment, parallel int,
 		}
 	}
 
-	// 收尾保险：此时全部槽位已就绪并已提交，Wait 不会有实质等待。
+	// End-of-function safeguard: every slot is ready and committed by now, so Wait will not really block.
 	wg.Wait()
 }
 
-// guardedExec 单元素执行 + panic 兜底 recover。
-// 正常路径零开销差异（一次 defer）；panic 路径返回 T 零值并记录堆栈，
-// 保证：① goroutine 不崩溃整个进程；② WaitGroup 计数正常 Done；
-// ③ 兄弟元素照常执行与 commit。
+// guardedExec runs one element with a panic-recover fallback.
+// The normal path adds only one defer; on panic it returns the zero value of T and logs the stack,
+// guaranteeing: (1) the goroutine does not crash the process; (2) the WaitGroup count reaches Done;
+// (3) siblings keep executing and committing.
 func guardedExec[T any](ctx context.Context, i int, exec func(context.Context, int) T) (res T) {
 	defer func() {
 		if r := recover(); r != nil {

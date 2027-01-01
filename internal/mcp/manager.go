@@ -12,58 +12,58 @@ import (
 	"yagent/internal/supervise"
 )
 
-// 包级变量是测试的 seam：重连类测试不许 sleep 真实退避（根 AGENTS.md §8.3）。
+// Package-level variable is a test seam: reconnect tests must not sleep real backoff (root AGENTS.md §8.3).
 var reconnectBackoffBase = 5 * time.Second
 
 const (
-	// maxReconnectBackoff 是退避上限：再长就等于放弃，只是状态看起来还在重试。
+	// maxReconnectBackoff is the backoff cap: waiting longer is giving up while still looking like retrying.
 	maxReconnectBackoff = 5 * time.Minute
-	// 只在装配层（config）与这里各有一份：config 的模板承诺与这里的兜底必须同值。
+	// Exists in both the assembly layer (config) and here: the config template promise and this fallback must match.
 	defaultStartupTimeout = 30 * time.Second
 	defaultMaxReconnects  = 3
 	defaultMaxTools       = 40
 )
 
-// Manager 自己不读 config、不读环境变量：这些值由装配层算好传进来（与 internal/blueprint 同一个决定）。
+// The Manager reads no config and no env vars: they are computed by the assembly layer and passed in (same decision as internal/blueprint).
 type ServerConfig struct {
 	Name    string
 	Command string
 	Args    []string
 	Env     map[string]string
-	// WorkingDir 是子进程的工作目录（"" = 继承当前进程）。
+	// WorkingDir is the child process working directory ("" = inherit the current process).
 	WorkingDir string
-	// RequestTimeout 是单条 JSON-RPC 请求的 deadline；<=0 由 NewMCPClient 兜底 30s。
+	// RequestTimeout is the deadline for a single JSON-RPC request; <=0 lets NewMCPClient fall back to 30s.
 	RequestTimeout time.Duration
-	// ReadyTimeout 是**单次** initialize 握手的 deadline；<=0 用 ManagerOptions.ReadyTimeout
-	// （再缺省 = NewMCPClient 的 120s）。发现阶段的实际等待上界是 client 的 HandshakeBudget。
+	// ReadyTimeout is the deadline of a single initialize handshake; <=0 uses ManagerOptions.ReadyTimeout
+	// (default = NewMCPClient's 120s). The discovery phase waits up to the client's HandshakeBudget.
 	ReadyTimeout time.Duration
-	// Enabled=false 的 server 不进任何面，状态行写明 disabled by config。
+	// A server with Enabled=false enters no surface at all; the status line says disabled by config.
 	Enabled bool
 
-	// AllowWrite 决定写类工具是否注册（默认 false：写类不进任何画像）。
+	// AllowWrite decides whether write tools are registered (default false: writes enter no profile).
 	AllowWrite bool
-	// ReadOnly 是"虽然没有 annotations 但确实只读"的显式名单。
+	// ReadOnly is the explicit list of tools that are read-only even without annotations.
 	ReadOnly []string
-	// Tools 非空时是白名单；Exclude 是黑名单；MaxTools 是单 server 的工具上限。
+	// Tools is a whitelist when non-empty; Exclude is a blacklist; MaxTools is the per-server tool cap.
 	Tools    []string
 	Exclude  []string
 	MaxTools int
-	// Curated 是"已由 Go 手写桥接、动态注册时要排除"的服务端工具名。
+	// Curated is the server tool names already hand-bridged in Go and excluded from dynamic registration.
 	Curated map[string]bool
 }
 
 type ServerState int
 
 const (
-	// StateDisabled：配置里 enabled=false，不启动。
+	// StateDisabled: enabled=false in config, not started.
 	StateDisabled ServerState = iota
-	// StateStarting：进程已起，initialize / tools/list 还没完成。
+	// StateStarting: process started, initialize / tools/list not finished yet.
 	StateStarting
-	// StateReady：进程活着且拿到了工具清单。
+	// StateReady: process alive and the tool list is fetched.
 	StateReady
-	// StateDegraded：进程活着但 tools/list 返回 0 个工具；与 ready 分开是为了在状态行里可辨（否则看起来像"这个 server 没有工具"）。
+	// StateDegraded: process alive but tools/list returned 0 tools; kept separate from ready so the status line can tell (otherwise it looks like "this server has no tools").
 	StateDegraded
-	// StateOffline：进程不在，正在重连（或重连次数用尽）。
+	// StateOffline: process gone, reconnecting (or reconnect attempts exhausted).
 	StateOffline
 )
 
@@ -82,10 +82,10 @@ func (s ServerState) String() string {
 	}
 }
 
-// starting 不算：把还没发生的事报成 "ready — 0 tools" 是让状态行说谎，而状态行是用户唯一能看到的解释。
+// starting does not count: reporting something that has not happened as "ready — 0 tools" makes the status line lie, and the status line is the only explanation the user sees.
 func (s ServerState) CountsTools() bool { return s == StateReady || s == StateDegraded }
 
-// StatusLines/面板/事件都从它渲染，不许在别处再拼一份格式（一个字符串三处出口，根 AGENTS.md §6.4）。
+// StatusLines, the panel and events all render from it; no second format may be built elsewhere (one string, three exits, root AGENTS.md §6.4).
 type ServerHealth struct {
 	Name         string
 	State        ServerState
@@ -97,26 +97,26 @@ type ServerHealth struct {
 	Instructions string
 }
 
-// 归属包在这里而不是塞进 DiscoveredTool：后者是 tools/list 的线上形状，加字段就是撒谎。
+// Ownership wraps it here rather than inside DiscoveredTool: the latter is the wire shape of tools/list, and adding fields would be lying.
 type ServerTool struct {
 	Server string
 	Tool   DiscoveredTool
 }
 
 type ManagerOptions struct {
-	// StartupTimeout 是发现阶段（tools/list）的上界，不是启动阻塞时间：Start 只 spawn，发现在后台。
+	// StartupTimeout is the bound for discovery (tools/list), not a blocking startup time: Start only spawns, discovery runs in the background.
 	StartupTimeout time.Duration
-	// ReadyTimeout 是**单次** initialize 握手的预算（默认 120s，见 defaultMCPReadyTimeout）：
-	// 它被传给每个没单独配置的 server，而发现阶段等的上界是 client 的 HandshakeBudget
-	// （attempts × 本值 + 退避），所以两者不会互相错配。
+	// ReadyTimeout is the budget of a single initialize handshake (default 120s, see defaultMCPReadyTimeout):
+	// it is passed to every server without its own setting, and the discovery bound is the client's HandshakeBudget
+	// (attempts x this value + backoff), so the two cannot mismatch.
 	ReadyTimeout     time.Duration
 	ReconnectBackoff time.Duration
 	MaxReconnects    int
-	// StatusMaxLines 是状态账允许的行数，超出合并成一行 "+N more servers"；0 = 不限。
+	// StatusMaxLines is how many lines the status ledger allows; the rest merge into "+N more servers"; 0 = unlimited.
 	StatusMaxLines int
-	// 回调在锁外调用且不得阻塞 —— 它跑在状态迁移的那条 goroutine 上。
+	// The callback is invoked outside the lock and must not block — it runs on the goroutine doing the state transition.
 	OnStatusChange func(ServerHealth)
-	// 工具集真的变了（含重连后重新发现）才调用；装配层据此让 BuildExternalSpecs 的缓存失效。
+	// Called only when the tool set really changed (including rediscovery after reconnect); the assembly layer uses it to invalidate the BuildExternalSpecs cache.
 	OnToolsChanged func()
 }
 
@@ -125,8 +125,8 @@ func (o ManagerOptions) withDefaults() ManagerOptions {
 		o.StartupTimeout = defaultStartupTimeout
 	}
 	if o.ReadyTimeout <= 0 {
-		// 单次握手的预算归 client 所有（同一个常量），Manager 只负责把它传给
-		// 每个没单独配置的 server，并等满 client 的 HandshakeBudget（含重试）。
+		// The single-handshake budget belongs to the client (same constant); the Manager only passes it to
+		// each server without its own value and waits the client's full HandshakeBudget (including retries).
 		o.ReadyTimeout = defaultMCPReadyTimeout
 	}
 	if o.ReconnectBackoff <= 0 {
@@ -138,7 +138,7 @@ func (o ManagerOptions) withDefaults() ManagerOptions {
 	return o
 }
 
-// serverEntry 是一个 server 的可变状态。所有字段都由 Manager.mu 保护。
+// serverEntry is one server's mutable state. All fields are protected by Manager.mu.
 type serverEntry struct {
 	cfg   ServerConfig
 	state ServerState
@@ -150,11 +150,11 @@ type serverEntry struct {
 
 	attempt      int
 	reconnecting bool
-	// stopped 表示 Manager 已关闭，重连循环必须退出。
+	// stopped means the Manager is closed and the reconnect loop must exit.
 	stopped bool
 }
 
-// 不 import toolspec/tools：只吐 DiscoveredTool 这种纯数据，如何处理由装配层决定。
+// No toolspec/tools import: only pure data like DiscoveredTool is emitted; the assembly layer decides what to do with it.
 type Manager struct {
 	mu      sync.RWMutex
 	servers map[string]*serverEntry
@@ -165,7 +165,7 @@ type Manager struct {
 	cancel context.CancelFunc
 	grp    *supervise.Group
 
-	// 每次快照变化就关闭它并换一只新的；WaitForReady 靠它等待，不用 sleep 轮询。
+	// Closed and replaced on every snapshot change; WaitForReady waits on it instead of polling with sleep.
 	changed   chan struct{}
 	startOnce sync.Once
 	closeOnce sync.Once
@@ -188,13 +188,13 @@ func NewManager(cfgs []ServerConfig, opts ManagerOptions) *Manager {
 		if !cfg.Enabled {
 			state = StateDisabled
 		}
-		// 重名由 config.validate 拒收，这里不重复校验（同名 map 写入会静默覆盖两份配置）。
+		// Duplicate names are rejected by config.validate; not re-checked here (a same-name map write would silently overwrite one config).
 		m.servers[cfg.Name] = &serverEntry{cfg: cfg, state: state, attempt: 0}
 	}
 	return m
 }
 
-// 只同步 spawn、发现丢后台是硬要求：app.Init 在 Start 返回后立刻 Client("codeseek")（手写桥捕获那个指针，晚一步就是永久 nil），而 initialize 可能几分钟。
+// Synchronous spawn only and discovery in the background is a hard requirement: app.Init calls Client("codeseek") right after Start returns (the hand-written bridge captures that pointer, one step late is permanently nil), while initialize may take minutes.
 func (m *Manager) Start(ctx context.Context) error {
 	m.startOnce.Do(func() {
 		m.mu.RLock()
@@ -245,7 +245,7 @@ func (m *Manager) spawn(name string) bool {
 
 func (m *Manager) newClient(name string) *MCPClient {
 	cfg := m.configOf(name)
-	// 单个 server 可以有自己的握手预算（[codeseek].ready_timeout）；没写就用 Manager 的缺省。
+	// A single server may have its own handshake budget ([codeseek].ready_timeout); otherwise the Manager default is used.
 	readyTimeout := cfg.ReadyTimeout
 	if readyTimeout <= 0 {
 		readyTimeout = m.opts.ReadyTimeout
@@ -271,16 +271,16 @@ func (m *Manager) configOf(name string) ServerConfig {
 	return ServerConfig{}
 }
 
-// 三条出口：进程已死 → offline+重连；进程活着但 tools/list 失败 → degraded（不重开：能 tools/call 却不实现 tools/list 的 server 值得保留）；成功 → ready。
+// Three exits: process dead -> offline + reconnect; process alive but tools/list failed -> degraded (no restart: a server that can tools/call without tools/list is worth keeping); success -> ready.
 func (m *Manager) discover(name string, client *MCPClient) {
-	// 上界必须是 client 自己的握手预算（含原地重试与退避），不是单次 ReadyTimeout：
-	// 等得比它短，就会在重试**进行中**放弃等待 —— 握手最终成功了也没人去调 tools/list，
-	// 状态行从此永久停在 starting。
+	// The bound must be the client's own handshake budget (including in-place retries and backoff), not a single ReadyTimeout:
+	// waiting shorter would give up while a retry is in progress — the handshake would eventually succeed but nobody would call tools/list,
+	// and the status line would stay at starting forever.
 	readyCtx, cancelReady := context.WithTimeout(m.ctx, client.HandshakeBudget())
 	defer cancelReady()
 	if err := client.WaitForReady(readyCtx); err != nil {
 		if client.IsAlive() {
-			// 留在 starting 而不是判死：重开会把一次慢索引变成 N 次慢索引。
+			// Stay at starting rather than declare it dead: restarting turns one slow index into N slow indexes.
 			m.logger.Warn("mcp server still initializing", "server", name, "error", err)
 			return
 		}
@@ -304,7 +304,7 @@ func (m *Manager) discover(name string, client *MCPClient) {
 	m.markConnected(name, client, tools, instructions)
 }
 
-// 没有内部超时，上界就是调用方的 ctx（装配路径不等它，见 Start）：连不上不是 Manager 的错误，状态行与 Skipped 账目才是它的出口。
+// No internal timeout; the bound is the caller's ctx (the assembly path does not wait, see Start): failing to connect is not a Manager error — the status line and Skipped ledger are its exit.
 func (m *Manager) WaitForReady(ctx context.Context) error {
 	timeoutCtx := ctx
 
@@ -341,7 +341,7 @@ func (m *Manager) WaitForReady(ctx context.Context) error {
 	}
 }
 
-// nil = 没有这个 server，或它当前没有活着的客户端（供 codeseek 手写桥复用）。
+// nil = no such server, or it has no live client right now (reused by the codeseek hand-written bridge).
 func (m *Manager) Client(name string) *MCPClient {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -351,7 +351,7 @@ func (m *Manager) Client(name string) *MCPClient {
 	return nil
 }
 
-// 按 server 名、再按工具名排序：确定性是缓存与 golden 的前提。
+// Sorted by server name, then tool name: determinism is a precondition for caches and goldens.
 func (m *Manager) DiscoveredTools() []ServerTool {
 	m.refreshStates()
 
@@ -375,7 +375,7 @@ func (m *Manager) DiscoveredTools() []ServerTool {
 	return out
 }
 
-// server 名或工具名写错都返回错误 —— 静默落到别的 server 是这里最坏的失效形状。
+// A wrong server or tool name returns an error — silently landing on another server is the worst failure shape here.
 func (m *Manager) Call(ctx context.Context, server, tool string, args map[string]interface{}) (*ToolCallResult, error) {
 	m.mu.RLock()
 	entry, ok := m.servers[server]
@@ -400,13 +400,13 @@ func (m *Manager) Call(ctx context.Context, server, tool string, args map[string
 
 	result, err := client.CallTool(ctx, tool, args)
 	if err != nil && !client.IsAlive() {
-		// 进程没了：立刻转 offline 并开始重连，别让下一次调用再撞一次死管道。
+		// The process is gone: switch to offline and start reconnecting at once, so the next call does not hit a dead pipe again.
 		m.markOffline(server, "process exited")
 	}
 	return result, err
 }
 
-// Status 返回一个 server 的状态快照（未知名字返回 StateDisabled + 原因）。
+// Status returns a status snapshot for one server (an unknown name returns StateDisabled plus a reason).
 func (m *Manager) Status(name string) ServerHealth {
 	m.refreshStates()
 	m.mu.RLock()
@@ -418,7 +418,7 @@ func (m *Manager) Status(name string) ServerHealth {
 	return m.healthOf(e)
 }
 
-// Health 返回全部 server 的状态快照，按名字排序。
+// Health returns status snapshots for all servers, sorted by name.
 func (m *Manager) Health() []ServerHealth {
 	m.refreshStates()
 
@@ -432,7 +432,7 @@ func (m *Manager) Health() []ServerHealth {
 	return out
 }
 
-// healthOf 必须持锁调用。
+// healthOf must be called with the lock held.
 func (m *Manager) healthOf(e *serverEntry) ServerHealth {
 	h := ServerHealth{
 		Name:         e.cfg.Name,
@@ -451,12 +451,12 @@ func (m *Manager) healthOf(e *serverEntry) ServerHealth {
 	return h
 }
 
-// 状态账的唯一渲染实现：启动日志、/mcp 面板、system prompt 三处共用同一段文本（各渲染一份必有一边漂走，根 AGENTS.md §6.4）。
+// The single renderer of the status ledger: startup log, /mcp panel and system prompt share the same text (separate renderings would drift; root AGENTS.md §6.4).
 func (m *Manager) StatusLines() string {
 	return RenderStatusLines(m.Health(), m.opts.StatusMaxLines)
 }
 
-// 单独导出是为了让测试与装配层能对同一份快照断言"逐字相同"；maxLines <= 0 不限，超出时末尾写一行 "+N more servers"（截断必须写进正文）。
+// Exported separately so tests and the assembly layer can assert "byte-identical" on the same snapshot; maxLines <= 0 is unlimited, and when truncated a trailing "+N more servers" line is written (truncation must appear in the body).
 func RenderStatusLines(health []ServerHealth, maxLines int) string {
 	if len(health) == 0 {
 		return "mcp: no servers configured"
@@ -488,7 +488,7 @@ func RenderStatusLines(health []ServerHealth, maxLines int) string {
 	return strings.Join(append([]string{header}, lines...), "\n")
 }
 
-// 状态账与 TUI 的事件行共用它 —— 各渲染一份的结果是同一件事两种说法（根 AGENTS.md §6.4）。
+// The status ledger and TUI event lines share it — separate renderings would say the same thing two ways (root AGENTS.md §6.4).
 func FormatServerLine(h ServerHealth) string {
 	switch h.State {
 	case StateDisabled:
@@ -506,7 +506,7 @@ func FormatServerLine(h ServerHealth) string {
 	}
 }
 
-// 认不出 → offline（fail-safe）：把未知状态当成 ready 会让界面报"可用"而工具实际不来。
+// Unknown -> offline (fail-safe): treating an unknown state as ready would make the UI say "available" while the tools never arrive.
 func ServerStateFromString(s string) ServerState {
 	switch s {
 	case "disabled":
@@ -522,7 +522,7 @@ func ServerStateFromString(s string) ServerState {
 	}
 }
 
-// Close 优雅关闭全部 server，并等重连/连接 goroutine 真的退出。
+// Close gracefully shuts down all servers and waits for reconnect/connection goroutines to really exit.
 func (m *Manager) Close() {
 	m.closeOnce.Do(func() {
 		m.cancel()
@@ -544,7 +544,7 @@ func (m *Manager) Close() {
 	})
 }
 
-// ForceClose 逐个强杀（--force-quit）。语义与 MCPClient.ForceShutdown 对齐。
+// ForceClose hard-kills each server (--force-quit). Semantics align with MCPClient.ForceShutdown.
 func (m *Manager) ForceClose() {
 	m.closeOnce.Do(func() {
 		m.cancel()
@@ -572,9 +572,9 @@ func (m *Manager) drain() {
 	}
 }
 
-// 状态迁移一律在锁内装配、锁外发通知。
+// All state transitions are assembled under the lock and notify outside it.
 
-// 变化非空才通知装配层重建动态规格 —— 空 diff 重算一遍 sha256 没有意义。
+// Notify the assembly layer to rebuild dynamic specs only when the diff is non-empty — recomputing a sha256 for an empty diff is pointless.
 func (m *Manager) refreshTools(name string, client *MCPClient) {
 	ctx, cancel := context.WithTimeout(m.ctx, m.opts.StartupTimeout)
 	defer cancel()
@@ -645,7 +645,7 @@ func (m *Manager) markConnected(name string, client *MCPClient, tools []Discover
 	}
 	m.emitStatus(health)
 
-	// 连接落定前到达的 list_changed 会被 refreshTools 的守卫跳过（那时 entry.client 还是 nil），这里补一次重新发现。
+	// A list_changed arriving before the connection settles is skipped by the guard in refreshTools (entry.client was still nil); rediscover once here.
 	if client.TakeListChangedPending() {
 		m.grp.Go("mcp/refresh-"+name, func(context.Context) { m.refreshTools(name, client) })
 	}
@@ -658,7 +658,7 @@ func (m *Manager) markConnected(name string, client *MCPClient, tools []Discover
 	}
 }
 
-// 不重开进程（对一个不实现 tools/list 的 server 是死循环），但状态行必须说清楚——静默当 ready 的表现是"这个 server 就是没有工具"。
+// No process restart (that would loop forever for a server without tools/list), but the status line must say it clearly — silently treating it as ready looks like "this server just has no tools".
 func (m *Manager) markDegraded(name string, client *MCPClient, reason string) {
 	m.mu.Lock()
 	entry, ok := m.servers[name]
@@ -675,7 +675,7 @@ func (m *Manager) markDegraded(name string, client *MCPClient, reason string) {
 	m.emitStatus(health)
 }
 
-// markOffline 把 server 转到 offline（幂等：已在 offline 时只更新原因）。
+// markOffline moves a server to offline (idempotent: when already offline it only updates the reason).
 func (m *Manager) markOffline(name, reason string) {
 	m.mu.Lock()
 	entry, ok := m.servers[name]
@@ -701,7 +701,7 @@ func (m *Manager) markOffline(name, reason string) {
 	m.emitStatus(health)
 }
 
-// 不轮询：readLoop 的 EOF 已把 alive 置 false，这里只是看一眼；需要重连时在锁外起 goroutine（锁内起会让调度不可预期）。
+// No polling: readLoop's EOF already set alive to false, this just looks; when reconnecting is needed a goroutine is started outside the lock (starting it under the lock makes scheduling unpredictable).
 func (m *Manager) refreshStates() {
 	type dead struct {
 		name   string
@@ -723,7 +723,7 @@ func (m *Manager) refreshStates() {
 	}
 }
 
-// scheduleReconnect 起一条具名重连 goroutine（同一 server 只允许一条）。
+// scheduleReconnect starts a named reconnect goroutine (only one per server).
 func (m *Manager) scheduleReconnect(name string) {
 	m.mu.Lock()
 	entry, ok := m.servers[name]
@@ -741,7 +741,7 @@ func (m *Manager) scheduleReconnect(name string) {
 
 func (m *Manager) reconnectLoop(name string) {
 	backoff := m.opts.ReconnectBackoff
-	// base 是第一次失败的原因：每轮往它后面拼而不是往上一轮结果后面拼（否则状态行会变成 "… (retry 1/3) (retry 2/3)"）。
+	// base is the first failure's reason: each round appends to it rather than to the previous round's result (otherwise the status line becomes "... (retry 1/3) (retry 2/3)").
 	m.mu.RLock()
 	entry0, ok := m.servers[name]
 	base := ""
@@ -796,7 +796,7 @@ func (m *Manager) reconnectLoop(name string) {
 	m.logger.Warn("mcp reconnect gave up", "server", name, "attempts", m.opts.MaxReconnects)
 }
 
-// 就地等发现完成：重连循环需要"这一轮到底成没成"的答复，所以不像 Start 那样把 discover 丢后台。
+// Wait for discovery in place: the reconnect loop needs an answer to "did this round succeed", so discover is not moved to the background like in Start.
 func (m *Manager) tryConnect(name string) bool {
 	m.mu.RLock()
 	entry, ok := m.servers[name]
@@ -823,9 +823,9 @@ func (m *Manager) tryConnect(name string) bool {
 	return true
 }
 
-// awaitDiscovery 是 discover 的同步版本（重连循环用）。
+// awaitDiscovery is the synchronous version of discover (used by the reconnect loop).
 func (m *Manager) awaitDiscovery(name string, client *MCPClient) error {
-	// 与 discover 同一个上界来源：client 的握手预算（含重试）。
+	// Same bound source as discover: the client's handshake budget (including retries).
 	readyCtx, cancelReady := context.WithTimeout(m.ctx, client.HandshakeBudget())
 	defer cancelReady()
 	if err := client.WaitForReady(readyCtx); err != nil {
@@ -841,7 +841,7 @@ func (m *Manager) awaitDiscovery(name string, client *MCPClient) error {
 	return nil
 }
 
-// 必须持锁调用；关闭当前广播通道并换一只新的。
+// Must be called with the lock held; closes the current broadcast channel and swaps in a new one.
 func (m *Manager) broadcastLocked() {
 	close(m.changed)
 	m.changed = make(chan struct{})
@@ -877,5 +877,5 @@ func diffNames(before, after map[string]bool) (added, removed []string) {
 	return added, removed
 }
 
-// DefaultMaxToolsPerServer 是装配层构造 ServerConfig 时的工具数缺省值。
+// DefaultMaxToolsPerServer is the default tool cap the assembly layer uses when building ServerConfig.
 func DefaultMaxToolsPerServer() int { return defaultMaxTools }

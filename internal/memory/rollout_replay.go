@@ -1,23 +1,23 @@
 package memory
 
-// rollout_replay.go — 把一份 rollout 重建成"可以直接喂回模型"的消息序列。
+// rollout_replay.go — rebuilds a rollout into a message sequence that can be fed straight back to the model.
 //
-// 为什么不复用 ReadRolloutMemory：那一版是为 TUI 展示与 Director memory 服务的，
-// 它会丢 system 消息、把 Reasoning 压成可选的 summary、把工具输出截到 20000 rune、
-// 上限 2000 条，并且在 opts.SubAgent 时把所有消息打上 IsSubAgent —— 而 planner 构造
-// LLM messages 时正好把这些全过滤掉。重放的判据是"模型看到的世界与暂停前一致"，
-// 上面任何一条都让那个判据失效，而且是静默失效。
+// Why not reuse ReadRolloutMemory: that one serves TUI display and Director memory; it drops system
+// messages, compresses Reasoning into an optional summary, truncates tool output to 20000 runes, caps at
+// 2000 entries, and marks all messages IsSubAgent when opts.SubAgent is set — which is exactly what the planner filters out
+// when building LLM messages. The replay criterion is "the model sees the same world as before the pause";
+// any of the above breaks that criterion, and breaks it silently.
 //
-// 所以这里是一条独立的读侧：逐条还原 llm.Message，保留 Reasoning 与完整工具输出，
-// 并且把任何"没能完整还原"的事情写进 Degraded —— 恢复侧与 UI 都读它，绝不静默降级。
+// So this is an independent read side: restore llm.Message one by one, keep Reasoning and full tool output,
+// and write anything that could not be fully restored into Degraded — the resume side and the UI both read it; never degrade silently.
 //
-// 消息还原规则与 LLMMessageToResponseItems 的写出规则一一对偶（改一边必须改另一边，
-// 由 rollout_replay_test.go 的双向用例钉住）：
-//   - message(role=system|user)          → 同角色消息
-//   - reasoning                          → 附着到下一条 assistant 消息的 Reasoning
-//   - message(role=assistant) 后紧跟的 function_call → 合并进同一条 assistant 消息
-//   - function_call_output               → role=tool（Output 是 {"output":…} 信封）
-//   - compacted                          → 丢弃此前消息只留摘要（那正是当时模型看到的）
+// The message restoration rules are dual to the write rules of LLMMessageToResponseItems (change one, change the other;
+// pinned by the round-trip cases in rollout_replay_test.go):
+//   - message(role=system|user)          -> same-role message
+//   - reasoning                          -> attached to the next assistant message's Reasoning
+//   - function_call right after message(role=assistant) -> merged into the same assistant message
+//   - function_call_output               -> role=tool (Output is the {"output":...} envelope)
+//   - compacted                          -> drop all earlier messages, keep only the summary (exactly what the model saw then)
 
 import (
 	"bufio"
@@ -31,41 +31,41 @@ import (
 	"yagent/internal/llm"
 )
 
-// ErrReplayTooLarge 表示重建出的上下文超出调用方给的 token 预算。
-// 这不是"读失败"，而是"重放会立刻触发压缩、从而失去重放意义"——
-// 调用方据此降级到交接报告（docs/pause-resume-design.md §6.4 判据 4）。
+// ErrReplayTooLarge means the rebuilt context exceeds the token budget given by the caller.
+// This is not a read failure: replaying would immediately trigger compaction and lose its purpose —
+// the caller degrades to a handoff report on it (docs/pause-resume-design.md §6.4 criterion 4).
 var ErrReplayTooLarge = errors.New("rollout replay: rebuilt context exceeds token budget")
 
-// ReplayThinkLinkEntry 是 memory 自己的 T&P 条目形状。
-// 不用 thinklink.Entry：那会让 memory 反向依赖 internal/thinklink；
-// 由 agents 侧做一次机械转换，换来的是依赖图不变。
+// ReplayThinkLinkEntry is memory's own T&P entry shape.
+// Not thinklink.Entry: that would make memory depend back on internal/thinklink;
+// agents does one mechanical conversion instead, keeping the dependency graph unchanged.
 type ReplayThinkLinkEntry struct {
-	Kind    string // thinklink 的 Kind 字符串（user_input / thought_plan）
+	Kind    string // thinklink Kind string (user_input / thought_plan)
 	Content string
 	Step    int
 }
 
-// openCall 是一个已发出但还没收到结果的调用。
+// openCall is a call that was issued but whose result has not arrived yet.
 type openCall struct {
 	id   string
 	name string
 	args string
 }
 
-// Replay 是一份 rollout 的重建结果。
+// Replay is the rebuilt result of one rollout.
 type Replay struct {
 	Messages        []llm.Message
-	Step            int // 重放起点（已完成步数）
+	Step            int // replay start point (number of completed steps)
 	Materialized    []string
 	ThinkLink       []ReplayThinkLinkEntry
 	Digest          string
-	Checkpoint      *AgentCheckpoint // 文件里没有则为 nil（崩溃 / 存量文件）
+	Checkpoint      *AgentCheckpoint // nil when absent from the file (crash / legacy file)
 	DelegationID    string
 	ParentSessionID string
 	AgentName       string
 	Model           string
-	// Dangling 是"发起了却没等到结果"的调用，顺序即文件顺序。恢复侧用它回答两件事：
-	// Director 那一份里停住的是哪一次委派，以及子 Agent 那一份最后一步做完没有。
+	// Dangling holds calls that started but never got a result, in file order. The resume side uses it for two
+	// answers: which delegation the Director file stopped at, and whether the child Agent's last step finished.
 	Dangling  []DanglingToolCall
 	EstTokens int
 	Degraded  []string
@@ -73,16 +73,16 @@ type Replay struct {
 	danglingArgs map[string]string
 }
 
-// ReplayOptions 是重建的限制条件；零值 = 不限制。
+// ReplayOptions are the limits for rebuilding; the zero value means unlimited.
 type ReplayOptions struct {
 	MaxMessages    int
 	TokenBudget    int
 	EstimateTokens func(string) int
 }
 
-// DanglingCallArgs 取某个悬空调用的原始参数 JSON（找不到返回空串）。
-// 重放一次委派必须原样复用它的 args —— 重新生成参数等于换了个任务，
-// 那正是"看起来恢复了，其实做的是另一件事"的入口。
+// DanglingCallArgs returns the original arguments JSON of a dangling call (empty when not found).
+// Replaying a delegation must reuse its args verbatim — regenerating them is a different task,
+// which is exactly the doorway to "looks resumed, actually doing something else".
 func (r *Replay) DanglingCallArgs(callID string) string {
 	if r == nil || r.danglingArgs == nil {
 		return ""
@@ -90,8 +90,8 @@ func (r *Replay) DanglingCallArgs(callID string) string {
 	return r.danglingArgs[callID]
 }
 
-// LastDangling 返回最后一个悬空调用；没有则 ok=false。
-// Director 那份文件里它就是"停在哪个委派上"的答案。
+// LastDangling returns the last dangling call; ok=false when none.
+// In the Director file it is the answer to "which delegation it stopped at".
 func (r *Replay) LastDangling() (DanglingToolCall, bool) {
 	if len(r.Dangling) == 0 {
 		return DanglingToolCall{}, false
@@ -99,13 +99,13 @@ func (r *Replay) LastDangling() (DanglingToolCall, bool) {
 	return r.Dangling[len(r.Dangling)-1], true
 }
 
-// noteDegraded 记一条"没能完整还原"的事实。
+// noteDegraded records one "could not fully restore" fact.
 func (r *Replay) noteDegraded(what string) {
 	r.Degraded = append(r.Degraded, what)
 }
 
-// CheckpointKind 返回这份会话是怎么停的；没有检查点时返回空串（调用方必须把
-// "空"当成"不知道"，而不是当成"正常结束"）。
+// CheckpointKind returns how this session stopped; empty when there is no checkpoint (the caller must treat
+// "empty" as "unknown", not as "ended normally").
 func (r *Replay) CheckpointKind() string {
 	if r == nil || r.Checkpoint == nil {
 		return ""
@@ -113,7 +113,7 @@ func (r *Replay) CheckpointKind() string {
 	return r.Checkpoint.StopKind
 }
 
-// CheckpointWorkspace 返回检查点里的工作区事实；没有检查点则 nil。
+// CheckpointWorkspace returns the workspace facts in the checkpoint; nil when there is no checkpoint.
 func (r *Replay) CheckpointWorkspace() *WorkspaceState {
 	if r == nil || r.Checkpoint == nil {
 		return nil
@@ -122,10 +122,10 @@ func (r *Replay) CheckpointWorkspace() *WorkspaceState {
 	return &ws
 }
 
-// ReadRolloutForReplay 重建一份 rollout。
+// ReadRolloutForReplay rebuilds one rollout.
 //
-// 预算超限时它**同时**返回已重建的 Replay 和 ErrReplayTooLarge：调用方要用同一份
-// 事实去生成降级报告，只返回 error 的话那一步就得再读一遍文件（两遍之间文件可能变）。
+// When over budget it returns BOTH the rebuilt Replay and ErrReplayTooLarge: the caller needs the same
+// facts to build the degraded report; returning only error would mean reading the file again (and it may change meanwhile).
 func ReadRolloutForReplay(path string, opts ReplayOptions) (*Replay, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -135,14 +135,14 @@ func ReadRolloutForReplay(path string, opts ReplayOptions) (*Replay, error) {
 
 	r := &Replay{danglingArgs: map[string]string{}}
 	scanner := bufio.NewScanner(f)
-	// 与 ReadRolloutMemory 同一档行缓冲：一条工具输出就是一行，几十万像素的截图或
-	// 长 diff 会超过 bufio 默认的 64KB，表现成"这份 rollout 读不动"的假损坏。
+	// Same line buffer tier as ReadRolloutMemory: one tool output is one line, and a multi-hundred-KB screenshot or
+	// long diff exceeds bufio's default 64KB, showing up as a fake "this rollout is unreadable" corruption.
 	scanner.Buffer(make([]byte, 1024*1024), 16*1024*1024)
 
 	var pendingReasoning string
 	var open []openCall
-	// callNames: call_id → 工具名。function_call_output 不带名字，只能从配对的
-	// function_call 拿（见 applyResponseItem）。
+	// callNames: call_id -> tool name. function_call_output carries no name, so it can only come from
+	// the paired function_call (see applyResponseItem).
 	callNames := map[string]string{}
 
 	for scanner.Scan() {
@@ -198,7 +198,7 @@ func ReadRolloutForReplay(path string, opts ReplayOptions) (*Replay, error) {
 		case RecordAgentCheckpoint:
 			var cp AgentCheckpoint
 			if err := json.Unmarshal(env.Payload, &cp); err == nil {
-				// 最后一条为准：一次会话可以暂停-继续多轮，每轮各写一条。
+				// The last one wins: a session can pause and resume multiple rounds, each writing one.
 				c := cp
 				r.Checkpoint = &c
 			}
@@ -246,7 +246,7 @@ func ReadRolloutForReplay(path string, opts ReplayOptions) (*Replay, error) {
 	return r, nil
 }
 
-// applyResponseItem 把一条 response_item 折进重建中的消息序列。
+// applyResponseItem folds one response_item into the message sequence being rebuilt.
 func (r *Replay) applyResponseItem(pendingReasoning *string, open *[]openCall, callNames map[string]string, item ResponseItem) {
 	switch item.Type {
 	case "reasoning":
@@ -272,9 +272,9 @@ func (r *Replay) applyResponseItem(pendingReasoning *string, open *[]openCall, c
 
 	case "function_call":
 		idx := len(r.Messages) - 1
-		// 只有"上一条就是 assistant 且它还没有任何输出进来"时才合并；否则那是一次
-		// 新的 assistant 回合（文件被截断或写出顺序与约定不符时宁可补一条，
-		// 把调用丢掉等于把一次工具调用从模型的世界里抹掉）。
+		// Only merge when the previous message is an assistant and it has no output yet; otherwise this is a
+		// new assistant turn (when the file is truncated or the write order deviates, better to add one —
+		// dropping the call would erase a tool call from the model's world).
 		if idx < 0 || r.Messages[idx].Role != llm.RoleAssistant || r.toolOutputArrived(idx) {
 			r.Messages = append(r.Messages, llm.Message{Role: llm.RoleAssistant})
 			idx = len(r.Messages) - 1
@@ -297,9 +297,9 @@ func (r *Replay) applyResponseItem(pendingReasoning *string, open *[]openCall, c
 			text = item.Output
 			r.noteDegraded("tool output envelope unparsable for call " + item.CallID)
 		}
-		// function_call_output 落盘时不带工具名（写侧只有 call_id + output 信封），
-		// 名字要从配对的 function_call 拿。不补这一步，报告与压缩里的"哪个工具产出的"
-		// 就全空了 —— 又是一处"能跑但信息没了"的静默丢失。
+		// function_call_output does not carry the tool name on disk (the writer has only call_id + output envelope),
+		// so the name comes from the paired function_call. Without that, "which tool produced this" in reports
+		// and compaction would be empty — another silent loss of "it runs but the information is gone".
 		name := item.Name
 		if name == "" {
 			name = callNames[item.CallID]
@@ -313,20 +313,20 @@ func (r *Replay) applyResponseItem(pendingReasoning *string, open *[]openCall, c
 	}
 }
 
-// toolOutputArrived 判断下标 idx 之后是否已经出现过工具输出 —— 出现过就说明那个
-// assistant 回合已经闭合，后来的 function_call 属于新的一条消息。
+// toolOutputArrived reports whether a tool output has appeared after index idx — if so that
+// assistant turn is closed and later function_calls belong to a new message.
 func (r *Replay) toolOutputArrived(idx int) bool {
-	// Messages 里只留 message/user/assistant/tool 四种角色，assistant 之后紧跟着的
-	// 若还是 assistant，说明前一条已经闭合（工具输出会以 tool 角色插在中间）。
-	// 这里用简单可靠的判据：idx 这条已经有 ToolCalls 且下一条不是 tool ⇒ 已闭合。
+	// Messages only has the four roles message/user/assistant/tool, so if the message right after an assistant is
+	// another assistant, the former is closed (tool output would be inserted in between with role tool).
+	// A simple reliable criterion: idx has ToolCalls and the next one is not tool => closed.
 	if idx+1 >= len(r.Messages) {
 		return false
 	}
 	return len(r.Messages[idx].ToolCalls) > 0 && r.Messages[idx+1].Role != llm.RoleTool
 }
 
-// clearOpenCalls 在压缩之后清空在飞调用：压缩改写的是消息历史，
-// 那些调用本身已经不存在了，留着会伪造出"停在某个工具上"的悬空状态。
+// clearOpenCalls clears in-flight calls after compaction: compaction rewrites the message history and
+// those calls no longer exist; keeping them would fake a "stopped at some tool" dangling state.
 func (r *Replay) clearOpenCalls(open *[]openCall) { *open = nil }
 
 func removeOpenCall(open []openCall, id string) []openCall {
@@ -346,8 +346,8 @@ func textTypeForRole(role string) string {
 	return "input_text"
 }
 
-// unwrapToolOutput 解出 function_call_output 的信封（LLMMessageToResponseItems 里
-// 包了一层 {"output":…,"metadata":…}）。
+// unwrapToolOutput unwraps the function_call_output envelope (LLMMessageToResponseItems
+// wraps {"output":...,"metadata":...} around it).
 func unwrapToolOutput(raw string) (string, bool) {
 	if raw == "" {
 		return "", true
@@ -361,9 +361,9 @@ func unwrapToolOutput(raw string) (string, bool) {
 	return obj.Output, true
 }
 
-// materializedFrom 派生"已经取回过哪些冷工具"（§5.3：这是可派生态，不进检查点）。
-// 判据是 load_tool 的调用**且**它的输出不是错误 —— 只调用了却没成功取回的工具
-// 在目录里仍然是 deferred，恢复后模型看不到它的 schema，重放时也就不能假定它存在。
+// materializedFrom derives which cold tools have been fetched (§5.3: derivable state, not in the checkpoint).
+// The criterion is a load_tool call AND its output is not an error — a tool only called but never
+// successfully fetched is still deferred in the catalog, so after resume the model cannot see its schema and replay must not assume it.
 func materializedFrom(msgs []llm.Message) []string {
 	var names []string
 	seen := map[string]bool{}
@@ -393,8 +393,8 @@ func materializedFrom(msgs []llm.Message) []string {
 	return names
 }
 
-// loadToolNames 从 load_tool 的参数里取 names 数组。解析失败返回空 ——
-// 少恢复一个冷工具的代价是模型自己会再 load 一次，猜错名字则可能启用一个没启用的工具。
+// loadToolNames takes the names array from load_tool arguments. Returns nil on parse failure —
+// missing one cold tool just makes the model load it again, while guessing a name could enable a tool that was not enabled.
 func loadToolNames(argsJSON string) []string {
 	if strings.TrimSpace(argsJSON) == "" {
 		return nil
@@ -415,9 +415,9 @@ func loadToolNames(argsJSON string) []string {
 	return nil
 }
 
-// derivedStepFromMessages 在没有检查点时（崩溃、或存量文件）按 assistant 消息数推步数。
-// 这是**下界**：一轮 assistant 消息可能只发了工具调用没算一步，也可能一步发了多条。
-// 用它当起点最坏情况是重跑一步，绝不会跳过一步。
+// derivedStepFromMessages derives the step from the assistant message count when there is no checkpoint (crash or legacy file).
+// This is a lower bound: one assistant turn may only have issued tool calls without counting a step, or a step may issue several.
+// Using it as the start point replays one step at worst and never skips a step.
 func derivedStepFromMessages(msgs []llm.Message) int {
 	n := 0
 	for _, m := range msgs {
