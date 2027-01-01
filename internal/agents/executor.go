@@ -350,6 +350,12 @@ func RunAgentLoop(ctx context.Context, cfg ExecutorConfig) (result ExecutorResul
 	if cfg.SkillCatalog != "" {
 		systemPrompt += "\n\n" + cfg.SkillCatalog
 	}
+	// PTC 指导段：最后一节，且只在「画像用得上」+「工具面上真的有 ptc_run」时追加
+	// （判据见 ptc_prompt.go）。返回 "" 时一字不加 —— 禁用 PTC / 缺 python3 的世界里
+	// system prompt 必须与改动前逐字节相同，否则「关掉 PTC」会悄悄改掉全部 prompt 行为。
+	if ptc := ptcGuidanceSection(cfg.AgentName, cfg.Surface); ptc != "" {
+		systemPrompt += "\n\n" + ptc
+	}
 	systemMsg := llm.Message{
 		Role:    systemRole,
 		Content: systemPrompt,

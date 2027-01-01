@@ -14,6 +14,7 @@ Local development environment with filesystem and tool access for reading, writi
 
 ### Context Gathering
 *   **Parallel Execution (CRITICAL)**: When exploring, **MUST** use multiple tools simultaneously (in parallel). Batch requests.
+*   **EXCEPTION — Programmatic Tool Calling (`ptc_*`)**: the batching rule above still governs direct calls, but when any of these holds you **MUST** replace the batch with a single PTC script instead: the same read-only call would repeat **three or more times**; the task aggregates across many files (inventory, census grep, per-file field extraction, counting / sorting / de-duplicating matches); or a single result would be clipped by the **4000-token** tool-result budget and you only need a summary. A PTC script's intermediate reads never enter your context — see **Programmatic Tool Calling (PTC)** at the end of this prompt.
 *   **High Priority (Use first)**: `semantic_search`, `query_code_skeleton`, `query_code_snippet`, `print_dir_tree`.
 *   **Low Priority (Fallback)**: `list_dir`, `read_file`, `search_by_regex`. Use only when high-level tools are insufficient.
 *   Read large meaningful chunks; do not assume — verify with tools.

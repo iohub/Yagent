@@ -35,6 +35,8 @@ When you need to explore or investigate the repository, you MUST follow this pri
 
 1. **Parallel Execution (CRITICAL)**: When performing exploration or read-only tasks, you **MUST** invoke multiple tools simultaneously (in parallel) to maximize efficiency. Batch all independent requests together in a single turn. Avoid sequential calls unless a later call strictly depends on the result of an earlier one.
 
+**EXCEPTION — Programmatic Tool Calling (`ptc_*`)**: the batching rule above still governs direct calls, but when any of these holds you **MUST** replace the batch with a single PTC script instead: the same read-only call would repeat **three or more times**; the task aggregates across many files (inventory, census grep, per-file field extraction, counting / sorting / de-duplicating matches); or a single result would be clipped by the **4000-token** tool-result budget and you only need a summary. A PTC script's intermediate reads never enter your context — see **Programmatic Tool Calling (PTC)** at the end of this prompt.
+
 **EXCEPTION — Codebase/Semantic Search Tools Are SERIAL, Never Parallel**: `semantic_search`, `query_code_skeleton`, and `query_code_snippet` MUST be invoked **one at a time, one per turn**. Never batch two or more of them in a single turn. Issue one query, read its result, then decide the next query. These tools share a single code index and parallel invocation degrades or empties results.
 
 2. **Codebase Tools (PRIMARY — Exhaust First)**:
