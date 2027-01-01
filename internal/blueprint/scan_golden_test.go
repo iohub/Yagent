@@ -192,8 +192,19 @@ func TestScanSelfGolden(t *testing.T) {
 	//      ResetContentMode），persist.go 另有 PersistTelemetryContent 写回该键；
 	//   ② internal/tui → internal/telemetry：tui_update_commands.go 的设置面板行显示
 	//      telemetry.ContentModeValue().String()，applyTelemetryContent 落运行期 override。
-	if out != 204 || in != 204 {
-		t.Fatalf("模块级边数 out=%d in=%d, golden 是 204/204 —— 形状变了，先确认变化来源", out, in)
+	// 205/205（片数 53 时）：PTC 漏斗埋点（26e73ec "feat(ptc): add funnel metrics for
+	// Programmatic Tool Calling"）带来 1 条**新增依赖**：internal/tools →
+	// internal/telemetry（首个埋点面）。三个文件首次 import 它：ptc_operations.go
+	// （ptc_help/write/edit/read/check/run 六个工具记 ptc.tool_calls_total 等计数）、
+	// surface.go（surface_total 计数）、workspace_guard.go（越界拦截计数）。
+	// 用 `go list -f '{{.ImportPath}} {{.Imports}}' ./internal/tools ./internal/telemetry`
+	// 对过来源：telemetry 只 import 标准库 + supervise / util，不回指 tools、不成环。
+	// `git grep -l internal/telemetry 01d85cb -- internal/tools` 为空，证实 base 无此边。
+	// 同批其余改动不产生新边：internal/agents/ptc_prompt.go 新 import 了
+	// internal/tools，但 internal/agents → internal/tools 早已存在（executor.go）；
+	// internal/agents → internal/telemetry 亦然。片数仍 53 —— 新增文件全部落在既有片内。
+	if out != 205 || in != 205 {
+		t.Fatalf("模块级边数 out=%d in=%d, golden 是 205/205 —— 形状变了，先确认变化来源", out, in)
 	}
 	for i := 1; i < len(snap.Leaves); i++ {
 		if snap.Leaves[i-1].Dir >= snap.Leaves[i].Dir {
