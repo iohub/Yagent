@@ -1,0 +1,1608 @@
+{
+  "generated_at": "2027-01-01T15:35:30+08:00",
+  "scanned_go_files": 907,
+  "files_with_chinese_comments": 400,
+  "total_chinese_comment_lines": 13539,
+  "results": [
+    {
+      "file": "internal/tui/token_panel.go",
+      "chinese_comment_lines": 132
+    },
+    {
+      "file": "internal/agents/director.go",
+      "chinese_comment_lines": 125
+    },
+    {
+      "file": "internal/tools/surface.go",
+      "chinese_comment_lines": 118
+    },
+    {
+      "file": "internal/telemetry/config.go",
+      "chinese_comment_lines": 116
+    },
+    {
+      "file": "internal/protocol/agent_events.go",
+      "chinese_comment_lines": 111
+    },
+    {
+      "file": "internal/agents/read_artifact_tool.go",
+      "chinese_comment_lines": 110
+    },
+    {
+      "file": "internal/agents/executor.go",
+      "chinese_comment_lines": 107
+    },
+    {
+      "file": "internal/telemetry/store.go",
+      "chinese_comment_lines": 103
+    },
+    {
+      "file": "internal/artifact/store.go",
+      "chinese_comment_lines": 98
+    },
+    {
+      "file": "internal/tui/tui_update_tasks.go",
+      "chinese_comment_lines": 91
+    },
+    {
+      "file": "protocol/go/agent-events.go",
+      "chinese_comment_lines": 89
+    },
+    {
+      "file": "internal/acp/session.go",
+      "chinese_comment_lines": 83
+    },
+    {
+      "file": "internal/toolspec/deps.go",
+      "chinese_comment_lines": 81
+    },
+    {
+      "file": "internal/sandbox/seatbelt.go",
+      "chinese_comment_lines": 78
+    },
+    {
+      "file": "internal/tui/components/agent_select_dialog.go",
+      "chinese_comment_lines": 78
+    },
+    {
+      "file": "internal/tui/tui_render.go",
+      "chinese_comment_lines": 78
+    },
+    {
+      "file": "internal/acp/thought_markdown.go",
+      "chinese_comment_lines": 76
+    },
+    {
+      "file": "internal/browserctl/manager.go",
+      "chinese_comment_lines": 76
+    },
+    {
+      "file": "internal/config/setup.go",
+      "chinese_comment_lines": 76
+    },
+    {
+      "file": "internal/messaging/message_event.go",
+      "chinese_comment_lines": 76
+    },
+    {
+      "file": "internal/tools/ptc_operations.go",
+      "chinese_comment_lines": 76
+    },
+    {
+      "file": "internal/config/raw.go",
+      "chinese_comment_lines": 75
+    },
+    {
+      "file": "internal/tui/tui_completion.go",
+      "chinese_comment_lines": 75
+    },
+    {
+      "file": "internal/tui/tui_model.go",
+      "chinese_comment_lines": 75
+    },
+    {
+      "file": "internal/memory/rollout_sessions.go",
+      "chinese_comment_lines": 74
+    },
+    {
+      "file": "internal/tui/setup.go",
+      "chinese_comment_lines": 73
+    },
+    {
+      "file": "internal/datamanager/index.go",
+      "chinese_comment_lines": 72
+    },
+    {
+      "file": "internal/messaging/message_dispatcher.go",
+      "chinese_comment_lines": 72
+    },
+    {
+      "file": "internal/acp/agent.go",
+      "chinese_comment_lines": 71
+    },
+    {
+      "file": "internal/agents/resume_delegation.go",
+      "chinese_comment_lines": 71
+    },
+    {
+      "file": "internal/memory/memory.go",
+      "chinese_comment_lines": 71
+    },
+    {
+      "file": "internal/sandbox/policy.go",
+      "chinese_comment_lines": 71
+    },
+    {
+      "file": "internal/telemetry/genai/genai.go",
+      "chinese_comment_lines": 71
+    },
+    {
+      "file": "internal/tui/tui_body.go",
+      "chinese_comment_lines": 71
+    },
+    {
+      "file": "internal/agents/toolbatch/run.go",
+      "chinese_comment_lines": 70
+    },
+    {
+      "file": "internal/memory/rollout_replay.go",
+      "chinese_comment_lines": 70
+    },
+    {
+      "file": "internal/mcp/manager.go",
+      "chinese_comment_lines": 69
+    },
+    {
+      "file": "internal/agents/toolresult/budget.go",
+      "chinese_comment_lines": 68
+    },
+    {
+      "file": "internal/artifact/gc.go",
+      "chinese_comment_lines": 68
+    },
+    {
+      "file": "internal/tui/tui_thinklink_fullscreen.go",
+      "chinese_comment_lines": 67
+    },
+    {
+      "file": "internal/agents/search_artifact_tool.go",
+      "chinese_comment_lines": 66
+    },
+    {
+      "file": "internal/plasma/fixture.go",
+      "chinese_comment_lines": 65
+    },
+    {
+      "file": "internal/acp/plan.go",
+      "chinese_comment_lines": 64
+    },
+    {
+      "file": "internal/memory/rollout_reader.go",
+      "chinese_comment_lines": 64
+    },
+    {
+      "file": "internal/tui/tui_update_commands.go",
+      "chinese_comment_lines": 63
+    },
+    {
+      "file": "internal/blueprint/fold.go",
+      "chinese_comment_lines": 62
+    },
+    {
+      "file": "internal/blueprint/derive.go",
+      "chinese_comment_lines": 61
+    },
+    {
+      "file": "internal/compression/truncate.go",
+      "chinese_comment_lines": 61
+    },
+    {
+      "file": "internal/http/server.go",
+      "chinese_comment_lines": 61
+    },
+    {
+      "file": "internal/tui/tui_resume.go",
+      "chinese_comment_lines": 61
+    },
+    {
+      "file": "internal/blueprint/scan_types.go",
+      "chinese_comment_lines": 60
+    },
+    {
+      "file": "internal/telemetry/genai/content.go",
+      "chinese_comment_lines": 60
+    },
+    {
+      "file": "internal/tui/setup_screens.go",
+      "chinese_comment_lines": 59
+    },
+    {
+      "file": "internal/tui/tui_update_keys.go",
+      "chinese_comment_lines": 59
+    },
+    {
+      "file": "internal/tui/types.go",
+      "chinese_comment_lines": 59
+    },
+    {
+      "file": "internal/agents/plasma_load.go",
+      "chinese_comment_lines": 58
+    },
+    {
+      "file": "internal/plasma/link.go",
+      "chinese_comment_lines": 58
+    },
+    {
+      "file": "internal/ptc/paths.go",
+      "chinese_comment_lines": 58
+    },
+    {
+      "file": "internal/agents/result.go",
+      "chinese_comment_lines": 57
+    },
+    {
+      "file": "internal/llm/tracing.go",
+      "chinese_comment_lines": 57
+    },
+    {
+      "file": "internal/plasma/workdir.go",
+      "chinese_comment_lines": 57
+    },
+    {
+      "file": "internal/telemetry/genai/pin.go",
+      "chinese_comment_lines": 57
+    },
+    {
+      "file": "internal/memory/rollout_checkpoint.go",
+      "chinese_comment_lines": 56
+    },
+    {
+      "file": "internal/models/catalog.go",
+      "chinese_comment_lines": 56
+    },
+    {
+      "file": "internal/agents/resume.go",
+      "chinese_comment_lines": 55
+    },
+    {
+      "file": "internal/blueprint/merge.go",
+      "chinese_comment_lines": 55
+    },
+    {
+      "file": "internal/plasma/diag.go",
+      "chinese_comment_lines": 55
+    },
+    {
+      "file": "internal/thinklink/thinklink.go",
+      "chinese_comment_lines": 55
+    },
+    {
+      "file": "internal/tui/tui_dashboard.go",
+      "chinese_comment_lines": 55
+    },
+    {
+      "file": "internal/agents/director/planner_run.go",
+      "chinese_comment_lines": 54
+    },
+    {
+      "file": "internal/telemetry/ptc_metrics.go",
+      "chinese_comment_lines": 54
+    },
+    {
+      "file": "internal/tui/ask_panel.go",
+      "chinese_comment_lines": 54
+    },
+    {
+      "file": "internal/agents/director/planner.go",
+      "chinese_comment_lines": 53
+    },
+    {
+      "file": "internal/agents/director/planner_delegate.go",
+      "chinese_comment_lines": 53
+    },
+    {
+      "file": "internal/config/mcp.go",
+      "chinese_comment_lines": 53
+    },
+    {
+      "file": "internal/config/persist.go",
+      "chinese_comment_lines": 53
+    },
+    {
+      "file": "internal/pause/gate.go",
+      "chinese_comment_lines": 53
+    },
+    {
+      "file": "internal/plasma/store.go",
+      "chinese_comment_lines": 53
+    },
+    {
+      "file": "internal/ptc/proc.go",
+      "chinese_comment_lines": 53
+    },
+    {
+      "file": "internal/toolspec/effect.go",
+      "chinese_comment_lines": 53
+    },
+    {
+      "file": "internal/config/profile.go",
+      "chinese_comment_lines": 52
+    },
+    {
+      "file": "internal/memory/rollout_writer.go",
+      "chinese_comment_lines": 52
+    },
+    {
+      "file": "internal/tui/ask_keys.go",
+      "chinese_comment_lines": 52
+    },
+    {
+      "file": "internal/tui/ask_state.go",
+      "chinese_comment_lines": 52
+    },
+    {
+      "file": "cmd_plasma_propose_input.go",
+      "chinese_comment_lines": 51
+    },
+    {
+      "file": "internal/tools/system_operations.go",
+      "chinese_comment_lines": 51
+    },
+    {
+      "file": "internal/config/stream_timeout.go",
+      "chinese_comment_lines": 50
+    },
+    {
+      "file": "internal/toolspec/profile.go",
+      "chinese_comment_lines": 50
+    },
+    {
+      "file": "internal/llm/engine_anthropic.go",
+      "chinese_comment_lines": 49
+    },
+    {
+      "file": "internal/plasma/compile.go",
+      "chinese_comment_lines": 49
+    },
+    {
+      "file": "internal/agents/blueprint_commit.go",
+      "chinese_comment_lines": 48
+    },
+    {
+      "file": "internal/agents/director_surface.go",
+      "chinese_comment_lines": 48
+    },
+    {
+      "file": "internal/blueprint/scan_partition.go",
+      "chinese_comment_lines": 48
+    },
+    {
+      "file": "internal/config/active_profile.go",
+      "chinese_comment_lines": 48
+    },
+    {
+      "file": "internal/config/profile_create.go",
+      "chinese_comment_lines": 48
+    },
+    {
+      "file": "internal/toolspec/profiles.go",
+      "chinese_comment_lines": 48
+    },
+    {
+      "file": "internal/tui/tui_profile.go",
+      "chinese_comment_lines": 48
+    },
+    {
+      "file": "internal/agents/repo.go",
+      "chinese_comment_lines": 47
+    },
+    {
+      "file": "internal/compression/compressor.go",
+      "chinese_comment_lines": 47
+    },
+    {
+      "file": "internal/config/blueprint.go",
+      "chinese_comment_lines": 47
+    },
+    {
+      "file": "internal/telemetry/otlp.go",
+      "chinese_comment_lines": 47
+    },
+    {
+      "file": "profile_resolve.go",
+      "chinese_comment_lines": 47
+    },
+    {
+      "file": "internal/agents/trampoline.go",
+      "chinese_comment_lines": 46
+    },
+    {
+      "file": "internal/telemetry/tracer.go",
+      "chinese_comment_lines": 46
+    },
+    {
+      "file": "internal/thinklink/thoughtplan.go",
+      "chinese_comment_lines": 46
+    },
+    {
+      "file": "internal/tools/repo_operations.go",
+      "chinese_comment_lines": 46
+    },
+    {
+      "file": "internal/tui/ask_budget.go",
+      "chinese_comment_lines": 46
+    },
+    {
+      "file": "internal/tui/tui_chrome.go",
+      "chinese_comment_lines": 46
+    },
+    {
+      "file": "internal/tui/tui_view.go",
+      "chinese_comment_lines": 46
+    },
+    {
+      "file": "internal/agents/plasma_meta.go",
+      "chinese_comment_lines": 45
+    },
+    {
+      "file": "internal/config/plasma.go",
+      "chinese_comment_lines": 45
+    },
+    {
+      "file": "internal/llm/delegate_lifecycle.go",
+      "chinese_comment_lines": 45
+    },
+    {
+      "file": "internal/plasma/proposal.go",
+      "chinese_comment_lines": 45
+    },
+    {
+      "file": "internal/tui/render.go",
+      "chinese_comment_lines": 45
+    },
+    {
+      "file": "internal/tui/tui_thinklink_fork.go",
+      "chinese_comment_lines": 45
+    },
+    {
+      "file": "internal/agents/coding.go",
+      "chinese_comment_lines": 44
+    },
+    {
+      "file": "internal/agents/concurrency.go",
+      "chinese_comment_lines": 44
+    },
+    {
+      "file": "internal/agents/director/planner_compress.go",
+      "chinese_comment_lines": 44
+    },
+    {
+      "file": "internal/agents/director/planner_llm.go",
+      "chinese_comment_lines": 44
+    },
+    {
+      "file": "internal/agents/plasma_behavioral.go",
+      "chinese_comment_lines": 44
+    },
+    {
+      "file": "internal/agents/plasma_fixture.go",
+      "chinese_comment_lines": 44
+    },
+    {
+      "file": "internal/app/app.go",
+      "chinese_comment_lines": 44
+    },
+    {
+      "file": "internal/artifact/format.go",
+      "chinese_comment_lines": 44
+    },
+    {
+      "file": "internal/mcp/client.go",
+      "chinese_comment_lines": 44
+    },
+    {
+      "file": "internal/ptc/run.go",
+      "chinese_comment_lines": 44
+    },
+    {
+      "file": "internal/telemetry/otlp_export.go",
+      "chinese_comment_lines": 44
+    },
+    {
+      "file": "internal/tui/tui_update_system.go",
+      "chinese_comment_lines": 44
+    },
+    {
+      "file": "cmd_plasma_evolve.go",
+      "chinese_comment_lines": 43
+    },
+    {
+      "file": "internal/compression/threshold.go",
+      "chinese_comment_lines": 43
+    },
+    {
+      "file": "internal/config/defaults.go",
+      "chinese_comment_lines": 43
+    },
+    {
+      "file": "internal/llm/router.go",
+      "chinese_comment_lines": 43
+    },
+    {
+      "file": "internal/skills/skills.go",
+      "chinese_comment_lines": 43
+    },
+    {
+      "file": "internal/blueprint/index.go",
+      "chinese_comment_lines": 42
+    },
+    {
+      "file": "internal/config/artifact.go",
+      "chinese_comment_lines": 42
+    },
+    {
+      "file": "internal/llm/stream_watchdog.go",
+      "chinese_comment_lines": 42
+    },
+    {
+      "file": "internal/steering/steering.go",
+      "chinese_comment_lines": 42
+    },
+    {
+      "file": "internal/agents/director/planner_rollout.go",
+      "chinese_comment_lines": 41
+    },
+    {
+      "file": "internal/blackboard/handoff.go",
+      "chinese_comment_lines": 41
+    },
+    {
+      "file": "internal/blueprint/freshness.go",
+      "chinese_comment_lines": 41
+    },
+    {
+      "file": "internal/tools/workspace_guard.go",
+      "chinese_comment_lines": 41
+    },
+    {
+      "file": "internal/tui/tui_resume_list.go",
+      "chinese_comment_lines": 41
+    },
+    {
+      "file": "internal/tui/tui_tasks.go",
+      "chinese_comment_lines": 41
+    },
+    {
+      "file": "cmd_plasma_propose_run.go",
+      "chinese_comment_lines": 40
+    },
+    {
+      "file": "internal/llm/engine_openai.go",
+      "chinese_comment_lines": 40
+    },
+    {
+      "file": "internal/llm/llm.go",
+      "chinese_comment_lines": 40
+    },
+    {
+      "file": "internal/llm/scripted/scripted.go",
+      "chinese_comment_lines": 40
+    },
+    {
+      "file": "internal/memory/rollout_stop.go",
+      "chinese_comment_lines": 40
+    },
+    {
+      "file": "internal/tui/setup_keys.go",
+      "chinese_comment_lines": 40
+    },
+    {
+      "file": "internal/agents/spawner.go",
+      "chinese_comment_lines": 39
+    },
+    {
+      "file": "internal/config/sandbox.go",
+      "chinese_comment_lines": 39
+    },
+    {
+      "file": "internal/supervise/supervise.go",
+      "chinese_comment_lines": 39
+    },
+    {
+      "file": "internal/tools/mcp_specs.go",
+      "chinese_comment_lines": 39
+    },
+    {
+      "file": "internal/agents/delegate_lifecycle.go",
+      "chinese_comment_lines": 38
+    },
+    {
+      "file": "internal/plasma/manifest.go",
+      "chinese_comment_lines": 38
+    },
+    {
+      "file": "internal/agents/plasma_gate.go",
+      "chinese_comment_lines": 37
+    },
+    {
+      "file": "internal/blueprint/doc.go",
+      "chinese_comment_lines": 37
+    },
+    {
+      "file": "internal/blueprint/prose.go",
+      "chinese_comment_lines": 37
+    },
+    {
+      "file": "internal/config/ptc.go",
+      "chinese_comment_lines": 37
+    },
+    {
+      "file": "internal/sandbox/wrap.go",
+      "chinese_comment_lines": 37
+    },
+    {
+      "file": "internal/telemetry/otlp_decode.go",
+      "chinese_comment_lines": 37
+    },
+    {
+      "file": "internal/tui/components/model_select_dialog.go",
+      "chinese_comment_lines": 37
+    },
+    {
+      "file": "cmd_plasma.go",
+      "chinese_comment_lines": 36
+    },
+    {
+      "file": "cmd_plasma_compile.go",
+      "chinese_comment_lines": 36
+    },
+    {
+      "file": "internal/acp/permission.go",
+      "chinese_comment_lines": 36
+    },
+    {
+      "file": "internal/agents/executor_steer.go",
+      "chinese_comment_lines": 36
+    },
+    {
+      "file": "internal/compression/emergency.go",
+      "chinese_comment_lines": 36
+    },
+    {
+      "file": "internal/tui/tui_plasma.go",
+      "chinese_comment_lines": 36
+    },
+    {
+      "file": "main.go",
+      "chinese_comment_lines": 36
+    },
+    {
+      "file": "cmd_profile.go",
+      "chinese_comment_lines": 35
+    },
+    {
+      "file": "internal/agents/ports.go",
+      "chinese_comment_lines": 35
+    },
+    {
+      "file": "internal/config/blackboard.go",
+      "chinese_comment_lines": 35
+    },
+    {
+      "file": "internal/gitinfo/gitinfo.go",
+      "chinese_comment_lines": 35
+    },
+    {
+      "file": "internal/telemetry/model.go",
+      "chinese_comment_lines": 35
+    },
+    {
+      "file": "internal/agents/activity/activity.go",
+      "chinese_comment_lines": 34
+    },
+    {
+      "file": "internal/config/skills.go",
+      "chinese_comment_lines": 34
+    },
+    {
+      "file": "internal/http/task_manager.go",
+      "chinese_comment_lines": 34
+    },
+    {
+      "file": "internal/tui/components/profile_select_dialog.go",
+      "chinese_comment_lines": 34
+    },
+    {
+      "file": "internal/agents/director/recovery.go",
+      "chinese_comment_lines": 33
+    },
+    {
+      "file": "internal/agents/telemetry.go",
+      "chinese_comment_lines": 33
+    },
+    {
+      "file": "internal/blackboard/index.go",
+      "chinese_comment_lines": 33
+    },
+    {
+      "file": "internal/tui/components/dialog_list.go",
+      "chinese_comment_lines": 33
+    },
+    {
+      "file": "internal/agents/director/meta_handler.go",
+      "chinese_comment_lines": 32
+    },
+    {
+      "file": "internal/agents/spawn.go",
+      "chinese_comment_lines": 32
+    },
+    {
+      "file": "internal/blueprint/scan_collect.go",
+      "chinese_comment_lines": 32
+    },
+    {
+      "file": "internal/toolspec/queries.go",
+      "chinese_comment_lines": 32
+    },
+    {
+      "file": "internal/tui/dim.go",
+      "chinese_comment_lines": 32
+    },
+    {
+      "file": "internal/tui/tui_resume_stop.go",
+      "chinese_comment_lines": 32
+    },
+    {
+      "file": "internal/agents/exitpolicy/exitpolicy.go",
+      "chinese_comment_lines": 31
+    },
+    {
+      "file": "internal/plasma/consistency.go",
+      "chinese_comment_lines": 31
+    },
+    {
+      "file": "internal/plasma/fixture_workspace.go",
+      "chinese_comment_lines": 31
+    },
+    {
+      "file": "internal/toolspec/schemas.go",
+      "chinese_comment_lines": 31
+    },
+    {
+      "file": "internal/tui/components/compression_dialog.go",
+      "chinese_comment_lines": 31
+    },
+    {
+      "file": "internal/tui/components/info_dialogs.go",
+      "chinese_comment_lines": 31
+    },
+    {
+      "file": "cmd_plasma_propose.go",
+      "chinese_comment_lines": 30
+    },
+    {
+      "file": "internal/agents/director/planner_steer_interrupt.go",
+      "chinese_comment_lines": 30
+    },
+    {
+      "file": "internal/agents/ptc_prompt.go",
+      "chinese_comment_lines": 30
+    },
+    {
+      "file": "internal/compression/truncate_results.go",
+      "chinese_comment_lines": 30
+    },
+    {
+      "file": "internal/llm/provider_error.go",
+      "chinese_comment_lines": 30
+    },
+    {
+      "file": "internal/tui/ask_wrap.go",
+      "chinese_comment_lines": 30
+    },
+    {
+      "file": "internal/tui/tui_search.go",
+      "chinese_comment_lines": 30
+    },
+    {
+      "file": "internal/tui/tui_update_timeline.go",
+      "chinese_comment_lines": 30
+    },
+    {
+      "file": "cmd_plasma_support.go",
+      "chinese_comment_lines": 29
+    },
+    {
+      "file": "internal/agents/resume_state.go",
+      "chinese_comment_lines": 29
+    },
+    {
+      "file": "internal/blueprint/scan_options.go",
+      "chinese_comment_lines": 29
+    },
+    {
+      "file": "internal/llm/engine.go",
+      "chinese_comment_lines": 29
+    },
+    {
+      "file": "internal/telemetry/metric_otlp.go",
+      "chinese_comment_lines": 29
+    },
+    {
+      "file": "internal/agents/blueprint_view.go",
+      "chinese_comment_lines": 28
+    },
+    {
+      "file": "internal/app/plasma.go",
+      "chinese_comment_lines": 28
+    },
+    {
+      "file": "internal/blueprint/section.go",
+      "chinese_comment_lines": 28
+    },
+    {
+      "file": "internal/config/resume.go",
+      "chinese_comment_lines": 28
+    },
+    {
+      "file": "internal/messaging/message_publisher.go",
+      "chinese_comment_lines": 28
+    },
+    {
+      "file": "internal/tui/components/resume_dialog.go",
+      "chinese_comment_lines": 28
+    },
+    {
+      "file": "internal/tui/tui_profile_create.go",
+      "chinese_comment_lines": 28
+    },
+    {
+      "file": "internal/llm/toolargs_progress.go",
+      "chinese_comment_lines": 27
+    },
+    {
+      "file": "internal/tools/adapter.go",
+      "chinese_comment_lines": 27
+    },
+    {
+      "file": "internal/tui/tui_tabs.go",
+      "chinese_comment_lines": 27
+    },
+    {
+      "file": "internal/agents/blueprint_evidence.go",
+      "chinese_comment_lines": 26
+    },
+    {
+      "file": "internal/agents/director/planner_delegation_budget.go",
+      "chinese_comment_lines": 26
+    },
+    {
+      "file": "internal/agents/git_checkpoint.go",
+      "chinese_comment_lines": 26
+    },
+    {
+      "file": "internal/blackboard/resolve.go",
+      "chinese_comment_lines": 26
+    },
+    {
+      "file": "internal/plasma/render.go",
+      "chinese_comment_lines": 26
+    },
+    {
+      "file": "internal/shutdown/shutdown.go",
+      "chinese_comment_lines": 26
+    },
+    {
+      "file": "internal/tools/flow_control.go",
+      "chinese_comment_lines": 26
+    },
+    {
+      "file": "internal/tui/tui_update.go",
+      "chinese_comment_lines": 26
+    },
+    {
+      "file": "internal/agents/plasma_cli.go",
+      "chinese_comment_lines": 25
+    },
+    {
+      "file": "internal/agents/specs.go",
+      "chinese_comment_lines": 25
+    },
+    {
+      "file": "internal/blueprint/commit.go",
+      "chinese_comment_lines": 25
+    },
+    {
+      "file": "internal/tools/browser_operations.go",
+      "chinese_comment_lines": 25
+    },
+    {
+      "file": "internal/blueprint/gc.go",
+      "chinese_comment_lines": 24
+    },
+    {
+      "file": "internal/llm/fallback.go",
+      "chinese_comment_lines": 24
+    },
+    {
+      "file": "internal/telemetry/trace_key.go",
+      "chinese_comment_lines": 24
+    },
+    {
+      "file": "internal/tui/common/list_metrics.go",
+      "chinese_comment_lines": 24
+    },
+    {
+      "file": "internal/tui/components/help_dialog.go",
+      "chinese_comment_lines": 24
+    },
+    {
+      "file": "internal/tui/i18n.go",
+      "chinese_comment_lines": 24
+    },
+    {
+      "file": "internal/tui/layout/engine.go",
+      "chinese_comment_lines": 24
+    },
+    {
+      "file": "internal/tui/tui_proposals.go",
+      "chinese_comment_lines": 24
+    },
+    {
+      "file": "internal/agents/browser_agent.go",
+      "chinese_comment_lines": 23
+    },
+    {
+      "file": "internal/agents/director/planner_provider_error.go",
+      "chinese_comment_lines": 23
+    },
+    {
+      "file": "internal/agents/module_docs.go",
+      "chinese_comment_lines": 23
+    },
+    {
+      "file": "internal/agents/prompt_export.go",
+      "chinese_comment_lines": 23
+    },
+    {
+      "file": "internal/app/blueprint_runtime.go",
+      "chinese_comment_lines": 23
+    },
+    {
+      "file": "internal/app/mcp.go",
+      "chinese_comment_lines": 23
+    },
+    {
+      "file": "internal/blueprint/atom.go",
+      "chinese_comment_lines": 23
+    },
+    {
+      "file": "internal/http/task_gate.go",
+      "chinese_comment_lines": 23
+    },
+    {
+      "file": "cmd_plasma_render.go",
+      "chinese_comment_lines": 22
+    },
+    {
+      "file": "internal/agents/types.go",
+      "chinese_comment_lines": 22
+    },
+    {
+      "file": "internal/models/score.go",
+      "chinese_comment_lines": 22
+    },
+    {
+      "file": "internal/recovery/circuit_breaker.go",
+      "chinese_comment_lines": 22
+    },
+    {
+      "file": "internal/agents/toolbatch/plan.go",
+      "chinese_comment_lines": 21
+    },
+    {
+      "file": "internal/blueprint/prosepath.go",
+      "chinese_comment_lines": 21
+    },
+    {
+      "file": "internal/blueprint/scan.go",
+      "chinese_comment_lines": 21
+    },
+    {
+      "file": "internal/compression/options.go",
+      "chinese_comment_lines": 21
+    },
+    {
+      "file": "internal/plasma/ir.go",
+      "chinese_comment_lines": 21
+    },
+    {
+      "file": "internal/toolspec/spec.go",
+      "chinese_comment_lines": 21
+    },
+    {
+      "file": "internal/tui/components/timeout_dialog.go",
+      "chinese_comment_lines": 21
+    },
+    {
+      "file": "internal/agents/deps.go",
+      "chinese_comment_lines": 20
+    },
+    {
+      "file": "internal/plasma/palette.go",
+      "chinese_comment_lines": 20
+    },
+    {
+      "file": "internal/tools/cog_budget.go",
+      "chinese_comment_lines": 20
+    },
+    {
+      "file": "internal/tui/ask_reader.go",
+      "chinese_comment_lines": 20
+    },
+    {
+      "file": "internal/agents/exit_payload.go",
+      "chinese_comment_lines": 19
+    },
+    {
+      "file": "internal/blackboard/gc.go",
+      "chinese_comment_lines": 19
+    },
+    {
+      "file": "internal/config/llm_timeout.go",
+      "chinese_comment_lines": 19
+    },
+    {
+      "file": "internal/http/types.go",
+      "chinese_comment_lines": 19
+    },
+    {
+      "file": "internal/llm/inflight.go",
+      "chinese_comment_lines": 19
+    },
+    {
+      "file": "internal/memory/rollout_ctx.go",
+      "chinese_comment_lines": 19
+    },
+    {
+      "file": "internal/plasma/report.go",
+      "chinese_comment_lines": 19
+    },
+    {
+      "file": "internal/ptc/edit.go",
+      "chinese_comment_lines": 19
+    },
+    {
+      "file": "internal/tui/common/hintbar.go",
+      "chinese_comment_lines": 19
+    },
+    {
+      "file": "internal/tui/components/routing_dialog.go",
+      "chinese_comment_lines": 19
+    },
+    {
+      "file": "internal/tui/components/telemetry_content_dialog.go",
+      "chinese_comment_lines": 19
+    },
+    {
+      "file": "internal/tui/tui_helpers.go",
+      "chinese_comment_lines": 19
+    },
+    {
+      "file": "cmd_plasma_render_evolve.go",
+      "chinese_comment_lines": 18
+    },
+    {
+      "file": "internal/blueprint/scan_edges.go",
+      "chinese_comment_lines": 18
+    },
+    {
+      "file": "internal/blueprint/scan_manifest.go",
+      "chinese_comment_lines": 18
+    },
+    {
+      "file": "internal/browserctl/session.go",
+      "chinese_comment_lines": 18
+    },
+    {
+      "file": "internal/sandbox/linux_mock.go",
+      "chinese_comment_lines": 18
+    },
+    {
+      "file": "internal/tokenutil/tokenutil.go",
+      "chinese_comment_lines": 18
+    },
+    {
+      "file": "internal/tools/specs_ptc.go",
+      "chinese_comment_lines": 18
+    },
+    {
+      "file": "internal/tui/tui_history.go",
+      "chinese_comment_lines": 18
+    },
+    {
+      "file": "internal/tui/tui_steer.go",
+      "chinese_comment_lines": 18
+    },
+    {
+      "file": "internal/tui/tui_stream_discard.go",
+      "chinese_comment_lines": 18
+    },
+    {
+      "file": "internal/util/atomic.go",
+      "chinese_comment_lines": 18
+    },
+    {
+      "file": "internal/agents/blueprint_tool.go",
+      "chinese_comment_lines": 17
+    },
+    {
+      "file": "internal/artifact/summary.go",
+      "chinese_comment_lines": 17
+    },
+    {
+      "file": "internal/models/autoupdate.go",
+      "chinese_comment_lines": 17
+    },
+    {
+      "file": "internal/ptc/manifest.go",
+      "chinese_comment_lines": 17
+    },
+    {
+      "file": "internal/telemetry/meter.go",
+      "chinese_comment_lines": 17
+    },
+    {
+      "file": "internal/tools/search_operations.go",
+      "chinese_comment_lines": 17
+    },
+    {
+      "file": "internal/tools/specs_file.go",
+      "chinese_comment_lines": 17
+    },
+    {
+      "file": "internal/acp/runner.go",
+      "chinese_comment_lines": 16
+    },
+    {
+      "file": "internal/agents/devops.go",
+      "chinese_comment_lines": 16
+    },
+    {
+      "file": "internal/agents/director/stop_kind.go",
+      "chinese_comment_lines": 16
+    },
+    {
+      "file": "internal/agents/director_adapter.go",
+      "chinese_comment_lines": 16
+    },
+    {
+      "file": "internal/blueprint/display.go",
+      "chinese_comment_lines": 16
+    },
+    {
+      "file": "internal/plasma/grade.go",
+      "chinese_comment_lines": 16
+    },
+    {
+      "file": "internal/telemetry/session_ctx.go",
+      "chinese_comment_lines": 16
+    },
+    {
+      "file": "internal/agents/chat.go",
+      "chinese_comment_lines": 15
+    },
+    {
+      "file": "internal/agents/plasma_defaults.go",
+      "chinese_comment_lines": 15
+    },
+    {
+      "file": "internal/blackboard/board.go",
+      "chinese_comment_lines": 15
+    },
+    {
+      "file": "internal/blueprint/guard.go",
+      "chinese_comment_lines": 15
+    },
+    {
+      "file": "internal/blueprint/store.go",
+      "chinese_comment_lines": 15
+    },
+    {
+      "file": "internal/http/websocket.go",
+      "chinese_comment_lines": 15
+    },
+    {
+      "file": "internal/messaging/consumers/tui.go",
+      "chinese_comment_lines": 15
+    },
+    {
+      "file": "internal/ptc/stub.go",
+      "chinese_comment_lines": 15
+    },
+    {
+      "file": "internal/tools/deepthinking.go",
+      "chinese_comment_lines": 15
+    },
+    {
+      "file": "cmd_acp.go",
+      "chinese_comment_lines": 14
+    },
+    {
+      "file": "internal/agents/director/planner_steer.go",
+      "chinese_comment_lines": 14
+    },
+    {
+      "file": "internal/agents/external.go",
+      "chinese_comment_lines": 14
+    },
+    {
+      "file": "internal/blueprint/revisions.go",
+      "chinese_comment_lines": 14
+    },
+    {
+      "file": "internal/browserctl/policy.go",
+      "chinese_comment_lines": 14
+    },
+    {
+      "file": "internal/config/deferred_tools.go",
+      "chinese_comment_lines": 14
+    },
+    {
+      "file": "internal/embedbin/embedbin.go",
+      "chinese_comment_lines": 14
+    },
+    {
+      "file": "internal/http/task_executor.go",
+      "chinese_comment_lines": 14
+    },
+    {
+      "file": "internal/tools/design.go",
+      "chinese_comment_lines": 14
+    },
+    {
+      "file": "internal/tui/anim.go",
+      "chinese_comment_lines": 14
+    },
+    {
+      "file": "internal/tui/setup_embed.go",
+      "chinese_comment_lines": 14
+    },
+    {
+      "file": "internal/tui/tui_keymap.go",
+      "chinese_comment_lines": 14
+    },
+    {
+      "file": "internal/agents/director/board_index.go",
+      "chinese_comment_lines": 13
+    },
+    {
+      "file": "internal/llm/delegate_queue_progress.go",
+      "chinese_comment_lines": 13
+    },
+    {
+      "file": "internal/memory/rollout_types.go",
+      "chinese_comment_lines": 13
+    },
+    {
+      "file": "internal/ptc/check.go",
+      "chinese_comment_lines": 13
+    },
+    {
+      "file": "internal/skills/render.go",
+      "chinese_comment_lines": 13
+    },
+    {
+      "file": "internal/tools/user_confirm.go",
+      "chinese_comment_lines": 13
+    },
+    {
+      "file": "internal/tui/components/info_text_panel.go",
+      "chinese_comment_lines": 13
+    },
+    {
+      "file": "internal/tui/setup_presets.go",
+      "chinese_comment_lines": 13
+    },
+    {
+      "file": "internal/agents/tool_logger.go",
+      "chinese_comment_lines": 12
+    },
+    {
+      "file": "internal/config/tool_timeout.go",
+      "chinese_comment_lines": 12
+    },
+    {
+      "file": "internal/llm/netretry.go",
+      "chinese_comment_lines": 12
+    },
+    {
+      "file": "internal/memory/rollout_convert.go",
+      "chinese_comment_lines": 12
+    },
+    {
+      "file": "internal/plasma/elaborate.go",
+      "chinese_comment_lines": 12
+    },
+    {
+      "file": "internal/projectid/projectid.go",
+      "chinese_comment_lines": 12
+    },
+    {
+      "file": "internal/tools/file_edit.go",
+      "chinese_comment_lines": 12
+    },
+    {
+      "file": "internal/tools/skill_operations.go",
+      "chinese_comment_lines": 12
+    },
+    {
+      "file": "cmd_plasma_promote.go",
+      "chinese_comment_lines": 11
+    },
+    {
+      "file": "cmd_plasma_sample.go",
+      "chinese_comment_lines": 11
+    },
+    {
+      "file": "internal/agents/compression_options.go",
+      "chinese_comment_lines": 11
+    },
+    {
+      "file": "internal/agents/director/project_context.go",
+      "chinese_comment_lines": 11
+    },
+    {
+      "file": "internal/llm/slow_call.go",
+      "chinese_comment_lines": 11
+    },
+    {
+      "file": "internal/skills/frontmatter.go",
+      "chinese_comment_lines": 11
+    },
+    {
+      "file": "internal/agents/director/exit_payload.go",
+      "chinese_comment_lines": 10
+    },
+    {
+      "file": "internal/agents/director/metrics.go",
+      "chinese_comment_lines": 10
+    },
+    {
+      "file": "internal/agents/director/planner_diag.go",
+      "chinese_comment_lines": 10
+    },
+    {
+      "file": "internal/agents/director/planner_memory.go",
+      "chinese_comment_lines": 10
+    },
+    {
+      "file": "internal/app/skills.go",
+      "chinese_comment_lines": 10
+    },
+    {
+      "file": "internal/browserctl/spawn.go",
+      "chinese_comment_lines": 10
+    },
+    {
+      "file": "internal/tui/tui_update_autocomplete.go",
+      "chinese_comment_lines": 10
+    },
+    {
+      "file": "internal/util/ctx.go",
+      "chinese_comment_lines": 10
+    },
+    {
+      "file": "internal/agents/checkpoint.go",
+      "chinese_comment_lines": 9
+    },
+    {
+      "file": "internal/agents/toolargs_progress.go",
+      "chinese_comment_lines": 9
+    },
+    {
+      "file": "internal/config/default_config.go",
+      "chinese_comment_lines": 9
+    },
+    {
+      "file": "internal/llm/tool_arguments.go",
+      "chinese_comment_lines": 9
+    },
+    {
+      "file": "internal/logging/logger.go",
+      "chinese_comment_lines": 9
+    },
+    {
+      "file": "internal/mcp/protocol.go",
+      "chinese_comment_lines": 9
+    },
+    {
+      "file": "internal/plasma/telemetry.go",
+      "chinese_comment_lines": 9
+    },
+    {
+      "file": "internal/ptc/cache.go",
+      "chinese_comment_lines": 9
+    },
+    {
+      "file": "internal/blackboard/note.go",
+      "chinese_comment_lines": 8
+    },
+    {
+      "file": "internal/browserctl/config.go",
+      "chinese_comment_lines": 8
+    },
+    {
+      "file": "internal/tools/file_operations.go",
+      "chinese_comment_lines": 8
+    },
+    {
+      "file": "internal/tools/specs_browser.go",
+      "chinese_comment_lines": 8
+    },
+    {
+      "file": "internal/agents/tool_budget.go",
+      "chinese_comment_lines": 7
+    },
+    {
+      "file": "internal/browserctl/render.go",
+      "chinese_comment_lines": 7
+    },
+    {
+      "file": "internal/globalctx/repo_context_store.go",
+      "chinese_comment_lines": 7
+    },
+    {
+      "file": "internal/messaging/message_consumer.go",
+      "chinese_comment_lines": 7
+    },
+    {
+      "file": "internal/tools/specs_code.go",
+      "chinese_comment_lines": 7
+    },
+    {
+      "file": "internal/tools/specs_cog.go",
+      "chinese_comment_lines": 7
+    },
+    {
+      "file": "internal/tui/components/dialog.go",
+      "chinese_comment_lines": 7
+    },
+    {
+      "file": "scripts/protoc-gen-yagent/generator_go.go",
+      "chinese_comment_lines": 7
+    },
+    {
+      "file": "scripts/protoc-gen-yagent/generator_schema.go",
+      "chinese_comment_lines": 7
+    },
+    {
+      "file": "internal/agents/director/toolargs_progress.go",
+      "chinese_comment_lines": 6
+    },
+    {
+      "file": "internal/agents/list_notes_tool.go",
+      "chinese_comment_lines": 6
+    },
+    {
+      "file": "internal/agents/tool_timeout.go",
+      "chinese_comment_lines": 6
+    },
+    {
+      "file": "internal/config/concurrency.go",
+      "chinese_comment_lines": 6
+    },
+    {
+      "file": "internal/globalctx/env_view.go",
+      "chinese_comment_lines": 6
+    },
+    {
+      "file": "internal/ptc/diag.go",
+      "chinese_comment_lines": 6
+    },
+    {
+      "file": "scripts/protoc-gen-yagent/generator_ts.go",
+      "chinese_comment_lines": 6
+    },
+    {
+      "file": "scripts/protoc-gen-yagent/utils.go",
+      "chinese_comment_lines": 6
+    },
+    {
+      "file": "cmd_plasma_render_store.go",
+      "chinese_comment_lines": 5
+    },
+    {
+      "file": "internal/agents/diagnostics.go",
+      "chinese_comment_lines": 5
+    },
+    {
+      "file": "internal/agents/director/types.go",
+      "chinese_comment_lines": 5
+    },
+    {
+      "file": "internal/blueprint/scan_fingerprint.go",
+      "chinese_comment_lines": 5
+    },
+    {
+      "file": "internal/llm/call_timeout.go",
+      "chinese_comment_lines": 5
+    },
+    {
+      "file": "internal/memory/context.go",
+      "chinese_comment_lines": 5
+    },
+    {
+      "file": "internal/plasma/suggest.go",
+      "chinese_comment_lines": 5
+    },
+    {
+      "file": "internal/tools/specs_flow.go",
+      "chinese_comment_lines": 5
+    },
+    {
+      "file": "internal/tools/specs_skill.go",
+      "chinese_comment_lines": 5
+    },
+    {
+      "file": "internal/toolspec/probe.go",
+      "chinese_comment_lines": 5
+    },
+    {
+      "file": "internal/toolspec/text.go",
+      "chinese_comment_lines": 5
+    },
+    {
+      "file": "internal/browserctl/context.go",
+      "chinese_comment_lines": 4
+    },
+    {
+      "file": "internal/tools/micro_agent.go",
+      "chinese_comment_lines": 4
+    },
+    {
+      "file": "internal/util/cappedbuffer.go",
+      "chinese_comment_lines": 4
+    },
+    {
+      "file": "internal/util/snakecase.go",
+      "chinese_comment_lines": 4
+    },
+    {
+      "file": "internal/browserctl/binary.go",
+      "chinese_comment_lines": 3
+    },
+    {
+      "file": "internal/browserctl/interfaces.go",
+      "chinese_comment_lines": 3
+    },
+    {
+      "file": "internal/globalctx/global_context.go",
+      "chinese_comment_lines": 3
+    },
+    {
+      "file": "internal/tui/tui_dialogs.go",
+      "chinese_comment_lines": 3
+    },
+    {
+      "file": "scripts/protoc-gen-yagent/main.go",
+      "chinese_comment_lines": 3
+    },
+    {
+      "file": "internal/agents/read_note_tool.go",
+      "chinese_comment_lines": 2
+    },
+    {
+      "file": "internal/tui/styles.go",
+      "chinese_comment_lines": 2
+    },
+    {
+      "file": "internal/tui/tui_fzf.go",
+      "chinese_comment_lines": 2
+    },
+    {
+      "file": "scripts/protoc-gen-yagent/types.go",
+      "chinese_comment_lines": 1
+    }
+  ]
+}
