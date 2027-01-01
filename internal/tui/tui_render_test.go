@@ -71,8 +71,9 @@ func TestRenderThinkingCollapsed(t *testing.T) {
 			if want := "💭 ×" + strconv.Itoa(tt.wantParagraph) + " │ "; !strings.HasPrefix(plain, want) {
 				t.Errorf("前缀 = %q, want %q", plain[:min(len(plain), 12)], want)
 			}
-			if w := lipgloss.Width(result); w > tt.maxWidth-2 {
-				t.Errorf("可见宽度 %d 超过内宽 %d", w, tt.maxWidth-2)
+			// maxWidth 传的就是正文内宽（renderSingleEntry 的口径），视口不再额外扣 2 列。
+			if w := lipgloss.Width(result); w > tt.maxWidth {
+				t.Errorf("可见宽度 %d 超过内宽 %d", w, tt.maxWidth)
 			}
 			if dots := strings.HasSuffix(plain, "…"); dots != tt.wantDots {
 				t.Errorf("尾部省略号 = %v, want %v（%q）", dots, tt.wantDots, plain)
@@ -106,9 +107,10 @@ func TestRenderThinkingExpanded(t *testing.T) {
 	if !strings.Contains(plain, "    │ ") {
 		t.Errorf("折行续行缺少 6 列导轨\n%s", plain)
 	}
+	// maxWidth 就是正文内宽（renderSingleEntry 的口径），行宽必须 ≤ 它。
 	for _, line := range strings.Split(got, "\n") {
-		if w := lipgloss.Width(line); w > maxWidth-2 {
-			t.Errorf("行宽 %d 超过内宽 %d：%q", w, maxWidth-2, stripANSI(line))
+		if w := lipgloss.Width(line); w > maxWidth {
+			t.Errorf("行宽 %d 超过内宽 %d：%q", w, maxWidth, stripANSI(line))
 		}
 	}
 }
@@ -124,7 +126,7 @@ func TestRebuildContentCache_TrimsStaleContentParts(t *testing.T) {
 	seedBodyEntries(m, entries...)
 
 	m.logEntries = append([]logEntry(nil), entries[:3]...)
-	m.prevViewportWidth = m.viewport.Width() // 走"宽度没变"的增量分支：残留只有 shrink 分支能修
+	m.prevViewportWidth = m.viewportInnerWidth() // 走"宽度没变"的增量分支：残留只有 shrink 分支能修
 	m.body.forget()
 
 	m.rebuildContentCache()
@@ -160,13 +162,13 @@ func TestRebuildContentCache_AppendedDirtyEntryAlignsFirst(t *testing.T) {
 	})
 	m.markEntryDirty(idx)
 	// 宽度与上一帧一致，逼出"增量分支"（整段重排会顺带把长度补齐，掩盖顺序问题）。
-	m.prevViewportWidth = m.viewport.Width()
+	m.prevViewportWidth = m.viewportInnerWidth()
 
 	if len(m.contentParts) != len(m.logEntries)-1 {
 		t.Fatalf("夹具需要 contentParts 比 logEntries 恰好短 1：%d vs %d",
 			len(m.contentParts), len(m.logEntries))
 	}
-	want := m.renderSingleEntry(&m.logEntries[idx], m.viewport.Width())
+	want := m.renderSingleEntry(&m.logEntries[idx], m.viewportInnerWidth())
 	if want == "" {
 		t.Fatalf("夹具失效：新条目渲染为空，无法断言正文落进了缓存")
 	}

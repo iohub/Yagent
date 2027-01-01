@@ -12,6 +12,8 @@ import (
 
 	"charm.land/glamour/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/rivo/uniseg"
 )
 
 // computeFooterHeight 返回 viewport 以下所有区块的总行数，必须与 View() 的 footer 拼接逐行对应。
@@ -113,6 +115,45 @@ func (m *model) invalidateFooterCache() {
 	m.askBlockValid = false
 }
 
+// viewportInnerWidth 是正文真正能排版到的列数：viewport 的 Style 是 Padding(0,1)（tui_model.go），
+// 而 viewport 在 SoftWrap=false 下用 ansi.Cut(lines[i], 0, Width()-frameSize) 硬切，所以传给任何
+// 渲染器的宽度预算都必须是这个内宽 —— 按外宽排的那一版恒多 2 列，切口正好落在 dashboard 左边框前。
+func (m *model) viewportInnerWidth() int {
+	w := m.viewport.Width() - m.viewport.Style.GetHorizontalFrameSize()
+	if w < 0 {
+		w = 0
+	}
+	return w
+}
+
+// glamourGutter 是 glamour 折行宽度相对正文内宽让出的列数：glamour 会再给列表/引用块加缩进，
+// 折到满宽就会被 viewport 切掉尾部，留 4 列余量。
+const glamourGutter = 4
+
+// markdownRenderWidth 把正文内宽换算成 glamour 的折行宽度；返回值恒 ≤ innerWidth（窄屏连 gutter
+// 都让不出时把整个内宽交给 glamour）。恒定口径是「折行宽度不许超过渲染预算」。
+func markdownRenderWidth(innerWidth int) int {
+	w := innerWidth - glamourGutter
+	if w < 16 {
+		w = innerWidth
+	}
+	if w < 1 {
+		w = 1
+	}
+	return w
+}
+
+// syncGlamourWidth 让 m.glamourRenderer 跟着当前正文内宽走。dashboard 出现/消失、滚动条列
+// 出现/消失都会改内宽而不发 WindowSizeMsg，只在 resizeViewport 里刷新会让 glamour 停在旧宽度上。
+func (m *model) syncGlamourWidth(inner int) {
+	w := markdownRenderWidth(inner)
+	if m.glamourWidth == w {
+		return // 宽度没变（或已试过且拿不到渲染器）：不动
+	}
+	m.glamourWidth = w
+	m.glamourRenderer = m.getGlamourRenderer(w)
+}
+
 func (m *model) getGlamourRenderer(width int) *glamour.TermRenderer {
 	if width <= 0 {
 		width = 80
@@ -148,13 +189,7 @@ func (m *model) resizeViewport() {
 	m.viewport.SetHeight(l.height)
 
 	if m.termWidth > 0 && l.contentWidth > 0 {
-		frameSize := m.viewport.Style.GetHorizontalFrameSize()
-		const glamourGutter = 4
-		glamourWidth := l.contentWidth - frameSize - glamourGutter
-		if glamourWidth < 40 {
-			glamourWidth = 40
-		}
-		m.glamourRenderer = m.getGlamourRenderer(glamourWidth)
+		m.syncGlamourWidth(m.viewportInnerWidth())
 	}
 	m.updateViewportCache()
 }
@@ -164,6 +199,7 @@ func (m *model) invalidateRenderedCache() {
 		m.logEntries[i].clearRenderCache()
 	}
 	m.glamourRenderers = nil
+	m.glamourWidth = 0
 	m.markAllEntriesDirty()
 }
 
@@ -220,7 +256,9 @@ func (m *model) rebuildContentCache() {
 		return
 	}
 
-	currentWidth := m.viewport.Width()
+	// 渲染预算必须是正文内宽（viewport.Width() 减 Style 的 Padding(0,1)）：viewport 只会给
+	// 内宽这么多列，按外宽排的成品会被 ansi.Cut 硬切在最右边。
+	currentWidth := m.viewportInnerWidth()
 	widthChanged := currentWidth != m.prevViewportWidth
 
 	// firstChanged 是"从哪一条起需要重新排版"，正文索引按它做增量重建。
@@ -311,7 +349,16 @@ func rendersMarkdownBody(name string) bool {
 	return false
 }
 
+// renderSingleEntry 渲染单条日志。width 是**正文内宽**（viewport.Width() - Style 横向边框），
+// 与 rebuildContentCache 传给下面各渲染器的预算同一口径。
+//
+// 出口统一裁一刀（clipToWidth）：任何渲染器算错列宽都不许把正文顶到 dashboard 左边框外 ——
+// viewport 在 SoftWrap=false 下会用 ansi.Cut 硬切，切口正好落在 dashboard 前 2 列。
 func (m *model) renderSingleEntry(entry *logEntry, width int) string {
+	return clipToWidth(m.renderEntryBody(entry, width), width)
+}
+
+func (m *model) renderEntryBody(entry *logEntry, width int) string {
 	if entry.toolEntry != nil && entry.toolEntry.Status == ToolStatusRunning {
 		return renderToolEntryWithAnim(*entry, width, m.anim)
 	}
@@ -360,12 +407,13 @@ func (m *model) renderSingleEntry(entry *logEntry, width int) string {
 			entry.toolEntry.Result != nil &&
 			entry.toolEntry.Result.Content != "" &&
 			m.glamourRenderer != nil {
-			if cached, ok := m.getGlamourCached(entry.toolEntry.Result.Content); ok {
+			mdWidth := markdownRenderWidth(width)
+			if cached, ok := m.getGlamourCached(entry.toolEntry.Result.Content, mdWidth); ok {
 				entry.setCachedRender(cached, width)
 				return cached
 			}
-			rendered := m.renderDeepThinkingEntry(entry)
-			m.putGlamourCached(entry.toolEntry.Result.Content, rendered)
+			rendered := m.renderDeepThinkingEntry(entry, width)
+			m.putGlamourCached(entry.toolEntry.Result.Content, rendered, mdWidth)
 			entry.setCachedRender(rendered, width)
 			return rendered
 		}
@@ -375,7 +423,7 @@ func (m *model) renderSingleEntry(entry *logEntry, width int) string {
 	}
 
 	if entry.diffText != "" {
-		rendered := renderDiff(entry)
+		rendered := renderDiff(entry, width)
 		entry.setCachedRender(rendered, width)
 		return rendered
 	}
@@ -409,6 +457,9 @@ const thinklinkPanelGutter = 4
 
 // renderStreamEntry 渲染流式条目：已闭合的 <thought> 块渲染成面板，未闭合的尾巴保持原文。面板按块
 // memo，输出与一次性渲染全部块逐字相同（TestTUI_StreamPanelsMatchOneShot）。
+//
+// 原文尾巴按显示列宽硬折行（wrapToDisplayWidth）：流式正文不套 markdown，长 URL / 长代码行按原样
+// 吐出来会宽过整个正文面板，右半截看不见（过去被 viewport 的 ansi.Cut 直接切掉）。
 func renderStreamEntry(entry *logEntry, width int) string {
 	content := entry.streamContent
 	if entry.streaming && content != "" {
@@ -416,7 +467,7 @@ func renderStreamEntry(entry *logEntry, width int) string {
 	}
 	blocks, rest := thinklink.SplitThoughtBlocks(content)
 	if len(blocks) == 0 {
-		return content
+		return wrapToDisplayWidth(content, width)
 	}
 
 	panelW := width - thinklinkPanelGutter
@@ -428,7 +479,7 @@ func renderStreamEntry(entry *logEntry, width int) string {
 		entry.streamPanels = append(entry.streamPanels, renderThinklinkPanel(block, panelW))
 		entry.streamPanelSrc = append(entry.streamPanelSrc, block)
 	}
-	return joinThinklinkPanels(strings.Join(entry.streamPanels, "\n"), rest)
+	return joinThinklinkPanels(strings.Join(entry.streamPanels, "\n"), wrapToDisplayWidth(rest, width))
 }
 
 // sameThoughtBlockPrefix 校验已画的面板对应的那批块还是同一批（流式正文正常只追加）。
@@ -452,7 +503,7 @@ func (m *model) renderAssistantContent(content string, width int) (string, bool)
 		body = content
 	}
 
-	rendered, ok := m.renderMarkdownBody(body)
+	rendered, ok := m.renderMarkdownBody(body, width)
 	if !ok && !hasBlocks {
 		return "", false
 	}
@@ -464,21 +515,24 @@ func (m *model) renderAssistantContent(content string, width int) (string, bool)
 }
 
 // renderMarkdownBody 渲染去掉 thought 块之后的正文；glamour 不可用或失败时返回原文与 ok=false。
-func (m *model) renderMarkdownBody(body string) (string, bool) {
+// 折行宽度由 width（正文内宽）现算，**跟着当前列宽走**：dashboard / 滚动条列出现消失都会改内宽
+// 而不发 WindowSizeMsg，渲染器与缓存键都必须带上宽度，否则会拿旧宽度的成品去填新宽度的列。
+func (m *model) renderMarkdownBody(body string, width int) (string, bool) {
 	if body == "" {
 		return "", true
 	}
+	m.syncGlamourWidth(width)
 	if m.glamourRenderer == nil {
 		return body, false
 	}
-	if cached, ok := m.getGlamourCached(body); ok {
+	if cached, ok := m.getGlamourCached(body, m.glamourWidth); ok {
 		return cached, true
 	}
 	rendered, err := m.glamourRenderer.Render(body)
 	if err != nil {
 		return body, false
 	}
-	m.putGlamourCached(body, rendered)
+	m.putGlamourCached(body, rendered, m.glamourWidth)
 	return rendered, true
 }
 
@@ -516,12 +570,82 @@ func joinThinklinkPanels(panels, body string) string {
 	}
 }
 
+// ── 显示列宽口径的裁剪与折行 ────────────────────────────────────────────────
+//
+// 全仓只有一把尺子：显示列宽（uniseg.StringWidth，见 cellWidth）。rune 计数在 CJK / emoji 上
+// 会把 1 个字符当 1 列，排出来的行实际宽两列 —— viewport 兜不住，只能被 ansi.Cut 切掉。
+
+// clipToWidth 把渲染结果逐行裁到 width 以内，ANSI 序列由 ansi.Truncate 负责闭合（不会把颜色
+// 截成半截转义）。本来就合规的串原样返回，一个字节都不动。
+func clipToWidth(s string, width int) string {
+	if width <= 0 || s == "" {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	changed := false
+	for i, ln := range lines {
+		if lipgloss.Width(ln) > width {
+			lines[i] = ansi.Truncate(ln, width, "")
+			changed = true
+		}
+	}
+	if !changed {
+		return s
+	}
+	return strings.Join(lines, "\n")
+}
+
+// splitByDisplayWidth 按显示列宽把一个串切成若干段，每段 ≤ width，切点落在 grapheme 簇边界上。
+// 单个字符就比 width 宽（CJK 遇 width=1）时至少吃掉一个簇，保证循环终止。
+func splitByDisplayWidth(s string, width int) []string {
+	if width < 1 {
+		width = 1
+	}
+	var out []string
+	for s != "" {
+		if cellWidth(s) <= width {
+			return append(out, s)
+		}
+		head, tail := cutCells(s, width)
+		if head == "" {
+			g := uniseg.NewGraphemes(s)
+			if !g.Next() {
+				return append(out, s)
+			}
+			_, end := g.Positions()
+			head, tail = s[:end], s[end:]
+		}
+		out = append(out, head)
+		s = tail
+	}
+	return out
+}
+
+// wrapToDisplayWidth 按显示列宽硬折行：每一行切到 ≤ width。空行、缩进、制表符原样保留，
+// 不做词折叠 —— 流式正文里的代码与 URL 不能被重排。只用于无样式文本。
+func wrapToDisplayWidth(s string, width int) string {
+	if width <= 0 || s == "" {
+		return s
+	}
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		if line == "" {
+			out = append(out, "")
+			continue
+		}
+		out = append(out, splitByDisplayWidth(line, width)...)
+	}
+	return strings.Join(out, "\n")
+}
+
 // thinkRailGutter 展开态思考块的编号+导轨列宽："  1 │ " 与 "    │ " 都是 6 列。
 const thinkRailGutter = 6
 
 // renderThinkingBlock 渲染 thinking 条目：折叠态一行、展开态逐段编号折行，形态由 m.thinkDetailOpen 决定。
+// width 已是正文内宽（renderSingleEntry 的口径），这里**不再减 2** —— viewport 的 Padding(0,1)
+// 已经在 viewportInnerWidth 里扣过了，重复扣会让内容平白少两列。
 func (m *model) renderThinkingBlock(entry *logEntry, width int) string {
-	inner := width - 2 // viewport 的 Padding(0,1)
+	inner := width
 	if inner < 20 {
 		inner = 20
 	}
@@ -553,7 +677,8 @@ func renderThinkingCollapsed(content string, inner int) string {
 	if room < 8 {
 		room = 8
 	}
-	return head + thinkTextStyle.Render(truncateThinklinkRunes(paras[0], room))
+	// 截断按显示列宽：CJK / emoji 一个字占 2 列，按 rune 数截会把行撑到两倍宽。
+	return head + thinkTextStyle.Render(truncateToDisplayWidth(paras[0], room))
 }
 
 func renderThinkingExpanded(content string, inner int) string {
@@ -590,9 +715,7 @@ func (m *model) toggleThinkDetail() {
 	m.rebuildViewportScrollLock()
 }
 
-func (m *model) renderDeepThinkingEntry(entry *logEntry) string {
-	maxWidth := m.viewport.Width()
-
+func (m *model) renderDeepThinkingEntry(entry *logEntry, maxWidth int) string {
 	toolEntry := entry.toolEntry
 	params := toolEntry.Call.Summary
 	if params == "" {
@@ -602,7 +725,7 @@ func (m *model) renderDeepThinkingEntry(entry *logEntry) string {
 	header := RenderHeader(toolEntry.Status, toolEntry.Call.Name, params, "")
 
 	mdContent := decodeIfJSONString(toolEntry.Result.Content)
-	renderedBody, err := m.getGlamourRenderer(maxWidth - 4).Render(mdContent)
+	renderedBody, err := m.getGlamourRenderer(markdownRenderWidth(maxWidth)).Render(mdContent)
 	if err != nil {
 		return renderToolEntry(*entry, maxWidth)
 	}
@@ -613,7 +736,7 @@ func (m *model) renderDeepThinkingEntry(entry *logEntry) string {
 func (m *model) appendLogEntry(entry *logEntry) {
 	m.viewportDirty = true
 	oldLen := len(m.contentParts)
-	m.contentParts = append(m.contentParts, m.renderSingleEntry(entry, m.viewport.Width()))
+	m.contentParts = append(m.contentParts, m.renderSingleEntry(entry, m.viewportInnerWidth()))
 	m.bodyRepaint(oldLen)
 }
 
@@ -1170,17 +1293,25 @@ func wrapText(text string, maxWidth int) string {
 		var current string
 		var currentWidth int
 		for _, word := range words {
-			w := lipgloss.Width(word)
-			if current == "" {
-				current = word
-				currentWidth = w
-			} else if currentWidth+1+w <= maxWidth {
-				current += " " + word
-				currentWidth += 1 + w
-			} else {
-				result = append(result, current)
-				current = word
-				currentWidth = w
+			// 一个词自己就超宽（无空格长串中文、URL）：按显示列宽硬切成几段，
+			// 否则整词塞进一行，盒子右边框会被顶到正文面板外。
+			pieces := splitByDisplayWidth(word, maxWidth)
+			for k, piece := range pieces {
+				if k > 0 {
+					result = append(result, current)
+					current, currentWidth = "", 0
+				}
+				w := lipgloss.Width(piece)
+				switch {
+				case current == "":
+					current, currentWidth = piece, w
+				case currentWidth+1+w <= maxWidth:
+					current += " " + piece
+					currentWidth += 1 + w
+				default:
+					result = append(result, current)
+					current, currentWidth = piece, w
+				}
 			}
 		}
 		if current != "" {
@@ -1242,7 +1373,7 @@ func extractDiffFromResult(result string) string {
 	return ""
 }
 
-func renderDiff(entry *logEntry) string {
+func renderDiff(entry *logEntry, width int) string {
 	var prefix string
 	icon := IconSuccess
 	if entry.isToolRunning {
@@ -1253,7 +1384,8 @@ func renderDiff(entry *logEntry) string {
 		prefix += " " + ParamMain.Render("· "+entry.executionSummary)
 	}
 
-	diffContent := RenderDiffContent(entry.diffText, 100)
+	// 宽度用传入的正文内宽：写死 100 列会在窄屏上把每一行都顶出正文面板。
+	diffContent := RenderDiffContent(entry.diffText, width)
 	return prefix + "\n" + diffContent
 }
 

@@ -734,11 +734,8 @@ func truncateLine(line string, maxWidth int) string {
 	if maxWidth <= 0 {
 		return line
 	}
-	runes := []rune(line)
-	if len(runes) <= maxWidth {
-		return line
-	}
-	return string(runes[:maxWidth-1]) + "…"
+	// 按显示列宽截断（不是 rune 数）：CJK / emoji 一个字占 2 列，按 rune 截会超宽一倍。
+	return truncateToDisplayWidth(line, maxWidth)
 }
 
 const maxAgentTagLen = 12

@@ -133,9 +133,12 @@ func (m *model) View() tea.View {
 		m.viewportViewValid = false
 	}
 
-	if m.hasDirtyEntries() || body.contentWidth != m.prevViewportWidth ||
+	// prevViewportWidth 记的是**正文内宽**（viewport.Width() 减 Style 边框），与 rebuildContentCache
+	// 的口径一致；这里必须同样按内宽比，否则 dashboard 出现/消失时永远判不出"宽度变了"。
+	innerWidth := m.viewportInnerWidth()
+	if m.hasDirtyEntries() || innerWidth != m.prevViewportWidth ||
 		len(m.contentParts) != len(m.logEntries) {
-		structural := body.contentWidth != m.prevViewportWidth ||
+		structural := innerWidth != m.prevViewportWidth ||
 			len(m.contentParts) != len(m.logEntries)
 		// bubbletea 每条消息都会调 View，一次 flush 就标一次脏：不挡掉的话重排次数等于 flush 次数（按 chunk 数触发）。
 		if !structural && m.streamDirtyHeld() {

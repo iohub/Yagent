@@ -98,7 +98,7 @@ func (m *model) handleTickMsg(msg tickMsg) (tea.Model, tea.Cmd) {
 
 			if hasVisibleAnim {
 				// Re-render only the visible animated entries
-				width := m.viewport.Width()
+				width := m.viewportInnerWidth()
 				for i := visStart; i <= visEnd && i < len(m.logEntries); i++ {
 					entry := &m.logEntries[i]
 					if (entry.toolEntry != nil && entry.toolEntry.Status == ToolStatusRunning) ||

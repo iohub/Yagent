@@ -115,7 +115,7 @@ func TestThinkingMerge_EmptyPartBetweenThinking(t *testing.T) {
 	}
 	m.contentParts = make([]string, len(m.logEntries))
 	for i := range m.logEntries {
-		m.contentParts[i] = m.renderSingleEntry(&m.logEntries[i], m.viewport.Width())
+		m.contentParts[i] = m.renderSingleEntry(&m.logEntries[i], m.viewportInnerWidth())
 	}
 	m.bodyInvalidate(0)
 
@@ -173,7 +173,7 @@ func TestThinkingMerge_DirectBlankPart(t *testing.T) {
 	}
 	m.contentParts = make([]string, len(m.logEntries))
 	for i := range m.logEntries {
-		m.contentParts[i] = m.renderSingleEntry(&m.logEntries[i], m.viewport.Width())
+		m.contentParts[i] = m.renderSingleEntry(&m.logEntries[i], m.viewportInnerWidth())
 	}
 	m.bodyInvalidate(0)
 
@@ -196,7 +196,7 @@ func TestThinkingMerge_DirectSingleSpaceBlank(t *testing.T) {
 	}
 	m.contentParts = make([]string, len(m.logEntries))
 	for i := range m.logEntries {
-		m.contentParts[i] = m.renderSingleEntry(&m.logEntries[i], m.viewport.Width())
+		m.contentParts[i] = m.renderSingleEntry(&m.logEntries[i], m.viewportInnerWidth())
 	}
 	m.bodyInvalidate(0)
 

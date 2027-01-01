@@ -184,8 +184,8 @@ func (m *model) bodyBlockFor(state *bodyEmitState, i int) bodyBlock {
 	if entry.from != "" && entry.from != state.lastAgent {
 		if entry.eventType == "ai_response" {
 			// 分隔行排在 viewport 的 Padding(0,1) 之内，必须按内宽排：
-			// 按外宽排的那版恒比内宽多 2 列，把整块正文顶宽。
-			block.head = RenderAgentSeparator(entry.from, m.viewport.Width()-2)
+			// 按外宽排的那版恒比内宽多 2 列，把整块正文顶宽（口径见 viewportInnerWidth）。
+			block.head = RenderAgentSeparator(entry.from, m.viewportInnerWidth())
 		} else {
 			block.head = RenderAgentBadge(entry.from)
 		}

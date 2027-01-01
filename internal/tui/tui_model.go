@@ -31,16 +31,18 @@ import (
 
 var langManager *LanguageManager
 
-func glamourCacheKey(content string) string {
+// glamourCacheKey 以 (折行宽度, 正文) 为键：markdown 的渲染结果跟折行宽度强相关，
+// dashboard 出现/消失会让正文列宽变化，只按正文哈希会把旧宽度的成品当成命中。
+func glamourCacheKey(content string, width int) string {
 	if len(content) == 0 {
 		return ""
 	}
 	h := sha256.Sum256([]byte(content))
-	return hex.EncodeToString(h[:8])
+	return fmt.Sprintf("%d|%s", width, hex.EncodeToString(h[:8]))
 }
 
-func (m *model) getGlamourCached(content string) (string, bool) {
-	key := glamourCacheKey(content)
+func (m *model) getGlamourCached(content string, width int) (string, bool) {
+	key := glamourCacheKey(content, width)
 	m.glamourCacheMu.Lock()
 	defer m.glamourCacheMu.Unlock()
 	if r, ok := m.glamourCache[key]; ok {
@@ -49,8 +51,8 @@ func (m *model) getGlamourCached(content string) (string, bool) {
 	return "", false
 }
 
-func (m *model) putGlamourCached(content, rendered string) {
-	key := glamourCacheKey(content)
+func (m *model) putGlamourCached(content, rendered string, width int) {
+	key := glamourCacheKey(content, width)
 	if key == "" || rendered == "" {
 		return
 	}
@@ -419,6 +421,9 @@ type model struct {
 	viewportDirty bool
 
 	glamourRenderers map[int]*glamour.TermRenderer
+	// glamourWidth 是 m.glamourRenderer 对应的折行宽度：正文列宽会随 dashboard / 滚动条列
+	// 变化而变化（不是只有 WindowSizeMsg 才会变），不一致时必须重建渲染器。
+	glamourWidth int
 
 	cachedFooterHeight int
 	footerHeightValid  bool

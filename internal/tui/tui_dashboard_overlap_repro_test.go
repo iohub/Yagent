@@ -10,27 +10,35 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// 诊断用：复现"dashboard 显示在右侧时遮挡 agent 消息面板内容"。
+// 回归闸门：dashboard 显示在右侧时，agent 消息面板的正文不许在 dashboard 左边缘被截断。
 //
-// 与 TestBodyWidthIsOneSource 的差别是正文来源：那条测试塞的是纯文本（SetContent 400 个 x），
-// 这里走的是生产真实路径 —— 事件进 Update → logEntries → rebuildContentCache → renderSingleEntry
-// → 排版块 → 行索引 → viewport.SetContent(窗口) → viewport.View() → joinColumns(正文, 滚动条, dashboard)。
+// 根因（修前）：rebuildContentCache 拿 m.viewport.Width()（含 Style 的 Padding(0,1)，比内宽大 2 列）
+// 当渲染预算，各渲染器据此排出宽过内宽的行；viewport 在 SoftWrap=false 下用
+// ansi.Cut(line, 0, Width()-frameSize) 硬切，切口正好落在 dashboard 左边框前两列 ——
+// 用户看到的就是"dashboard 遮挡了消息内容"。
 //
-// 断言两条：
-//  1) View() 的每一行都不超过 termWidth（超了就说明终端会折行：右侧 dashboard 被挤走/正文看起来被"吃掉"）；
-//  2) m.cachedViewportView 每行宽度恰好等于 m.viewport.Width()（拼接的前提）。
-//
-// 本文件只做诊断，不改生产代码。
+// 本文件钉四件事（真实路径：事件进 Update → logEntries → rebuildContentCache → renderSingleEntry
+// → 排版块 → 行索引 → viewport.SetContent(窗口) → viewport.View() → joinColumns(正文, 滚动条, dashboard)）：
+//  1) 每条 contentParts 的每一行显示宽度 ≤ 正文内宽（viewport.Width()-2），且它就是按当前内宽
+//     渲染出来的（不是旧宽度留下的陈旧成品）；
+//  2) View() 每行 ≤ termWidth，正文区块每行 == termWidth（三列拼接后严格铺满）；
+//  3) 喂给 viewport 的窗口文本一行都没被 ansi.Cut 切掉（可见内容 == 窗口内容）；
+//  4) dashboard 出现/消失（taskRunning、token usage 变化）之后，glamour 的折行宽度跟着内宽走。
 
 const (
 	reproLongURL = "https://example.com/very/long/path/segment/that/has/no/break/chance?" +
 		"token=abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	reproCJK = "这是一段没有空格的中文长文本用来测试宽字符折行是否会撑破正文面板的列宽限制并遮挡右侧仪表盘区域"
+	// reproTailWord 是 markdown 正文的收尾词：它必须原样出现在渲染结果里 ——
+	// 只断言"行宽不超内宽"会被"截断到合规"骗过去，这个标记用来抓内容丢失。
+	reproTailWord = "TAILWORD9F3A"
 )
 
 type overlapScenario struct {
 	name string
 	feed func(m *model) *model
+	// marker 是该场景渲染后必须还看得见的收尾标记（空 = 不检查）。
+	marker string
 }
 
 func reproDiffText() string {
@@ -41,7 +49,7 @@ func reproDiffText() string {
 		"@@ -1,4 +1,4 @@",
 		"-" + long,
 		"+" + long + "Y",
-		" 上下文一行",
+		" 上下文一行" + reproTailWord,
 	}, "\n")
 }
 
@@ -49,7 +57,8 @@ func reproDiffText() string {
 func dashboardOverlapScenarios() []overlapScenario {
 	return []overlapScenario{
 		{
-			name: "ai_stream_markdown",
+			name:   "ai_stream_markdown",
+			marker: reproTailWord,
 			feed: func(m *model) *model {
 				body := strings.Join([]string{
 					"## 结论",
@@ -61,6 +70,8 @@ func dashboardOverlapScenarios() []overlapScenario {
 					"```go",
 					"func long() string { return \"" + reproLongURL + "\" }",
 					"```",
+					"",
+					reproTailWord,
 				}, "\n")
 				m = feedEvent(m, buildEvent("ai_stream_start", "director", ""))
 				m = feedEvent(m, buildEvent("ai_chunk", "director", body))
@@ -69,7 +80,19 @@ func dashboardOverlapScenarios() []overlapScenario {
 			},
 		},
 		{
-			name: "ai_response_markdown_code_and_long_url",
+			// 流式还没结束：走 renderStreamEntry 的 streaming 分支（不套 markdown，原样吐字）。
+			name:   "ai_stream_live_streaming_long_url",
+			marker: reproTailWord,
+			feed: func(m *model) *model {
+				m = feedEvent(m, buildEvent("ai_stream_start", "director", ""))
+				m = feedEvent(m, buildEvent("ai_chunk", "director",
+					"流式正文："+reproLongURL+strings.Repeat(reproCJK, 2)+reproTailWord+"\n"))
+				return m
+			},
+		},
+		{
+			name:   "ai_response_markdown_code_and_long_url",
+			marker: reproTailWord,
 			feed: func(m *model) *model {
 				body := strings.Join([]string{
 					"### 工具输出",
@@ -79,25 +102,31 @@ func dashboardOverlapScenarios() []overlapScenario {
 					"```",
 					reproLongURL + reproLongURL,
 					"```",
+					"",
+					reproTailWord,
 				}, "\n")
 				return feedEvent(m, buildEvent("ai_response", "director", body))
 			},
 		},
 		{
-			name: "ai_response_cjk_no_space",
-			feed: func(m *model) *model {
-				return feedEvent(m, buildEvent("ai_response", "director", strings.Repeat(reproCJK, 3)))
-			},
-		},
-		{
-			name: "ai_response_emoji",
+			name:   "ai_response_cjk_no_space",
+			marker: reproTailWord + "。",
 			feed: func(m *model) *model {
 				return feedEvent(m, buildEvent("ai_response", "director",
-					strings.Repeat("💭 ✅ ⚠️ 🚀 ", 20)+reproLongURL))
+					strings.Repeat(reproCJK, 3)+reproTailWord+"。"))
 			},
 		},
 		{
-			name: "tool_run_bash_long_unbreakable_output",
+			name:   "ai_response_emoji",
+			marker: reproTailWord,
+			feed: func(m *model) *model {
+				return feedEvent(m, buildEvent("ai_response", "director",
+					strings.Repeat("💭 ✅ ⚠️ 🚀 ", 20)+reproTailWord))
+			},
+		},
+		{
+			name:   "tool_run_bash_long_unbreakable_output",
+			marker: "z",
 			feed: func(m *model) *model {
 				m = feedEvent(m, buildEvent("tool_call_start", "CodingAgent", map[string]interface{}{
 					"tool_name":    "run_bash",
@@ -118,7 +147,8 @@ func dashboardOverlapScenarios() []overlapScenario {
 			},
 		},
 		{
-			name: "tool_diff_edit_file",
+			name:   "tool_diff_edit_file",
+			marker: reproTailWord,
 			feed: func(m *model) *model {
 				m = feedEvent(m, buildEvent("tool_call_start", "CodingAgent", map[string]interface{}{
 					"tool_name":    "edit_file",
@@ -134,11 +164,10 @@ func dashboardOverlapScenarios() []overlapScenario {
 			},
 		},
 		{
-			// renderDiff 硬编码 100 宽的那条路只在 entry.toolEntry == nil 时可达：
-			// 实时路径与恢复路径都会带上 toolEntry（tui_update_tasks.go:988 / tui_resume.go:851），
-			// 于是先被 renderToolEntry(截到 width-4) 截住。这里按 renderDiff 的形态直接摆条目，
-			// 把这条"死路"的实际宽度也量出来。
-			name: "diff_renderDiff_hardcoded_100_no_tool_entry",
+			// renderDiff 那条路只在 entry.toolEntry == nil 时可达（实时/恢复路径都带 toolEntry）。
+			// 修前它把 RenderDiffContent 硬编码成 100 列，与本条目的内宽无关。
+			name:   "diff_renderDiff_no_tool_entry",
+			marker: reproTailWord,
 			feed: func(m *model) *model {
 				seedBodyEntries(m, logEntry{
 					eventType: "tool_call_result",
@@ -150,15 +179,17 @@ func dashboardOverlapScenarios() []overlapScenario {
 			},
 		},
 		{
-			name: "thinking_long",
+			name:   "thinking_long",
+			marker: "",
 			feed: func(m *model) *model {
 				return feedEvent(m, buildEvent("thinking", "director", strings.Repeat(reproCJK, 4)+reproLongURL))
 			},
 		},
 		{
-			name: "user_message_long",
+			name:   "user_message_long",
+			marker: reproTailWord,
 			feed: func(m *model) *model {
-				return feedEvent(m, buildEvent("user_message", "", strings.Repeat(reproCJK, 4)+reproLongURL))
+				return feedEvent(m, buildEvent("user_message", "", strings.Repeat(reproCJK, 4)+reproTailWord))
 			},
 		},
 	}
@@ -184,8 +215,9 @@ func seedRealisticFill(m *model, n int) {
 	seedBodyEntries(m, entries...)
 }
 
-// withProductionGlamour 把 glamour 渲染器换成生产口径（tui_model.go:648 用 termWidth-10 做折行）。
-func withProductionGlamour(m *model, termW int) {
+// staleGlamour 摆一个"按 termWidth-10 折行"的陈旧 glamour 渲染器（修前 tui_model.go 的建法）。
+// dashboard 出现后正文内宽只剩 69，这个宽度没人会去纠正 —— 正是 markdown 那条超宽来源。
+func staleGlamour(m *model, termW int) {
 	gr, err := glamour.NewTermRenderer(
 		glamour.WithStandardStyle("dark"),
 		glamour.WithWordWrap(termW-10),
@@ -194,6 +226,7 @@ func withProductionGlamour(m *model, termW int) {
 		return
 	}
 	m.glamourRenderer = gr
+	m.glamourWidth = termW - 10 // 假装它当初就是为这个宽度建的
 	m.glamourCache = make(map[string]string)
 	m.glamourLRU = nil
 	for i := range m.logEntries {
@@ -202,59 +235,136 @@ func withProductionGlamour(m *model, termW int) {
 	m.bodyInvalidate(0)
 }
 
-// reproLineWidths 返回每行宽度，以及超宽行的明细。
-func reproAudit(t *testing.T, label string, view string, termW int, m *model) int {
+func auditViewWidths(t *testing.T, label, view string, termW, vpHeight int) {
 	t.Helper()
-	over := 0
-	for i, line := range strings.Split(view, "\n") {
+	rows := strings.Split(view, "\n")
+	for i, line := range rows {
 		w := lipgloss.Width(line)
 		if w > termW {
-			over++
-			plain := stripANSI(line)
-			runes := []rune(plain)
-			if len(runes) > 120 {
-				runes = runes[:120]
-			}
 			t.Errorf("%s: View 第 %d 行宽 %d > termWidth %d（超出 %d 列）\n  前120rune: %q",
-				label, i, w, termW, w-termW, string(runes))
+				label, i, w, termW, w-termW, trimPreview(stripANSI(line)))
+			continue
+		}
+		// 正文区块（tab 栏之后那 vpHeight 行）由「viewport + 滚动条 + dashboard」拼成，必须严格铺满。
+		if i >= 1 && i <= vpHeight && w != termW {
+			t.Errorf("%s: 正文第 %d 行宽 %d != termWidth %d\n  前120rune: %q",
+				label, i-1, w, termW, trimPreview(stripANSI(line)))
 		}
 	}
-	return over
 }
 
-// reproViewportAudit 断言 cachedViewportView 每行宽度 == viewport.Width()。
-func reproViewportAudit(t *testing.T, label string, m *model) int {
+func auditViewportViewPadded(t *testing.T, label string, m *model) {
 	t.Helper()
 	w := m.viewport.Width()
-	over := 0
 	for i, line := range strings.Split(m.cachedViewportView, "\n") {
 		if got := lipgloss.Width(line); got != w {
-			over++
-			plain := stripANSI(line)
-			runes := []rune(plain)
-			if len(runes) > 120 {
-				runes = runes[:120]
-			}
 			t.Errorf("%s: cachedViewportView 第 %d 行宽 %d != viewport.Width()=%d\n  前120rune: %q",
-				label, i, got, w, string(runes))
+				label, i, got, w, trimPreview(stripANSI(line)))
 		}
 	}
-	return over
 }
 
-// TestDashboardOverlapRepro 主闸门：真实条目路径下，View() 每一行都不许超过 termWidth。
+// auditContentPartsWithinInner 断言每个条目的渲染结果都没越内宽，并且就是按当前内宽渲染的。
+func auditContentPartsWithinInner(t *testing.T, label string, m *model) {
+	t.Helper()
+	inner := m.viewportInnerWidth()
+	if want := m.viewport.Width() - m.viewport.Style.GetHorizontalFrameSize(); inner != want {
+		t.Fatalf("%s: viewportInnerWidth()=%d，但 viewport.Width()-frame=%d", label, inner, want)
+	}
+	for i := range m.logEntries {
+		part := ""
+		if i < len(m.contentParts) {
+			part = m.contentParts[i]
+		}
+		for j, line := range strings.Split(part, "\n") {
+			if w := lipgloss.Width(line); w > inner {
+				e := &m.logEntries[i]
+				t.Errorf("%s: 条目[%d] eventType=%q tool=%q 第 %d 行宽 %d > 正文内宽 %d（超出 %d 列）\n  前120rune: %q",
+					label, i, e.eventType, e.toolName, j, w, inner, w-inner, trimPreview(stripANSI(line)))
+				break
+			}
+		}
+		if i < reproFillerCount {
+			continue // 填充条目只需守住列宽，不查缓存一致性
+		}
+		// 渲染缓存必须与"按当前内宽现渲染"逐字相同：不一致说明 contentParts 还是旧宽度留下的成品
+		// （那种成品会被出口裁剪成合规宽度，看着"没超宽"，实际内容已被砍掉一截）。
+		if want := m.renderSingleEntry(&m.logEntries[i], inner); part != want {
+			t.Errorf("%s: 条目[%d] eventType=%q 的 contentParts 不是按当前内宽 %d 渲染的（缓存陈旧）\n---- got ----\n%q\n---- want ----\n%q",
+				label, i, m.logEntries[i].eventType, inner, trimPreview(stripANSI(part)), trimPreview(stripANSI(want)))
+		}
+	}
+}
+
+// auditNoViewportCut 断言喂给 viewport 的窗口一行都没被 ansi.Cut 切掉：
+// viewport 每行的形态是"1 列左内边距 + 内容（裁到内宽、右侧补空格）"，
+// 所以去掉那一列内边距与补齐用的右空格之后，可见内容必须与窗口原文逐字一致。
+func auditNoViewportCut(t *testing.T, label string, m *model) {
+	t.Helper()
+	body := m.computeBodyLayout(m.bodyTotalLines())
+	window := strings.Split(m.bodyText(m.body.top, body.height), "\n")
+	visible := strings.Split(m.cachedViewportView, "\n")
+	for i, ln := range window {
+		if i >= len(visible) {
+			t.Errorf("%s: cachedViewportView 只有 %d 行，窗口有 %d 行", label, len(visible), len(window))
+			break
+		}
+		want := strings.TrimRight(stripANSI(ln), " ")
+		got := strings.TrimRight(stripANSI(visible[i]), " ")
+		// 去掉 viewport 自己加的 1 列左内边距（Padding(0,1)）。
+		got = strings.TrimPrefix(got, " ")
+		if got != want {
+			t.Errorf("%s: 窗口第 %d 行被 viewport 截断/改写\n---- 窗口 ----\n%q\n---- 可见 ----\n%q",
+				label, i, trimPreview(want), trimPreview(got))
+		}
+	}
+}
+
+func auditGlamourTracksInner(t *testing.T, label string, m *model) {
+	t.Helper()
+	inner := m.viewportInnerWidth()
+	if m.glamourRenderer == nil {
+		t.Fatalf("%s: glamour 渲染器不见了", label)
+	}
+	if want := markdownRenderWidth(inner); m.glamourWidth != want {
+		t.Errorf("%s: glamour 折行宽度 %d 未跟上正文内宽 %d（want %d）", label, m.glamourWidth, inner, want)
+	}
+	if m.glamourWidth > inner {
+		t.Errorf("%s: glamour 折行宽度 %d > 正文内宽 %d", label, m.glamourWidth, inner)
+	}
+}
+
+// compactWhitespace 去掉全部空白（换行、空格）：折行会把收尾标记拆到两行上，
+// 想断言"内容还在"就得先把折行还原。
+func compactWhitespace(s string) string { return strings.Join(strings.Fields(s), "") }
+
+func trimPreview(s string) string {
+	runes := []rune(s)
+	if len(runes) > 120 {
+		runes = runes[:120]
+	}
+	return string(runes)
+}
+
+// TestDashboardOverlapRepro 主闸门：dashboard + 滚动条同时在场时，
+// 9 类条目的渲染结果都不许超过正文内宽，View() 也不许顶出 termWidth。
 func TestDashboardOverlapRepro(t *testing.T) {
+	scenarios := dashboardOverlapScenarios()
+	if len(scenarios) < 9 {
+		t.Fatalf("场景被人删了？只有 %d 类条目，闸门要求至少 9 类", len(scenarios))
+	}
+
 	for _, termW := range []int{120, 140} {
 		termH := 40
-		for _, prodGlamour := range []bool{false, true} {
-			for _, sc := range dashboardOverlapScenarios() {
-				label := fmt.Sprintf("w=%d h=%d glamour=%s/%s", termW, termH, glmName(prodGlamour), sc.name)
+		for _, stale := range []bool{false, true} {
+			for _, sc := range scenarios {
+				label := fmt.Sprintf("w=%d h=%d glamour=%s/%s", termW, termH, glmName(stale), sc.name)
 				t.Run(label, func(t *testing.T) {
 					m := chromeTestModel(t, termW, termH)
 					runningWithDashboard(m)
 					seedRealisticFill(m, reproFillerCount) // 撑出滚动条列：正文列宽 = termWidth - 1 - 50
-					if prodGlamour {
-						withProductionGlamour(m, termW)
+					if stale {
+						staleGlamour(m, termW)
 					}
 					m = sc.feed(m)
 					seedBodyEntries(m, logEntry{eventType: "ai_response", from: "director", content: reproTailMarker})
@@ -271,137 +381,128 @@ func TestDashboardOverlapRepro(t *testing.T) {
 						t.Fatalf("%s: dashboard 未可见（dashboardWidth=%d）", label, m.dashboardWidth())
 					}
 					body := m.computeBodyLayout(m.bodyTotalLines())
-					t.Logf("%s: 几何 contentWidth=%d scrollbarCol=%d dashWidth=%d vpHeight=%d 正文总行=%d",
-						label, body.contentWidth, body.scrollbarCol, body.dashWidth, body.height, body.totalLines)
+					if body.scrollbarCol == 0 {
+						t.Fatalf("%s: 夹具失效，正文没有溢出（撑不出滚动条列）", label)
+					}
 
-					reproAudit(t, label, view, termW, m)
-					reproViewportAudit(t, label, m)
+					auditContentPartsWithinInner(t, label, m)
+					auditViewWidths(t, label, view, termW, body.height)
+					auditViewportViewPadded(t, label, m)
+					auditNoViewportCut(t, label, m)
+					auditGlamourTracksInner(t, label, m)
 
-					// 诊断明细：载荷条目渲染出来的最大行宽（同类型只报一条），用来定位"哪种条目超宽"。
-					vpW := m.viewport.Width()
-					seen := map[string]bool{}
-					for i := range m.logEntries {
-						if i < reproFillerCount {
-							continue // 填充条目（glamour 固定 80 宽）会淹没日志
-						}
-						e := &m.logEntries[i]
-						key := e.eventType + "|" + e.toolName
-						if seen[key] {
-							continue
-						}
-						seen[key] = true
-						rendered := m.renderSingleEntry(e, vpW)
-						maxW, maxLine := 0, ""
-						for _, ln := range strings.Split(rendered, "\n") {
-							if w := lipgloss.Width(ln); w > maxW {
-								maxW, maxLine = w, ln
+					// 内容完整性：收尾标记必须还在渲染结果里（抓"裁剪到合规但内容丢了"）。
+					if sc.marker != "" {
+						// 折行会在标记中间断行（markdown / 硬折行都会），所以比对前把空白全部去掉。
+						payload := compactWhitespace(stripANSI(strings.Join(m.contentParts[reproFillerCount:], "\n")))
+						if !strings.Contains(payload, compactWhitespace(sc.marker)) {
+							runes := []rune(payload)
+							tail := runes
+							if len(tail) > 200 {
+								tail = tail[len(tail)-200:]
 							}
-						}
-						if maxW > vpW {
-							plain := []rune(stripANSI(maxLine))
-							if len(plain) > 120 {
-								plain = plain[:120]
-							}
-							t.Logf("%s: 条目[%d] eventType=%q tool=%q 渲染最大行宽 %d > viewport.Width()=%d\n  前120rune: %q",
-								label, i, e.eventType, e.toolName, maxW, vpW, string(plain))
+							t.Errorf("%s: 载荷条目的收尾标记 %q 不见了（内容被截断）\n  渲染结果共 %d rune，末尾 200 rune:\n%s",
+								label, sc.marker, len(runes), string(tail))
 						}
 					}
-
-					// 诊断明细 2：喂给 viewport 的窗口里有多少行比内部可用宽还宽 —— viewport
-					// 在 SoftWrap=false 时会用 ansi.Cut 把这些行**硬截断**在 (Width()-2) 列。
-					window := m.bodyText(m.body.top, body.height)
-					innerW := vpW - 2 // viewport Style = Padding(0,1)
-					wide := 0
-					for _, ln := range strings.Split(window, "\n") {
-						if lipgloss.Width(ln) > innerW {
-							wide++
-						}
-					}
-					if wide > 0 {
-						t.Logf("%s: 窗口 %d 行中有 %d 行宽于 viewport 内宽 %d（会被 ansi.Cut 硬截断）",
-							label, body.height, wide, innerW)
-					}
-					vpLines := strings.Split(m.cachedViewportView, "\n")
-					t.Logf("%s: cachedViewportView 行数=%d（vpHeight=%d），dashboardCache 行数=%d",
-						label, len(vpLines), body.height, len(strings.Split(m.dashboardCache, "\n")))
 					if !strings.Contains(stripANSI(m.cachedViewportView), reproTailMarker) {
-						t.Logf("%s: 贴底后缓存视图里看不到尾标记 %q —— 正文被顶出视口",
+						t.Errorf("%s: 贴底后缓存视图里看不到尾标记 %q —— 正文被顶出视口",
 							label, reproTailMarker)
 					}
-
-					// dashboard 自身列宽
-					if dw := m.dashboardWidth(); dw > 0 && m.dashboardCache != "" {
-						for i, ln := range strings.Split(m.dashboardCache, "\n") {
-							if w := lipgloss.Width(ln); w != dw {
-								t.Logf("%s: dashboardCache 第 %d 行宽 %d != dashboardWidth=%d", label, i, w, dw)
-								break
-							}
-						}
-					}
-					t.Logf("%s: View 行数=%d（want %d）", label, len(strings.Split(view, "\n")), termH)
 				})
 			}
 		}
 	}
 }
 
-func glmName(prod bool) string {
-	if prod {
-		return "prod(termW-10)"
+func glmName(stale bool) string {
+	if stale {
+		return "stale(termW-10)"
 	}
-	return "test(80)"
+	return "synced"
 }
 
-// TestDashboardOverlap_CutEvidence 记录"面板内容看起来被 dashboard 吃掉"的真正机制：
-// renderSingleEntry 用比 viewport 内宽更大的预算渲染（glamour 用 termWidth-10 或 80、
-// renderDiff 硬编码 100、user_message 盒子不折行、折叠态 thinking 按 rune 截断），
-// 这些行进 viewport 后在 SoftWrap=false 路径被 ansi.Cut 硬切到 (viewport.Width()-2) 列 ——
-// 切口正好落在 dashboard 左边框前 2 列，视觉上就是"字被右侧 dashboard 盖掉了"。
-//
-// 这条用例只记录证据，不做硬断言（断言在 TestDashboardOverlapRepro 里）。
-func TestDashboardOverlap_CutEvidence(t *testing.T) {
-	termH := 40
-	for _, termW := range []int{120, 140} {
-		for _, sc := range dashboardOverlapScenarios() {
-			label := fmt.Sprintf("w=%d/%s", termW, sc.name)
-			t.Run(label, func(t *testing.T) {
-				m := chromeTestModel(t, termW, termH)
-				runningWithDashboard(m)
-				withProductionGlamour(m, termW)
-				seedRealisticFill(m, reproFillerCount)
-				m = sc.feed(m)
-				m.bodyGotoBottom()
-				m.View()
-				m.bodyGotoBottom()
-				m.View()
+// TestDashboardOverlap_DashboardToggleSyncsMarkdown 钉住"dashboard 出现/消失不触发 WindowSizeMsg"
+// 这条路径：正文列宽变了，glamour 折行宽度与渲染缓存必须跟着重算，markdown 不许再被切。
+func TestDashboardOverlap_DashboardToggleSyncsMarkdown(t *testing.T) {
+	const termW, termH = 140, 45
 
-				vpW := m.viewport.Width()
-				innerW := vpW - 2
-				for i := reproFillerCount; i < len(m.logEntries); i++ {
-					e := &m.logEntries[i]
-					rendered := m.renderSingleEntry(e, vpW)
-					maxW, maxLine := 0, ""
-					for _, ln := range strings.Split(rendered, "\n") {
-						if w := lipgloss.Width(ln); w > maxW {
-							maxW, maxLine = w, ln
-						}
-					}
-					if maxW <= innerW {
-						t.Logf("%s: 条目[%d] eventType=%q tool=%q diffLen=%d 渲染行宽=%d ≤ 内宽 %d（未被切）",
-							label, i, e.eventType, e.toolName, len(e.diffText), maxW, innerW)
-						continue
-					}
-					plain := stripANSI(maxLine)
-					visible := []rune(plain)
-					if len(visible) > 110 {
-						visible = visible[:110]
-					}
-					t.Logf("%s: 条目[%d] eventType=%q tool=%q 渲染行宽=%d，viewport 内宽=%d，被切掉 %d 列（切口列 %d = dashboard 左边框前 %d 列）\n  可见部分: %q",
-						label, i, e.eventType, e.toolName, maxW, innerW, maxW-innerW,
-						innerW, vpW-innerW, string(visible))
-					break
-				}
-			})
+	m := chromeTestModel(t, termW, termH)
+	m.dashboardCollapsed = false
+	m.taskRunning = false // dashboard 此时不可见：无任务、无用量、无 timeline
+	seedRealisticFill(m, reproFillerCount)
+
+	body := strings.Join([]string{
+		"### 一段会被重新折行的 markdown",
+		"",
+		strings.Repeat("这是一段很长的中文正文用来验证列宽变化后 markdown 会重新折行。", 6),
+		"",
+		reproLongURL,
+		"",
+		reproTailWord,
+	}, "\n")
+	m = feedEvent(m, buildEvent("ai_response", "director", body))
+	m.bodyGotoBottom()
+
+	t.Run("no_dashboard", func(t *testing.T) {
+		m.View()
+		if m.dashboardVisible() {
+			t.Fatalf("夹具失效：此时 dashboard 应该不可见（width=%d）", m.dashboardWidth())
 		}
-	}
+		auditContentPartsWithinInner(t, "no_dashboard", m)
+		auditViewWidths(t, "no_dashboard", m.View().Content, termW, m.computeBodyLayout(m.bodyTotalLines()).height)
+		auditNoViewportCut(t, "no_dashboard", m)
+		auditGlamourTracksInner(t, "no_dashboard", m)
+	})
+	wideGlamour := m.glamourWidth
+	wideInner := m.viewportInnerWidth()
+
+	t.Run("dashboard_appears", func(t *testing.T) {
+		runningWithDashboard(m) // taskRunning=false→true + token usage：内宽立即变小，不发 WindowSizeMsg
+		m.viewportViewValid = false
+		m.invalidateFooterCache()
+		m.bodyGotoBottom()
+
+		m.View()
+		if m.dashboardWidth() != dashboardPanelWidth {
+			t.Fatalf("夹具失效：dashboard 应可见（dashboardWidth=%d）", m.dashboardWidth())
+		}
+		inner := m.viewportInnerWidth()
+		if inner >= wideInner {
+			t.Fatalf("夹具失效：dashboard 出现后正文内宽应变窄（%d → %d）", wideInner, inner)
+		}
+
+		auditContentPartsWithinInner(t, "dashboard_appears", m)
+		auditViewWidths(t, "dashboard_appears", m.View().Content, termW, m.computeBodyLayout(m.bodyTotalLines()).height)
+		auditViewportViewPadded(t, "dashboard_appears", m)
+		auditNoViewportCut(t, "dashboard_appears", m)
+		auditGlamourTracksInner(t, "dashboard_appears", m)
+		if m.glamourWidth == wideGlamour {
+			t.Errorf("dashboard 出现后 glamour 仍停在旧折行宽度 %d（内宽已从 %d 变到 %d）",
+				wideGlamour, wideInner, inner)
+		}
+		payload := stripANSI(strings.Join(m.contentParts[reproFillerCount:], "\n"))
+		if !strings.Contains(payload, reproTailWord) {
+			t.Errorf("dashboard 出现后 markdown 收尾标记 %q 不见了（内容被截断）", reproTailWord)
+		}
+	})
+
+	t.Run("dashboard_collapses", func(t *testing.T) {
+		m.dashboardCollapsed = true
+		m.invalidateFooterCache()
+		m.viewportViewValid = false
+		m.bodyGotoBottom()
+
+		m.View()
+		if m.dashboardWidth() != 0 {
+			t.Fatalf("夹具失效：dashboard 应已收起（dashboardWidth=%d）", m.dashboardWidth())
+		}
+		auditContentPartsWithinInner(t, "dashboard_collapses", m)
+		auditViewWidths(t, "dashboard_collapses", m.View().Content, termW, m.computeBodyLayout(m.bodyTotalLines()).height)
+		auditNoViewportCut(t, "dashboard_collapses", m)
+		auditGlamourTracksInner(t, "dashboard_collapses", m)
+		if m.glamourWidth != wideGlamour && m.glamourWidth == markdownRenderWidth(m.viewportInnerWidth()) {
+			t.Logf("glamour 折行宽度回到 %d（内宽 %d）", m.glamourWidth, m.viewportInnerWidth())
+		}
+	})
 }

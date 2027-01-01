@@ -214,17 +214,9 @@ func clampThinklinkCursor(m *model) {
 }
 
 func truncateThinklinkRunes(s string, max int) string {
-	if max <= 0 {
-		return ""
-	}
-	runes := []rune(s)
-	if len(runes) <= max {
-		return s
-	}
-	if max == 1 {
-		return string(runes[:1])
-	}
-	return string(runes[:max-1]) + "…"
+	// 名字里的 runes 是历史遗留：截断一直按**显示列宽**做（见 truncateToDisplayWidth），
+	// 按 rune 数截在 CJK / emoji 上会撑破列宽。
+	return truncateToDisplayWidth(s, max)
 }
 
 // 跳过 "Thought & Plan" 标题行（每个 plan 块都以它开头，预览价值为零），全是标题时才退回它。
@@ -301,7 +293,7 @@ func wrapWords(s string, width int) []string {
 func cellWidth(s string) int { return uniseg.StringWidth(s) }
 
 // cutCells 在显示列宽 width 处切开一个单词，返回前后两段；切点永远落在 grapheme
-// 簇边界上（组合字符与 emoji 不能从中间断开）。
+// 簇边界上（组合字符与 emoji 不能从中间断开）。越界的那个簇属于 tail —— 它是"放不下"，不是"该丢"。
 func cutCells(s string, width int) (head, tail string) {
 	if width <= 0 {
 		return "", s
@@ -311,8 +303,8 @@ func cutCells(s string, width int) (head, tail string) {
 	for gr.Next() {
 		w := uniseg.StringWidth(gr.Str())
 		if used+w > width {
-			start, end := gr.Positions()
-			return s[:start], s[end:]
+			start, _ := gr.Positions()
+			return s[:start], s[start:]
 		}
 		used += w
 	}
