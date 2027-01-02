@@ -210,11 +210,12 @@ func (w *Workdir) writeJSON(name string, v interface{}) error {
 	})
 }
 
-// GCWorkdirs 清理 base 下超过 ttl 的孤儿目录。
+// GCWorkdirs cleans up orphan directories under base that exceed ttl.
 //
-// 只有 defer 是不够的：进程被 kill -9 时 defer 不跑，而每次 delegate_meta 都会
-// 留下一个 0700 目录（T8 的补偿控制里点名要启动期 GC）。ttl <= 0 表示不清理 ——
-// 调用方若把"没配"归一成 0，后果必须是"不清理"而不是"全清"。
+// defer alone is not enough: when the process is killed with kill -9, defer does not run,
+// and each delegate_meta leaves a 0700 directory (T8 compensation control requires startup GC).
+// ttl <= 0 means no cleanup — if the caller normalizes "unconfigured" to 0, the consequence
+// must be "no cleanup" not "clean up everything".
 func GCWorkdirs(base string, ttl time.Duration, now time.Time) (int, error) {
 	if ttl <= 0 {
 		return 0, nil
@@ -254,19 +255,20 @@ func GCWorkdirs(base string, ttl time.Duration, now time.Time) (int, error) {
 	return removed, firstErr
 }
 
-// Spawner 由 agents/app 侧实现（那边才 import os/exec）；plasma 只声明接口，
-// 所以叶子约束不被打破（与 FixtureRunner 同一取向）。
+// Spawner is implemented by agents/app (which imports os/exec); plasma only declares
+// the interface, so the leaf constraint is not broken (same orientation as FixtureRunner).
 //
-// 返回 (exitCode, err) 的两条约定：
-//   - exit 4（ExitSampling）是正常信号：实现应当返回 (4, nil)；
-//   - 被超时/取消杀掉返回 (ExitTimeout, err)，err 非 nil —— 调用方要能区分
-//     "业务失败"与"超时"，而 exit code 相同、error 为 nil 的形状做不到这一点。
+// Two conventions for the return (exitCode, err):
+//   - exit 4 (ExitSampling) is a normal signal: implementation should return (4, nil);
+//   - killed by timeout/cancellation returns (ExitTimeout, err), err non-nil — caller must
+//     distinguish "business failure" from "timeout", which the shape of same exit code
+//     and nil error cannot achieve.
 type Spawner interface {
 	Spawn(ctx context.Context, workdir string, args []string) (exitCode int, err error)
 }
 
-// SpawnError 是非 0 且非 4 的退出码。带"哪个码 + 哪份 stderr 尾部"，
-// 让 CLI/工具输出能点名而不是回一句"子进程失败"。
+// SpawnError is a non-zero, non-4 exit code. It carries "which code + which stderr tail",
+// so CLI/tool output can name the cause instead of just saying "subprocess failed".
 type SpawnError struct {
 	Code    int
 	Workdir string
@@ -288,13 +290,14 @@ func (e *SpawnError) Error() string {
 	return b.String()
 }
 
-// NewSpawnError 按上限截断 stderr 后构造。保留**尾部**：编译错误与 traceback
-// 的最后几行才是原因所在，头部通常只是命令行回显。
+// NewSpawnError constructs after truncating stderr to the limit. It keeps the **tail**:
+// the last few lines of compilation errors and tracebacks are where the cause lies,
+// the head is usually just command echo.
 func NewSpawnError(code int, workdir string, stderr []byte) *SpawnError {
 	return &SpawnError{Code: code, Workdir: workdir, Stderr: TruncateTail(string(stderr), SpawnStderrLimit)}
 }
 
-// ExitCodeName 给退出码一个人话名字，供错误信息与 CLI 输出共用。
+// ExitCodeName gives exit codes a human-readable name, shared by error messages and CLI output.
 func ExitCodeName(code int) string {
 	switch code {
 	case ExitOK:
@@ -312,8 +315,9 @@ func ExitCodeName(code int) string {
 	}
 }
 
-// TruncateTail 保留字符串尾部至多 limit 字节（按 rune 边界回退，避免切出半个 UTF-8）。
-// 被截断时加一行说明，让读的人知道"上面还有内容"。
+// TruncateTail keeps at most limit bytes of the string tail (backs up on rune boundaries
+// to avoid cutting a UTF-8 char in half). When truncated, adds a line noting
+// "there is more above" so the reader knows content was omitted.
 func TruncateTail(s string, limit int) string {
 	if limit <= 0 || len(s) <= limit {
 		return s
@@ -325,5 +329,5 @@ func TruncateTail(s string, limit int) string {
 	return "...(truncated)\n" + s[cut:]
 }
 
-// utf8Start 判断 b 是否是 UTF-8 字符的起始字节。
+// utf8Start checks whether b is the starting byte of a UTF-8 character.
 func utf8Start(b byte) bool { return b&0xC0 != 0x80 }

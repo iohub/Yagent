@@ -92,15 +92,17 @@ func WorkspaceMatchesHead(ws WorkspaceState, currentSHA string) bool {
 	return ws.GitSHA != "" && ws.GitSHA == currentSHA
 }
 
-// FinalizeCheckpoint 从这份 rollout 文件本身补齐检查点里可派生的两个字段
-// （MessageCount / Digest），并把重建过程中的降级事实一并回报。
+// FinalizeCheckpoint derives the two computable checkpoint fields from this rollout file itself
+// (MessageCount / Digest), and reports any degradation that occurred during reconstruction.
 //
-// 指纹必须由**读侧**算，而不是由写侧拿内存里的 messages 算：两边只要规则差一点
-// （压缩改写过内存里的历史是常态），恢复时就会"对不上"，把一个本来能重放的会话
-// 判成损坏。让写入端调用与重放端同一个函数，指纹不一致就只剩一种可能 ——
-// 文件真的被截断、损坏或动过了，那正是这个校验要抓的东西。
+// The fingerprint MUST be computed by the **read side**, not by the write side using
+// in-memory messages: if the two sides' rules differ even slightly (compression rewriting
+// in-memory history is common), replay would "not match" and mark a perfectly replayable
+// session as corrupted. Having the write side call the same function as the replay side
+// means a fingerprint mismatch can only mean one thing — the file was truly truncated,
+// corrupted, or tampered with, which is exactly what this check is meant to catch.
 //
-// 重放起点 Step 不在这里改：它是"已完成步数"，只有循环自己知道。
+// The replay starting Step is not set here: it is "completed step count", only the loop knows that.
 func FinalizeCheckpoint(path string, base AgentCheckpoint) (AgentCheckpoint, []string) {
 	replay, err := ReadRolloutForReplay(path, ReplayOptions{})
 	if err != nil {
@@ -121,12 +123,13 @@ func replayDegraded(r *Replay) []string {
 	return r.Degraded
 }
 
-// FinalizeCheckpoint 的 writer 版本：先排干队列，再按这个 writer 自己的路径读回。
+// FinalizeCheckpoint writer version: drains the queue first, then reads back via this writer's own path.
 //
-// 为什么要有它而不是让调用点自己 Flush + FinalizeCheckpoint(w.FilePath())：
-// 落盘是批量的，忘了中间那一步就会拿到一份"少了几条记录"的指纹，而它不会报错 ——
-// 恢复侧只把本来能重放的会话判成损坏、静默降级成交接报告（设计稿 §7.3）。
-// 把两步合成一步，就没人能只做一步。
+// Why have this instead of letting the call site Flush + FinalizeCheckpoint(w.FilePath()):
+// persistence is batched; forgetting the middle step yields a fingerprint "missing a few records"
+// without any error — the replay side would silently mark a perfectly replayable session as
+// corrupted and degrade to a handoff report (design draft §7.3). Combining both steps into one
+// ensures no one can do only one step.
 func (rw *RolloutWriter) FinalizeCheckpoint(base AgentCheckpoint) (AgentCheckpoint, []string) {
 	if rw == nil {
 		base.MessageCount = 0
@@ -143,7 +146,7 @@ func (rw *RolloutWriter) FinalizeCheckpoint(base AgentCheckpoint) (AgentCheckpoi
 	return FinalizeCheckpoint(rw.FilePath(), base)
 }
 
-// CheckpointInput 是写一条检查点所需的最小事实。
+// CheckpointInput is the minimal facts needed to write one checkpoint.
 type CheckpointInput struct {
 	AgentName string
 	Model     string
@@ -151,19 +154,20 @@ type CheckpointInput struct {
 	StopKind  string
 	Steps     int
 	MaxSteps  int
-	// CollectWorkspace 控制要不要跑 git status。它由调用点从配置里取，
-	// 而不是 memory 自己读配置：memory 不认识 config，反过来让它认识配置
-	// 就等于给持久化层加了一个策略依赖。
+	// CollectWorkspace controls whether to run git status. It is taken from config by the call site,
+	// not read by memory itself: memory does not know config, and making it know config
+	// would add a policy dependency to the persistence layer.
 	CollectWorkspace bool
 }
 
-// WriteCheckpoint 往这份 rollout 落一条停止坐标。
+// WriteCheckpoint writes a stop coordinate to this rollout.
 //
-// 之所以是函数而不是每个循环各写一遍：写检查点的两个包（internal/agents 与
-// internal/agents/director）不能互相 import，任何"抄一份"的做法都会让父子两份
-// 检查点在字段语义上慢慢分叉，而分叉的表现是恢复时其中一边判据永远不成立。
+// The reason this is a function instead of each loop writing its own: the two packages that
+// write checkpoints (internal/agents and internal/agents/director) cannot import each other,
+// and any "copy-paste" approach would cause parent/child checkpoints to gradually diverge
+// in field semantics, with divergence manifesting as one side's criterion never matching on replay.
 //
-// 指纹走 FinalizeCheckpoint ⇒ 由读侧算，理由写在那儿。
+// Fingerprint goes through FinalizeCheckpoint => computed by read side, reason documented there.
 func WriteCheckpoint(ctx context.Context, rw *RolloutWriter, in CheckpointInput) {
 	if rw == nil || !rw.Enabled() {
 		return
@@ -179,36 +183,39 @@ func WriteCheckpoint(ctx context.Context, rw *RolloutWriter, in CheckpointInput)
 		Tier:         in.Tier,
 	}
 	if in.CollectWorkspace {
-		// gitinfo 内部用 WithoutCancel 派生预算：这条路径上 ctx 常常已经取消。
+		// gitinfo uses WithoutCancel internally to derive a budget: on this path ctx is often already canceled.
 		cp.Workspace = CollectWorkspace(ctx, cwd)
 	} else {
 		cp.Workspace.Cwd = cwd
 		cp.Workspace.StatusError = "workspace probe disabled by [resume].checkpoint_workspace"
 	}
 
-	// 指纹走 writer 版本：它先排干落盘队列再读回（见方法注释）。放在这一层而不是各调用点，
-	// 是因为写检查点的两个包（agents 与 agents/director）不能互相 import，
-	// "各自记得 flush"一定会漏一个。
+	// Fingerprint uses writer version: it drains the persistence queue then reads back (see method comment).
+	// Placed here rather than at each call site because the two packages writing checkpoints
+	// (agents and agents/director) cannot import each other, and "each remembers to flush"
+	// will inevitably miss one.
 	filled, degraded := rw.FinalizeCheckpoint(cp)
 	if len(degraded) > 0 {
 		slog.Debug("checkpoint: rebuilt with losses", "agent", in.AgentName, "degraded", degraded)
 	}
 	if err := rw.WriteAgentCheckpoint(filled); err != nil {
-		// 检查点是"能不能继续"的唯一坐标。写失败必须报错：静默的话恢复侧会把一份
-		// 本来可用的会话当成存量文件拒绝重放，而没人知道为什么。
+		// The checkpoint is the SOLE coordinate for "can we continue". Write failure must error:
+		// silently, the replay side would reject a perfectly usable session as a stale file,
+		// and no one would know why.
 		slog.Error("checkpoint: failed to write agent_checkpoint",
 			"agent", in.AgentName, "file", rw.FilePath(), "error", err)
 	}
-	// 这一侧也要排干：坐标本身还压在队列里就返回，等于"说好了要停住的地方"
-	// 可能在下一次崩溃时不见 —— 而崩溃恰恰是这套机制唯一在防的事。
-	// 停路径每个会话只走一次，多这一趟 flush 不在任何热路径上。
+	// This side must also drain: returning while the coordinate is still queued equals
+	// "the agreed stop point" possibly vanishing on the next crash — and crash is exactly
+	// the one thing this mechanism guards against. The stop path runs once per session;
+	// this extra flush is on no hot path.
 	if err := rw.Flush(context.WithoutCancel(ctx)); err != nil {
 		slog.Warn("checkpoint: 排干检查点失败", "agent", in.AgentName, "file", rw.FilePath(), "error", err)
 	}
 }
 
-// nowRFC3339 给检查点的时间戳用（与 nowISO8601 不同：那一版没有时区后缀，
-// 而检查点的创建时间要被跨机器比较，必须有偏移信息）。
+// nowRFC3339 provides the checkpoint timestamp (unlike nowISO8601 which lacks a timezone
+// suffix; checkpoint creation time must be comparable across machines, so it needs offset info).
 func nowRFC3339() string {
 	return time.Now().Format(time.RFC3339Nano)
 }
