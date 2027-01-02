@@ -15,7 +15,7 @@ func TestRenderThoughtMarkdown(t *testing.T) {
 			name: "完整结构化块",
 			inner: "goal: 修复 ACP 泄漏\nstep: 已定位 session.go\nreason: ACP 只有纯文本通道\n" +
 				"plan:\n- [x] 读代码\n- [>] 写渲染器\n- [ ] 跑测试",
-			want: "> **🧠 思考**\n" +
+			want: "> **ThinkLink**\n" +
 				">\n" +
 				"> **Goal:** 修复 ACP 泄漏\n" +
 				"> **Step:** 已定位 session.go\n" +
@@ -28,7 +28,7 @@ func TestRenderThoughtMarkdown(t *testing.T) {
 		{
 			name:  "部分字段缺失（只有 goal 与计划）",
 			inner: "goal: 只填了 goal\nplan:\n- [ ] 待办",
-			want: "> **🧠 思考**\n" +
+			want: "> **ThinkLink**\n" +
 				">\n" +
 				"> **Goal:** 只填了 goal\n" +
 				">\n" +
@@ -37,12 +37,12 @@ func TestRenderThoughtMarkdown(t *testing.T) {
 		{
 			name:  "没有计划段时省略它（连同前面的空引用行）",
 			inner: "goal: 只有目标",
-			want:  "> **🧠 思考**\n>\n> **Goal:** 只有目标",
+			want:  "> **ThinkLink**\n>\n> **Goal:** 只有目标",
 		},
 		{
 			name:  "只有计划段、没有三个字段",
 			inner: "plan:\n- [>] 当前\n- [x] 完成",
-			want: "> **🧠 思考**\n" +
+			want: "> **ThinkLink**\n" +
 				">\n" +
 				"> - [ ] **当前** ⟵ 进行中\n" +
 				"> - [x] 完成",
@@ -50,7 +50,7 @@ func TestRenderThoughtMarkdown(t *testing.T) {
 		{
 			name:  "别名 key 与续行（沿用 thinklink 的宽容解析）",
 			inner: "Current Goal: 目标一\n目标一的续行\nReasoning: 理由",
-			want: "> **🧠 思考**\n" +
+			want: "> **ThinkLink**\n" +
 				">\n" +
 				"> **Goal:** 目标一 目标一的续行\n" +
 				"> **Reason:** 理由",
@@ -58,17 +58,17 @@ func TestRenderThoughtMarkdown(t *testing.T) {
 		{
 			name:  "计划条目空文本不留尾随空格",
 			inner: "goal: g\nplan:\n- [x]",
-			want:  "> **🧠 思考**\n>\n> **Goal:** g\n>\n> - [x]",
+			want:  "> **ThinkLink**\n>\n> **Goal:** g\n>\n> - [x]",
 		},
 		{
 			name:  "进行中条目空文本不加粗也不带箭头",
 			inner: "goal: g\nplan:\n- [>]",
-			want:  "> **🧠 思考**\n>\n> **Goal:** g\n>\n> - [ ]",
+			want:  "> **ThinkLink**\n>\n> **Goal:** g\n>\n> - [ ]",
 		},
 		{
 			name:  "进行中空文本与其它状态混排时不破坏列表",
 			inner: "plan:\n- [x] 完成\n- [>]\n- [ ] 待办",
-			want: "> **🧠 思考**\n" +
+			want: "> **ThinkLink**\n" +
 				">\n" +
 				"> - [x] 完成\n" +
 				"> - [ ]\n" +

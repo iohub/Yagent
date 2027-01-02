@@ -43,7 +43,7 @@ func RenderThoughtMarkdown(inner string) string {
 		return quoteBlock(trimmed)
 	}
 
-	lines := []string{"> **🧠 思考**"}
+	lines := []string{"> **ThinkLink**"}
 	fields := make([]string, 0, 3)
 	if v := strings.TrimSpace(tp.Goal); v != "" {
 		fields = append(fields, "> **Goal:** "+v)

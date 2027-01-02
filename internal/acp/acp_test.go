@@ -427,7 +427,7 @@ func TestPromptRendersThoughtBlocksAsMarkdown(t *testing.T) {
 
 	streamUpdates := prompt("stream")
 	got := joinMessageTexts(streamUpdates)
-	want := "> **🧠 思考**\n>\n> **Goal:** 流式目标\n> **Reason:** 流式理由\n\n正文回答"
+	want := "> **ThinkLink**\n>\n> **Goal:** 流式目标\n> **Reason:** 流式理由\n\n正文回答"
 	if got != want {
 		t.Errorf("流式正文 = %q，期望 %q", got, want)
 	}
@@ -439,13 +439,13 @@ func TestPromptRendersThoughtBlocksAsMarkdown(t *testing.T) {
 	}
 
 	got = joinMessageTexts(prompt("unclosed"))
-	wantUnclosed := "> **🧠 思考**\n>\n> **Goal:** 漏了闭合"
+	wantUnclosed := "> **ThinkLink**\n>\n> **Goal:** 漏了闭合"
 	if got != wantUnclosed {
 		t.Errorf("未闭合块的冲刷结果 = %q，期望 %q", got, wantUnclosed)
 	}
 
 	got = joinMessageTexts(prompt("plain"))
-	wantPlain := "前言\n\n> **🧠 思考**\n>\n> **Goal:** 非流式目标\n> **Reason:** 非流式理由\n\n后记"
+	wantPlain := "前言\n\n> **ThinkLink**\n>\n> **Goal:** 非流式目标\n> **Reason:** 非流式理由\n\n后记"
 	if got != wantPlain {
 		t.Errorf("非流式正文 = %q，期望 %q", got, wantPlain)
 	}
