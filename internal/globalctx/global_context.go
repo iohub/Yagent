@@ -88,6 +88,13 @@ func (g *GlobalCtx) FormatPrompt(prompt string) string {
 		sb.WriteString("Do NOT pause for user input, do NOT ask clarifying questions — directly take what you consider the most reasonable course of action.\n")
 	}
 
+	// SOUL.md（用户偏好 / 个人设置）：放在最末尾。前缀缓存要求 stable → volatile，
+	// 用户最常改的这一份必须排在最后——它一变只让自己这一段失效，前面的模板段原样复用。
+	// 没有配置文件时返回 ""，此处按非空才追加（不引入配置开关）。
+	if soul := SoulForRoot(g.ProjectPath); soul != "" {
+		sb.WriteString(soul)
+	}
+
 	return sb.String()
 }
 
