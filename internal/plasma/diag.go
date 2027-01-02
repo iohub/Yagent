@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// Severity 只有两档：error 阻断出包，warning 不阻断但进 quality.lint 作为进化适应度的一项。
+// Severity has two tiers: error blocks the build, warning does not block but feeds quality.lint as an evolutionary fitness component.
 type Severity string
 
 const (
@@ -13,9 +13,9 @@ const (
 	SeverityWarning Severity = "warning"
 )
 
-// 诊断码是稳定契约：Python 侧经 manifest 只读它，所以码表不可能两侧漂移。
-// 码族：0xx parse · 1xx resolve · 2xx typecheck/权限 · 3xx consistency/lint（P2）·
-// 5xx verify（P6）· 6xx emit/store（P4）· 7xx load（P4）。
+// Diagnostic codes are a stable contract: the Python side reads them read-only via the manifest, so the code table cannot drift on either side.
+// Code families: 0xx parse · 1xx resolve · 2xx typecheck/permission · 3xx consistency/lint (P2) ·
+// 5xx verify (P6) · 6xx emit/store (P4) · 7xx load (P4).
 const (
 	CodeBadJSON        = "PLS-000"
 	CodeSchemaVersion  = "PLS-001"
@@ -39,39 +39,39 @@ const (
 	CodeDeadSelection   = "PLS-306"
 	CodeDeniedMention   = "PLS-307"
 
-	// 5xx 是阶段 5a（结构夹具）的失败族。一条失败一条诊断，Path 指向
-	// fixtures.structural[<下标>]，Reason 原样进 note —— 生成侧靠它改下一轮。
-	CodeFixtureFailed     = "PLS-501" // 未登记的夹具类型失败（回落码）
-	CodeFixtureExit       = "PLS-502" // exit 契约违反：交付内容或退出形状不符
-	CodeFixtureStepBudget = "PLS-503" // 步数预算未生效：stop_kind 或步数不符
-	CodeFixtureToolScope  = "PLS-504" // Surface 含未声明工具（或多出、或缺失）
-	CodeFixturePalette    = "PLS-505" // 工具能力超出 PlasmaPalette 且未批准
+	// 5xx are the stage 5a (structural fixtures) failure family. One failure, one diagnostic; Path points to
+	// fixtures.structural[<index>], Reason passes through to note unchanged — the generator uses it to fix the next round.
+	CodeFixtureFailed     = "PLS-501" // unregistered fixture type failure (fallback code)
+	CodeFixtureExit       = "PLS-502" // exit contract violation: deliverable or exit shape mismatch
+	CodeFixtureStepBudget = "PLS-503" // step budget not enforced: stop_kind or step count mismatch
+	CodeFixtureToolScope  = "PLS-504" // Surface contains undeclared tools (extra or missing)
+	CodeFixturePalette    = "PLS-505" // tool capabilities exceed PlasmaPalette and not approved
 
-	// 6xx 是**落盘期**码族：store 的不可变性与出题谱系分离（P11 的 Goodhart 防线）。
+	// 6xx are the **persist-phase** code family: store immutability and problem-set lineage separation (P11 Goodhart guard).
 	//
-	// 与 7xx 同一取向，它们**不进** diagCatalog：那张表是发给 Python 的只读码表，
-	// 而 Python 从不写 store；`TestDiagCatalogMatchesCorpus` 又要求"码表里的每个码都被
-	// corpus 发射过"，把落盘期码塞进去就必须为 corpus 开第五条通道，连带 golden 与
-	// 50 条基线一起漂。诊断码本身照样是稳定契约（可 grep、可断言），只是不进那张表。
-	CodeStoreImmutable    = "PLS-601" // 同 hash 目录里已有 bundle.json，但字节不一致
-	CodeFixtureProvenance = "PLS-602" // 出题谱系与变异谱系相同（自己出题自己考）
+	// Like 7xx, they deliberately **do not enter** diagCatalog: that table is the read-only code table published to Python,
+	// and Python never writes store; `TestDiagCatalogMatchesCorpus` also requires "every code in the table has been
+	// emitted by corpus" — adding persist-phase codes would require a fifth corpus channel, dragging golden and
+	// 50 baselines along. The diagnostic codes themselves remain stable contracts (grep-able, assertable), they just do not go in that table.
+	CodeStoreImmutable    = "PLS-601" // same hash dir already has bundle.json but bytes differ
+	CodeFixtureProvenance = "PLS-602" // problem-set lineage same as mutation lineage (self-set self-test)
 
-	// 7xx 是**加载期**码族（§6.1 的"加载期"一段）：hash 重算不符 / 活注册表复核失败。
+	// 7xx are the **load-phase** code family (§6.1 "load phase" section): hash recalculation mismatch / live registry audit failure.
 	//
-	// 它们刻意**不进** diagCatalog：那张表是发给 Python 侧的只读码表，而 Python 从不读 store；
-	// 而 `TestDiagCatalogMatchesCorpus` 要求"码表里的每个码都被 corpus 发射过" —— corpus 走
-	// Elaborate→Compile→VerifyStructural，Load 根本不在那条路上。把它们塞进码表就必须给
-	// corpus 开第四条通道，连带 golden 与 50 条基线一起漂（本阶段的硬边界是"golden 零改动"）。
-	// 于是 7xx 以常量 + 可读文本的形式落在 Load 层，账目照样可 grep、可断言。
-	CodeLoadTampered = "PLS-701" // 磁盘字节与主键 hash 不符
-	CodeLoadDrift    = "PLS-702" // hash 对得上，但活注册表复核（阶段 1–3）不过
+	// They deliberately **do not enter** diagCatalog: that table is the read-only code table published to Python, and Python never reads store;
+	// `TestDiagCatalogMatchesCorpus` requires "every code in the table has been emitted by corpus" — corpus runs
+	// Elaborate→Compile→VerifyStructural, Load is not on that path. Adding them to the code table would require a fourth corpus channel,
+	// dragging golden and 50 baselines along (this phase's hard boundary is "zero golden changes").
+	// So 7xx live in the Load layer as constants + readable text; the accounting remains grep-able and assertable.
+	CodeLoadTampered = "PLS-701" // disk bytes differ from primary-key hash
+	CodeLoadDrift    = "PLS-702" // hash matches but live registry audit (stages 1-3) fails
 )
 
-// Diagnostic 的 Path 用 bundle 相对定位（bundle.tools[3]），让生成侧能精确改一处而不是整份重写。
+// Diagnostic's Path uses bundle-relative addressing (bundle.tools[3]) so the generator can fix exactly one spot instead of rewriting the whole thing.
 //
-// json tag 是跨语言契约（P8）：diagnostics.json 由 Python 的 --fix 轮读取，
-// 键名必须小写且稳定。没有 tag 时 encoding/json 会写字段名（"Severity"），
-// Python 侧读到的是另一套拼写 —— 而它不会报错，只会认为每条诊断都缺严重度。
+// json tag is a cross-language contract (P8): diagnostics.json is read by Python's --fix pass,
+// keys must be lowercase and stable. Without the tag, encoding/json writes the field name ("Severity"),
+// Python reads a different spelling — and it won't error, it will just think every diagnostic is missing severity.
 type Diagnostic struct {
 	Code     string   `json:"code"`
 	Severity Severity `json:"severity"`
@@ -80,24 +80,24 @@ type Diagnostic struct {
 	Note     string   `json:"note,omitempty"`
 }
 
-// CodeInfo 是码表的一行：码 + 它在发射点的严重度 + 一句话说明。
+// CodeInfo is one row of the code table: code + its severity at the emission site + a one-line summary.
 //
-// Severity 记的是**这个码在发射点的固定档位**（3xx 全是 warning、5xx 全是 error、
-// PLS-210 是 warning、其余是 error）。它不参与运行时判定 —— Report 里每条诊断自带
-// Severity —— 存在的理由是让 Python 侧经 manifest 拿到一份不漂移的码表。
+// Severity records **the fixed tier for this code at its emission site** (all 3xx are warning, all 5xx are error,
+// PLS-210 is warning, the rest are error). It does not participate in runtime decisions — every diagnostic in
+// the Report carries its own Severity — it exists so Python can get a non-drifting code table via the manifest.
 type CodeInfo struct {
 	Code     string
 	Severity Severity
 	Summary  string
 }
 
-// diagCatalog 是码表的**唯一来源**：上面的 const 块给 Go 侧引用，这张表给
-// Manifest()/DiagCatalog() 发布。顺序按码族（0xx → 5xx），也就是字典序 ——
-// 发布给 Python 的顺序因此是确定的。
+// diagCatalog is the **sole source** of the code table: the const block above gives Go-side references, this table
+// publishes Manifest()/DiagCatalog(). Order is by code family (0xx → 5xx), i.e. lexicographic —
+// so the order published to Python is deterministic.
 //
-// 漂移由两条测试钉住：TestDiagCatalogMatchesCorpus（表里的码集合 == corpus 真正
-// 发射过的码集合）与 TestCorpusCoversEveryCode（每个码都得有一条 corpus 用例）。
-// 新增一个码时必须三处同步：const、这张表、corpus —— 少一处就红。
+// Drift is pinned by two tests: TestDiagCatalogMatchesCorpus (codes in table == codes corpus actually
+// emitted) and TestCorpusCoversEveryCode (every code must have a corpus case). Adding a code requires
+// three-way sync: const, this table, corpus — miss one and it fails.
 var diagCatalog = []CodeInfo{
 	{CodeBadJSON, SeverityError, "输入不是合法 JSON"},
 	{CodeSchemaVersion, SeverityError, "schema_version 不受支持"},
@@ -129,37 +129,37 @@ var diagCatalog = []CodeInfo{
 	{CodeFixturePalette, SeverityError, "工具能力超出 palette 且未批准"},
 }
 
-// DiagCatalog 返回码表副本。返回副本而不是包内 slice：调用方（manifest、
-// 未来的 CLI 表格渲染）改一个字段不该污染下一次编译的诊断。
+// DiagCatalog returns a copy of the code table. Returning a copy instead of the package slice: callers (manifest,
+// future CLI table rendering) mutating a field should not pollute the next compilation's diagnostics.
 func DiagCatalog() []CodeInfo {
 	out := make([]CodeInfo, len(diagCatalog))
 	copy(out, diagCatalog)
 	return out
 }
 
-// DiagError 让 Elaborate 的失败也带结构化诊断，而不是只有一句人话。
+// DiagError lets Elaborate failures carry structured diagnostics instead of just a human sentence.
 type DiagError struct {
 	Diag Diagnostic
 }
 
 func (e *DiagError) Error() string { return e.Diag.Code + ": " + e.Diag.Message }
 
-// Report 按发射顺序渲染（阶段顺序 + 阶段内按字段/下标顺序），不排序：
-// 排序会把"先解析错还是先越权"这条因果线索抹掉，而生成侧靠它决定先修哪一处。
-// 发射路径上一律不遍历 map，所以顺序是确定的。
+// Report renders in emission order (phase order + within-phase field/index order), no sorting:
+// sorting would erase the causal clue "parse error first or permission error first", and the generator relies on it to decide what to fix first.
+// Emission paths never iterate maps, so the order is deterministic.
 type Report struct {
 	Diagnostics []Diagnostic `json:"diagnostics"`
-	// Grade 是本次编译能达到的上限；P0 只可能产出 provisional（5a/5b 尚未接入）。
+	// Grade is the highest grade this compilation can achieve; P0 can only produce provisional (5a/5b not yet integrated).
 	Grade Grade `json:"grade"`
-	// EscalationRequired 表示这份 bundle 用到了 base palette 之外的能力。
-	// 它为真时 grade 上限钉在 provisional，直到用户批准 + 行为夹具通过（ADR-4/ADR-9）。
-	// 即使升级已批准也要置真：防线生效过必须留下可见账目（坑 43）。
+	// EscalationRequired means this bundle uses capabilities outside the base palette.
+	// When true, grade ceiling is pinned at provisional until user approval + behavioral fixtures pass (ADR-4/ADR-9).
+	// Even if escalation is approved it must remain true: the guard having fired must leave visible accounting (gotcha 43).
 	EscalationRequired bool `json:"escalation_required"`
-	// Outcomes 是本次验证的逐条观测（5a + 5b，按执行顺序）。
+	// Outcomes are the per-fixture observations from this verification (5a + 5b, in execution order).
 	//
-	// 它进 Report 的理由只有一条：落盘时 report.json 要保留每条夹具的结论
-	//（任务 §二：`report.json` 里保留每条 Outcome）。判据仍然只认 Ratchet 的入参 ——
-	// 往这里塞一份"通过"不会让棘轮升档，少了它也不会把一次通过改成失败。
+	// The only reason they go into Report: at persist time report.json must retain every fixture's conclusion
+	// (task §2: `report.json` retains every Outcome). The ratchet still only honors its input —
+	// stuffing a "pass" here won't promote the ratchet, omitting it won't turn a pass into a fail.
 	Outcomes Outcomes `json:"outcomes,omitempty"`
 }
 
@@ -182,7 +182,7 @@ func (r *Report) HasErrors() bool {
 	return false
 }
 
-// Errors 只返回 error 档，供调用方判断"能不能装配"。
+// Errors returns only error severity, for callers to decide "can this be assembled".
 func (r *Report) Errors() []Diagnostic {
 	out := make([]Diagnostic, 0, len(r.Diagnostics))
 	for _, d := range r.Diagnostics {
@@ -193,7 +193,7 @@ func (r *Report) Errors() []Diagnostic {
 	return out
 }
 
-// Text 渲染 Clang 风格诊断。note 行缩进对齐到消息起点。
+// Text renders Clang-style diagnostics. note lines are indented to align with the message start.
 func (r *Report) Text() string {
 	var b strings.Builder
 	for _, d := range r.Diagnostics {

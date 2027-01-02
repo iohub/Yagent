@@ -551,57 +551,6 @@ golden），判据见 §5.3 与 §11 坑 44。
 该块同时是 TUI thinklink 面板的内容与 ultimate 压缩的重建原料；**解析失败不报错、只静默丢失**，
 所以格式必须严格遵守。目前 Director、Coding、Browser 的 prompt 强制该格式；Repo/Chat/DevOps 未要求。
 
-## 11. 已知坑索引（46 条，编号稳定）
-
-每条 = 一句判据 + 去处。去处是**会红的那条测试/那条硬约束**，不是"某个地方写着"。
-四条跨模块的通用教训（33 / 25 / 39 / 18）正文在 §8.3 与 §9.2。
-
-1. 本文件之外的旧资料普遍过期：`docs/ARCHITECTURE*.md`、`README.md` 的模块图与工具数落后于代码 → 以本文件与源码为准。
-2. `dist/` 被 gitignore，但 `dist/data/models.json` 与 `dist/bin` 里的文件被跟踪：改完 `git add -f dist/...` → `internal/tools` 硬约束 15。
-3. 模型目录是上下文窗口的**唯一**来源（`context_window` 键已删除，压缩阈值与 TUI 进度条都读目录）→ `internal/compression` 硬约束 2/8。
-4. 压缩历史上写过两个假开关（一个 AND 门 + "见 false 就写回 true"）→ `internal/compression` 硬约束 9、`internal/config` 硬约束 2。
-5. "声明 ≠ 可用"已消解：`Validate()` 双向对账 + golden 钉住每个 Agent 实拿的工具面 → `internal/toolspec` 硬约束 2/3。
-6. TUI 事件通道无重放：一次性 cmd，消费了不重新武装就永久断流 → `internal/tui` 硬约束 1。
-7. 布局高度必须自洽：`computeFooterHeight` 与 `View()` 顺序完全一致；`Height(h)` 含边框 → `internal/tui` 硬约束 3。
-8. `browser-control` 的状态目录是**进程 CWD 相对路径**，所有调用必须带 `cmd.Dir` → `internal/browserctl` 硬约束 1/10。
-9. 上游 `reload` 实际等于 `stop`，且没有 `hover`/`back`；上游源码不在本仓，**别编造 Rust 行号** → `internal/browserctl` 硬约束 9。
-10. 无 CDP 环境变量时上游硬扫 9222/9223：必须显式注入，自启端口从 9333 递增并跳过 → `internal/browserctl` 硬约束 2。
-11. 便签索引必须是派生态且**瞬态**：只进这次 LLM 调用的 messages，返回值绝不写回外层 → `internal/blackboard` 硬约束 1、`director` 硬约束 3。
-12. `agent_exit` 收尾的 Agent，交付物不在 `Text` 里：全文只经 `deliverableText()` 取（判据是 JSON 形态，不是 Agent 名）→ `internal/agents` 硬约束 3。
-13. `[blackboard]` 三个阀门靠**键的存在性**判定，不是零值 → `internal/config` 硬约束 11、`internal/blackboard` 硬约束 2。
-14. Bedrock 豁免已整体删除（没有 Bedrock 专用客户端）；**往 `validate()` 加提前 return 之前，先确认下面的归一化段还会被执行** → `internal/config` 硬约束 1/10。
-15. `toolspec.Validate()` 的每条规则都必须有能触发它的夹具（曾有"Serial 与 IsReadOnly 冲突"数学上不可能成立）→ `internal/toolspec` 硬约束 3。
-16. 子 Agent 的 `agent_exit` 会不会真收尾，取决于它自己设的 `StopOnFinish` → `internal/agents` 硬约束 2。
-17. **暂停不是取消**：闸门不取消 ctx；idle **和** total 都要冻结；`Resume` 必须推空闲基准；暂停态不走换 ctx 分支 → `internal/agents` 硬约束 5/11、`internal/tui` 硬约束 6、导览 pause 节。
-18. "两份同形实现"必须各自有输入进聚合测试（先喂新输入，再让两边实现追它）→ §9.2、`director` 硬约束 9。
-19. 检查点指纹只能由**读侧**计算（两侧规则同源，含 `compacted` 替换前缀）→ `internal/memory` 硬约束 1。
-20. `Reasoning` 真的进 rollout：写侧发 `reasoning` item、重放侧还原，`DigestMessages` 算它 → `internal/memory` 硬约束 8、`internal/compression` 硬约束 5。
-21. 检查点写在**终止路径**，不是每步一条（`TestNoPerStepCheckpointWritten`）→ `internal/memory` 硬约束 9、`internal/agents` 硬约束 12、`director` 硬约束 6。
-22. **降级不是错误**：命中判据返回"报告 + 理由清单"，重放成功交回的是同一个 `call_id` 的第二条 output → `internal/agents` 硬约束 13、`internal/memory` 硬约束 11。
-23. "扫目录再计数"的测试必须拥有那个目录（唯一 projectID 或 `t.Setenv("HOME", …)`）→ `internal/memory` 硬约束 7。
-24. `pause.AbandonedError` 两半都要保住：取消侧 `errors.Is` 到 `context.Canceled`，停住侧 `errors.As` 且便签**什么都不写** → `internal/agents` 硬约束 11、`internal/blackboard` 硬约束 3。（旧文本点名的 `looksLikeCancelledContext` 与"toolbatch 取消短路"都已不存在。）
-25. "配置项存在"不等于"配置项生效"：判据是"改值有没有一条可观察行为会变"，且必须有能因此失败的测试 → §9.2、`internal/config` 硬约束 4。
-26. 布尔键的"缺省为真"必须靠键的存在性实现（Go 零值是 false）→ `internal/config` 硬约束 2/7.1。
-27. 写 config.toml 只能文本级替换；值一律转义；删 provider 前先查引用 → `internal/config` 硬约束 3/5。
-28. 向导能独立跑也能嵌进主 TUI，所以不碰 Yagent/Dispatcher/MCP；`applyOps` **不是事务**，失败必须带 note 与"已写入 N/M" → `internal/tui` 硬约束 9/14。
-29. TUI 键位是**替换**不是追加别名：两个方向都要写，`keyUnbound` 不能长得像真按键 → `internal/tui` 硬约束 10。
-30. TUI 行数预算必须按**渲染后**的行数算（`fitLines` / `wrapPlain` 硬切 / `capStatus` 三道闸门缺一个就复现）→ `internal/tui` 硬约束 11。
-31. 表单屏的模态键必须带修饰符（`ctrl+p`/`ctrl+o`/`f2`）；键帽写的每个单键都必须真的能改状态 → `internal/tui` 硬约束 12。
-32. 向导的 `done` ≠ 退出：独立跑要翻成 `tea.Quit`，嵌在主 TUI 必须不翻 → `internal/tui` 硬约束 13。
-33. **测试与生产必须共用同一个载体**：并发谓词扫 `cfg.Adapters`、测试也填 `Adapters` → 八条用例全绿而生产一次都没并行。修法是把那个字段对**连根删掉**，不是补一个分支 → `internal/agents` 硬约束 1、§8.3。
-34. 流式槽的键（`agent#delegationID`）≠ 显示名（裸 Agent 名）；没有坐标时不许变新 → `internal/tui` 硬约束 4。
-35. **"默认值"必须有人真的用它**：文档写 1000、六处手写 `NewMessageDispatcher(100)` → `internal/messaging` 硬约束 4/5、§9.2。
-36. 熔断器的"查询"本身就是那次试探（`Allow()` 带 open→half-open 迁移，half-open 只放一个探针）：加查询点前先数有几个调用点在读它 → 导览 recovery 节、`director` 硬约束 11（**这条配对目前没有自动化闸门**）。
-37. 排队要发生在 `llm.timeout` **之前**（取格子在建 ctx 链 / 套超时之前），且 `select` 上 `ctx.Done()`：放错顺序会把"前面有人"算成"provider 慢"、把看门狗顶成超时 → `internal/llm` 硬约束 4、`internal/agents` 硬约束 9。
-38. 工具回显少一个键，提交就在离开循环的那一刻静默消失：任何"工具层只回显、Agent 层才解读"的参数加字段必须同改两处 → `internal/tools` 硬约束 5。
-39. 探针 `ProbeDeps()` 必须与生产 `depsFor` 同形，否则 golden 钉的是生产不存在的路（两边不对称本身就是证据）→ `internal/toolspec` 硬约束 6。
-40. 写通道挂在 `agent_exit` 上，就必须有人保证它真的被调用：prompt 的 Output Contract + 一次收尾提醒 + 零提交留下一句可区分的账，三件缺一不可。症状是"目录建了、文件没有、不报错" → `internal/agents` 硬约束 14。
-41. `testdata/` 是 Go 工具链的盲区：`go build/vet/test` 都不看它，只有 `gofmt -l <目录>` 会报 → §9.1、`internal/blueprint` 闸门注。
-42. "像路径"不等于"是路径断言"：形状判定误伤中文散文里的斜杠列表与写短的前缀，一条拒丢整条 claim，全丢 ⇒ 文件永不出现。**任何"按形状识别 + 违规即丢弃"的校验，夹具里必须放一条与违规串同形的正常散文** → `internal/blueprint` 硬约束 6。
-43. 防线生效过但没人知道它生效过，和静默丢失只差一步：**任何"可选写通道 + 终止型工具"的组合，都要问"被拦下来的那一次，谁看得见"**。账目经两处出口（工具输出会被压缩卷走、便签正文不进索引），不进 conclusion → `internal/blueprint` 硬约束 11、`internal/agents` 硬约束 15。
-44. 动态规格不进全局注册表（会同时打穿 golden、Custom Agent 的 `Palette`、`Validate()` 的双向 1:1）；**没 annotations 一律按写处理**是同一条纪律的安全侧 → `internal/toolspec` 硬约束 5.1、`internal/mcp` 硬约束 3。
-45. "连接落定前收到的通知"必须补一次（`listChangedPending`），且通知回调不能在 readLoop 里同步调用（读循环等自己 = 重发现永远超时）→ `internal/mcp` 硬约束 6。
-46. `CombinedOutput` 的等待条件里含**管道 EOF**，而 EOF 由子孙进程决定：直接子进程退出后 exec 的 ctx 看门狗再也不触发 `Cancel`，于是工具超时与用户取消都打在空气上（`WaitDelay` 是唯一解）→ `internal/tools` 硬约束 16/17、`internal/shutdown`。
 
 <!-- CODESEEK_INJECTION -->
 # Code exploration: use CodeSeek MCP tools first

@@ -1,18 +1,19 @@
 package agents
 
-// resume.go — "这一轮是怎么结束的"的分类与恢复候选扫描。
+// resume.go — classification of "how this turn ended" and recovery candidate scanning.
 //
-// 停在一个子 Agent 上之后，恢复侧要回答三件事：能不能继续、该从哪一层继续、
-// 要不要告诉用户副作用可能停在半路。这三件事的判据都来自**停止原因**，
-// 而此前它只有一个自由文本 reason（executor.go 的 turn_aborted 连 StopReason
-// 都不填），调用方只能拿 errors.Is(err, context.Canceled) 去猜——猜不出
-// "用户主动停止"与"idle 超时"的区别，而这两者的正确续跑策略正好相反：
-// 前者可以原样重放，后者那一步可能已经把失败结果记进了 rollout，重放会重复副作用。
+// After stopping on a sub-agent, the recovery side must answer three questions: can we continue, from which layer,
+// and whether to tell the user that side effects may have stopped mid-way. The criteria for all three come from
+// the **stop reason**, but previously there was only a free-text reason (executor.go's turn_aborted doesn't even
+// fill StopReason), so callers could only guess via errors.Is(err, context.Canceled) — unable to distinguish
+// "user-initiated stop" from "idle timeout", yet their correct replay strategies are exactly opposite:
+// the former can be replayed as-is, the latter cannot (that step may have already recorded a failure result
+// in the rollout; replaying would repeat side effects).
 //
-// 取值词表住在 memory（见 rollout_types.go 的 StopKind*），因为写入端有两个包
-//（本包的 executor、director 子包的 planner）而 director 不得 import 本包。
-// 本包只保留一份分类实现，director 有一份形态相同的，二者由
-// TestStopKindClassifiersAgree 钉住。
+// The value vocabulary lives in memory (see rollout_types.go's StopKind*), because there are two writer packages
+// (this package's executor, and director subpackage's planner) and director must not import this package.
+// This package keeps a single classification implementation; director has a structurally identical one, and both
+// are pinned by TestStopKindClassifiersAgree.
 
 import (
 	"context"
@@ -25,8 +26,9 @@ import (
 	"yagent/internal/pause"
 )
 
-// 本包使用的词表别名。必须是 const 别名而不是 var：
-// 写成变量的话，"两边取值一致"这类断言会退化成两个变量互比，改一边红不了另一边。
+// Vocabulary aliases used by this package. Must be const aliases, not vars:
+// if written as variables, "both sides have the same value" assertions would degrade to comparing two variables,
+// and changing one side wouldn't break the other.
 const (
 	StopKindPaused             = memory.StopKindPaused
 	StopKindCancelled          = memory.StopKindCancelled
@@ -41,19 +43,21 @@ const (
 	StopKindAgentExit          = memory.StopKindAgentExit
 )
 
-// isSuccessKind 区分"这一轮正常做完了"与"这一轮被什么打断了"。
-// 恢复侧只关心后者，而这两类推出的续跑策略完全不同，所以必须显式列举。
+// isSuccessKind distinguishes "this turn completed normally" from "this turn was interrupted by something".
+// The recovery side only cares about the latter, and the two categories imply completely different replay strategies,
+// so they must be explicitly enumerated.
 func isSuccessKind(kind string) bool {
 	return kind == StopKindPlainTextReply || kind == StopKindAgentExit
 }
 
-// classifyStop 把一个取消/超时错误翻译成停止原因。
+// classifyStop translates a cancellation/timeout error into a stop reason.
 //
-// **ctx 优先于 err，cause 优先于 ctx.Err()**，这个顺序是承重的：
-// 取消路径上调用点递过来的是 ctx.Err()（裸 context.Canceled），而 activity 经
-// WithCancelCause 注入的 IdleTimeoutError / TotalTimeoutError 只在 cause 通道上。
-// 写成"先看 err"，委派超时会被全数误报成用户取消 —— 而用户取消可以原样重放、
-// 超时不行（那一步可能已经把失败结果记进 rollout，重放会重复副作用）。
+// **ctx takes priority over err, cause takes priority over ctx.Err()** — this order is load-bearing:
+// the cancellation path passes ctx.Err() (bare context.Canceled) from call sites, while activity's
+// WithCancelCause-injected IdleTimeoutError / TotalTimeoutError only arrive on the cause channel.
+// Writing "check err first" would misclassify all delegated timeouts as user cancellation — but user
+// cancellation can be replayed as-is, timeout cannot (that step may have already recorded a failure
+// result in the rollout; replaying would repeat side effects).
 func classifyStop(err error, ctx context.Context) (string, error) {
 	if ctx != nil {
 		if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) && !errors.Is(cause, context.DeadlineExceeded) {
@@ -74,14 +78,14 @@ func classifyStop(err error, ctx context.Context) (string, error) {
 	case errors.As(err, &totalErr):
 		return StopKindTotalTimeout, err
 	case errors.Is(err, context.DeadlineExceeded):
-		// 委派之外也有 deadline（单工具 defaultToolTimeout / 单次 LLM llmTimeout）。
-		// 归到 total 比归到 cancelled 有用：两者都不该原样重放同一步。
-		// 排在 abandoned 之前：一个包着超时的 AbandonedError，真实原因是超时，
-		// 不是"用户停住了"。
+		// Deadlines also exist outside delegation (single-tool defaultToolTimeout / single LLM llmTimeout).
+		// Classifying as total is more useful than cancelled: neither should replay the same step as-is.
+		// Ordered before abandoned: an AbandonedError wrapping a timeout — the real cause is timeout,
+		// not "user stopped".
 		return StopKindTotalTimeout, err
 	case errors.As(err, &abandoned):
-		// 必须排在 cancelled 之前：AbandonedError 能 errors.Is 到 context.Canceled，
-		// 先写 cancelled 的话这一整类就永远不会出现。
+		// Must be ordered before cancelled: AbandonedError can errors.Is to context.Canceled,
+		// if cancelled comes first this entire category would never appear.
 		return StopKindPaused, err
 	case errors.Is(err, context.Canceled):
 		return StopKindCancelled, err
@@ -90,10 +94,10 @@ func classifyStop(err error, ctx context.Context) (string, error) {
 	}
 }
 
-// stopKindTracker 记住这一轮结束的原因。规则：
-//   - 失败类覆盖成功类（先记了 plain_text 再 panic，要说 panic）；
-//   - 同类之间**首因胜出**（取消会连锁引发后续失败，让后写者覆盖记到的
-//     永远是最后那层噪声，真正的原因反而看不见）。
+// stopKindTracker remembers this turn's end reason. Rules:
+//   - Failure kinds override success kinds (recorded plain_text then panic, we say panic);
+//   - Within the same kind, **first cause wins** (cancellation chains into subsequent failures;
+//     letting later writers override would always record the last layer of noise, hiding the real cause).
 type stopKindTracker struct {
 	ctx     context.Context
 	mu      sync.Mutex
@@ -106,8 +110,8 @@ func newStopKindTracker(ctx context.Context) *stopKindTracker {
 	return &stopKindTracker{ctx: ctx}
 }
 
-// record 记一次结束原因。kind 已经明确的出口（panic / max_steps / 两种成功）
-// 直接传它；只有裸错误可传的地方传 ""，由 classifyStop 结合 ctx 判定。
+// record logs one end reason. Exits with a known kind (panic / max_steps / the two successes)
+// pass it directly; only places with a bare error pass "", letting classifyStop decide with ctx.
 func (t *stopKindTracker) record(kind string, err error) {
 	diagnostic := err
 	if kind == "" {
@@ -143,10 +147,10 @@ func reasonOf(err error, kind string) string {
 	return kind
 }
 
-// reasonText 给终止事件用。**分类时采用的那个错误**才是可诊断的文案：
-// activity 注入的 IdleTimeoutError 自带"空闲了多久、阈值多少、最后一个动作是什么"，
-// 而引擎在取消路径上返回的只是四个字 context canceled——恢复侧看到后者会以为
-// 是用户按了停止，而这正是本次改动要消除的混淆。
+// reasonText supplies the termination event. **The error used during classification** is the diagnostic text:
+// activity's injected IdleTimeoutError carries "how long idle, what was the threshold, what was the last action",
+// while the engine returns just four words "context canceled" on the cancellation path — the recovery side
+// seeing the latter would think the user pressed stop, and this confusion is exactly what this change eliminates.
 func (t *stopKindTracker) reasonText(fallback string) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -156,8 +160,8 @@ func (t *stopKindTracker) reasonText(fallback string) string {
 	return fallback
 }
 
-// kind 返回记录到的停止原因。没有出口认领过时返回 unaccounted ——
-// 那说明有人新加了一条 return 路径却没认领原因，这个信号必须可见而不是留空。
+// kind returns the recorded stop reason. Returns unaccounted if no exit has claimed it —
+// that means someone added a new return path without claiming a reason, and this signal must be visible, not left empty.
 func (t *stopKindTracker) kindOf() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -167,7 +171,7 @@ func (t *stopKindTracker) kindOf() string {
 	return t.kind
 }
 
-// ResumeCandidate 是一个可以被"继续"的落点。
+// ResumeCandidate is a resumable landing point.
 type ResumeCandidate struct {
 	RolloutPath  string
 	AgentName    string
@@ -180,12 +184,13 @@ type ResumeCandidate struct {
 	Unresumeable string
 }
 
-// ScanResumeCandidates 扫描一个目录下的 rollout 文件，挑出"带着中断记录"的会话，
-// 顺序继承自 ListRolloutSessions（mtime 新→旧）。
+// ScanResumeCandidates scans rollout files in a directory, picking out sessions "with an abort record",
+// order inherited from ListRolloutSessions (mtime newest first).
 //
-// 只看 turn_aborted（reader 只在见到它时置 Aborted），所以 task_complete 的会话
-// 天然不在候选里。Resumable=false 的候选仍然返回：用户需要知道"这里有个被打断的
-// 任务，但它不能原样继续、只能走交接"——静默把它滤掉正是 §13 禁止的那件事。
+// Only turn_aborted is considered (the reader sets Aborted only upon seeing it), so task_complete sessions
+// are naturally not in candidates. Resumable=false candidates are still returned: the user needs to know
+// "there's an interrupted task here, but it cannot be replayed as-is, only handed off" — silently filtering
+// it out is exactly what §13 forbids.
 func ScanResumeCandidates(dir string) ([]ResumeCandidate, error) {
 	sessions, err := memory.ListRolloutSessions(dir, 0)
 	if err != nil {
@@ -195,8 +200,8 @@ func ScanResumeCandidates(dir string) ([]ResumeCandidate, error) {
 	candidates := make([]ResumeCandidate, 0, len(sessions))
 	for _, s := range sessions {
 		_, info, rerr := memory.ReadRolloutMemory(s.Path, memory.DefaultRolloutReadOptions())
-		// 读不出消息的文件也会带回 p.info：终止事件是独立通道，
-		// Aborted 比"有没有消息"更值得信。
+		// Files that can't read messages still return p.info: the termination event is a separate channel,
+		// Aborted is more reliable than "has messages".
 		if rerr != nil && !info.Aborted {
 			continue
 		}
@@ -205,8 +210,8 @@ func ScanResumeCandidates(dir string) ([]ResumeCandidate, error) {
 		}
 		kind := info.StopReason
 		if kind == "" {
-			// 本次改动之前写的 rollout 没有 StopReason。按最保守的"取消"归类：
-			// 它至少允许用户试着继续，而不是把存量会话一律判成不可恢复。
+			// Rollouts written before this change lack StopReason. Classify conservatively as "cancelled":
+			// it at least lets the user try to continue, rather than ruling all existing sessions unrecoverable.
 			kind = StopKindCancelled
 		}
 		agent := s.AgentName
@@ -222,13 +227,13 @@ func ScanResumeCandidates(dir string) ([]ResumeCandidate, error) {
 			StopReason:  info.AbortReason,
 			BoardID:     info.BoardID,
 		}
-		// 分类表只有一份，住在 memory（StopKind 词表也在那里）。列表走尾读、
-		// 恢复侧走整读，两边必须对同一个文件给出同一个答案 —— 各自实现一份的话，
-		// 漂移的表现是"列表说可原样重放、点进去弹框说不能"。
+		// The classification table exists in one place, in memory (the StopKind vocabulary lives there too).
+		// The list does a tail read, the recovery side does a full read; both must give the same answer for
+		// the same file — if each implements its own, drift shows up as "list says replayable, detail says not".
 		//
-		// 默认不可重放：只有"用户/系统主动停止"这一类允许原样继续。
-		// 反过来写（默认允许）会让将来新增的任何停止原因自动获得重放资格，
-		// 而那正是把一次失败当成可继续、进而重复执行副作用的路径。
+		// Default non-replayable: only "user/system-initiated stop" allows replay as-is.
+		// Writing it the other way (default allow) would let any future stop reason automatically gain replay
+		// eligibility, and that is exactly the path of treating a failure as continuable and thus repeating side effects.
 		state, why := memory.StopFactsOf(&info).State()
 		c.Resumable = state == memory.ResumeReplayable
 		c.Unresumeable = why

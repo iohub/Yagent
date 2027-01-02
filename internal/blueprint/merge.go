@@ -7,25 +7,25 @@ import (
 	"strings"
 )
 
-// 本文件是 §7.4 的合并与取代规则：**确定性纯函数，零 LLM、零文件系统**。
+// This file implements the merge and supersede rules of §7.4: **deterministic pure functions, zero LLM, zero filesystem**.
 //
-// 三条规则共同决定"要么生成要么更新"的确切语义，也决定 I20 能不能成立：
-//   - 短 ID 由**内容**派生（段落 + field + claim）：同一批原子连 fold 两次字节不变，
-//     乱序输入产出同一份正文 —— 多进程 CAS 敢重放就靠这两条。
-//   - 段内按 (where, claim) 字典序：顺序若不可复现，每次 fold 会产出一整片 diff，
-//     人类 review 与 provider 前缀缓存同时失效（§6.2 的账单依赖这条）。
-//   - 同 module+field 的新值**非空才覆盖**：空字段不许抹掉上一次的内容。
+// Three rules jointly determine the exact semantics of "generate or update", and also determine whether I20 holds:
+//   - Short IDs are derived from **content** (section + field + claim): the same batch of atoms folded twice produces identical bytes,
+//     unordered input produces the same body — multi-process CAS dares to replay because of these two properties.
+//   - Within a section, sorted by (where, claim) lexicographically: if order is not reproducible, every fold produces a whole diff,
+//     human review and provider prefix cache both break (§6.2 billing depends on this).
+//   - Same module+field new value **only overwrites if non-empty**: empty fields must not erase the previous content.
 
-// mergeState 是 fold 期间的工作副本（原 doc 不动）。
+// mergeState is the working copy during fold (original doc unchanged).
 type mergeState struct {
 	snap     *Snapshot
 	sections map[Section][]Atom
-	// owners 记 id → 生成它的内容 key。短 ID 撞上不同内容时必须响（§7.4 第 1 条最后一项）。
+	// owners records id → content key that generated it. Short ID collision with different content must fail (§7.4 rule 1 last item).
 	owners map[string]string
-	// claims 记归一化正文的存在性（dedupe 判据）。
+	// claims records normalized claim existence (dedupe criterion).
 	claims map[string]bool
 	order  []Section
-	// fs 是 I14 的存在性/归属判据来源（可为 nil = 退回纯派生判据）。
+	// fs is the I14 existence/ownership evidence source (may be nil = fall back to pure derived evidence).
 	fs *AnchorChecker
 }
 
@@ -63,16 +63,16 @@ func (st *mergeState) track(heading Section, a Atom) {
 	}
 }
 
-// apply 把一条已通过校验的原子落进工作副本，账目记全。
+// apply puts a validated atom into the working copy, recording full accounting.
 func (st *mergeState) apply(item mergeItem, src, seen string, res *FoldResult) {
 	heading := item.section
 	if item.module != "" {
 		heading = ModuleHeading(item.module)
 	}
 
-	// supersedes 先处理。指认不存在的旧 ID：不报错也不假装成功（§7.4 第 3 条）——
-	// 记一笔账然后照写新条目。模型指认错 ID 是常态，
-	// 吞掉一条正确的观察比留一条噪声贵。
+	// Handle supersedes first. Citing a non-existent old ID: don't error, don't pretend success (§7.4 rule 3) —
+	// log it and write the new entry anyway. Models citing wrong IDs is normal;
+	// swallowing a correct observation costs more than keeping a noise entry.
 	for _, id := range item.supersedes {
 		if st.removeByID(id) {
 			res.Supersede++
@@ -84,7 +84,7 @@ func (st *mergeState) apply(item mergeItem, src, seen string, res *FoldResult) {
 		})
 	}
 
-	// dedupe（§7.4 第 2 条）：归一化正文相同 → 只更新既有条目的 seen/src/state，正文不动。
+	// dedupe (§7.4 rule 2): normalized claim matches → only update existing entry's seen/src/state, claim text unchanged.
 	if n := normalizeClaim(item.claim); n != "" && st.claims[n] {
 		if heading, idx, ok := st.findByClaim(n); ok {
 			a := st.sections[heading][idx]
@@ -116,11 +116,11 @@ func (st *mergeState) apply(item mergeItem, src, seen string, res *FoldResult) {
 		return
 	}
 
-	// Modules 段：同一 module+field 只有一个槽位（§7.4 第 4 条，新值非空才覆盖）。
+	// Modules section: same module+field has only one slot (§7.4 rule 4, new value only overwrites if non-empty).
 	if item.module != "" && item.field != "" {
 		if idx := st.fieldSlot(heading, item.field); idx >= 0 {
 			atoms := st.sections[heading]
-			// 覆盖时**沿用槽位 ID**：读到这份文档的一方用同一个 ID 指认同一个槽位。
+			// When overwriting, **reuse the slot ID**: readers of this document use the same ID to identify the same slot.
 			delete(st.owners, atoms[idx].ID)
 			if n := normalizeClaim(atoms[idx].Text); n != "" {
 				delete(st.claims, n)
@@ -150,7 +150,7 @@ func (st *mergeState) noteModule(res *FoldResult, module string) {
 	res.Modules = append(res.Modules, module)
 }
 
-// findByClaim 找回正文归一化相同的既有条目。
+// findByClaim finds existing entry with same normalized claim.
 func (st *mergeState) findByClaim(norm string) (Section, int, bool) {
 	for _, heading := range st.order {
 		for i, a := range st.sections[heading] {
@@ -192,11 +192,11 @@ func (st *mergeState) removeByID(id string) bool {
 	return false
 }
 
-// render 产出正文：固定段顺序 + 片路径字典序，段内 (where, claim) 稳定排序，
-// 超配额按"保 ok、先出最旧 seen"淘汰（§7.4 第 5、6 条）。
+// render produces the body: fixed section order + module path lexicographic order, stable (where, claim) sort within section,
+// over-quota evicts by "keep ok first, evict oldest seen first" (§7.4 rules 5, 6).
 func (st *mergeState) render(res *FoldResult) string {
-	// 段落顺序：五个仓库级段固定在前（它们是索引、schema、验旧三方共用的 key），
-	// 然后所有 Modules/<path> 段按片路径排序。
+	// Section order: five repo-level sections fixed at front (they are the index, schema, verification keys shared by three parties),
+	// then all Modules/<path> sections sorted by module path.
 	var moduleHeadings []Section
 	for _, h := range st.order {
 		if !strings.HasPrefix(string(h), SecModules) {
@@ -232,9 +232,9 @@ func (st *mergeState) render(res *FoldResult) string {
 	return strings.TrimSpace(b.String())
 }
 
-// mustRender 决定"空段落要不要留在文档里"。
-// 五个仓库级段落留标题（§3.2 的样例就是这样，读到的人据此知道还有哪几格是空的），
-// Modules 段没有原子就整段不留。
+// mustRender decides "whether an empty section stays in the document".
+// Five repo-level sections keep their headers (§3.2 example does this, so readers know which slots are empty),
+// Modules sections with no atoms are omitted entirely.
 func (st *mergeState) mustRender(heading Section) bool {
 	for _, name := range AssertedSections {
 		if name == heading {
@@ -244,7 +244,7 @@ func (st *mergeState) mustRender(heading Section) bool {
 	return false
 }
 
-// applySectionQuota 实现 §7.4 第 6 条：超配额时优先保 ok，其次按 seen 最旧先出。
+// applySectionQuota implements §7.4 rule 6: over quota keeps ok first, then evicts oldest seen first.
 func applySectionQuota(atoms []Atom, evicted *int) []Atom {
 	if len(atoms) <= MaxAtomsPerSection {
 		return atoms
@@ -253,15 +253,15 @@ func applySectionQuota(atoms []Atom, evicted *int) []Atom {
 	for i := range atoms {
 		ranked[i] = i
 	}
-	// 排序口径是"**最该留的排前面**"，尾部 len-配额 条被淘汰（§7.4 第 6 条）。
+	// Sort key is "**most deserving to keep comes first**", tail len-quota entries evicted (§7.4 rule 6).
 	sort.SliceStable(ranked, func(i, j int) bool {
 		a, b := atoms[ranked[i]], atoms[ranked[j]]
 		ra, rb := stateRank(a.State), stateRank(b.State)
 		if ra != rb {
-			return ra > rb // 优先保 ok（unanchored 比 stale 弱一档：连出处都没给）
+			return ra > rb // Prefer ok (unanchored is one tier weaker than stale: no provenance given)
 		}
 		if a.Seen != b.Seen {
-			return a.Seen > b.Seen // 新的留下，旧的先出
+			return a.Seen > b.Seen // Newer stays, older evicts first
 		}
 		return a.ID < b.ID
 	})
@@ -290,8 +290,8 @@ func stateRank(s string) int {
 	}
 }
 
-// sortAtomsStable 把段内顺序钉成 (where, claim) 字典序 —— 可复现的顺序
-// 是"每次 fold 只动那一行"的前提。
+// sortAtomsStable pins section-internal order to (where, claim) lexicographic — reproducible order
+// is the prerequisite for "each fold only touches that one line".
 func sortAtomsStable(atoms []Atom) {
 	sort.SliceStable(atoms, func(i, j int) bool {
 		if atoms[i].Where != atoms[j].Where {
@@ -304,8 +304,8 @@ func sortAtomsStable(atoms []Atom) {
 	})
 }
 
-// normalizeClaim 折空白、转小写、去尾句号：dedupe 的判据必须比"逐字节相等"宽，
-// 否则模型每次换一个标点就重播一条同样的论断。
+// normalizeClaim collapses whitespace, lowercases, strips trailing period: dedupe criterion must be wider than
+// "byte-for-byte equal", otherwise the model re-emits the same claim every time it changes a punctuation mark.
 func normalizeClaim(s string) string {
 	n := strings.ToLower(strings.Join(strings.Fields(s), " "))
 	return strings.TrimRight(n, ".")
@@ -336,7 +336,7 @@ func containsModule(in []string, want string) bool {
 	return false
 }
 
-// mergeSources 把 {agent: 原子数} 的账累加上去（front-matter 由程序写，I5）。
+// mergeSources accumulates {agent: atom count} into the accounting (front-matter written by program, I5).
 func mergeSources(old map[string]int, src string, n int) map[string]int {
 	out := map[string]int{}
 	for k, v := range old {
@@ -352,20 +352,20 @@ func mergeSources(old map[string]int, src string, n int) map[string]int {
 	return out
 }
 
-// foreignPath 实现 I14：散文里的路径样 token 必须属于该片的派生事实集
-// （files ∪ 邻居模块路径）。os.Stat 只证明"这条路径存在"，而模型完全可以拿真路径
-// 支撑假断言；成员判定证明"它属于这个模块"，那才是真会被搞错的东西。
+// foreignPath implements I14: path-like tokens in prose must belong to the module's derived fact set
+// (files ∪ neighbor module paths). os.Stat only proves "this path exists", but a model can use a real path
+// to support a false claim; membership proves "it belongs to this module", which is what actually gets mistaken.
 //
-// fs 为 nil 时（纯派生判据的单元测试、不接文件系统的调用方）退回"ModuleOf + 前缀关系"
-// 的老判据 —— 宁可保守，也不在缺判据时放行。
+// When fs is nil (pure derived evidence unit tests, callers not hitting the filesystem), falls back to the
+// old "ModuleOf + prefix relation" criterion — better conservative than permissive when evidence is missing.
 //
-// fs 在场时多两道**只收紧假阳性、不放松真阳性**的闸门：
-//   - 归属先问"它在仓库里到底指哪几片"（含写短的路径与裸文件名，见 prosepath.go）；
-//     同名散在多片、哪片都对得上时**不判**，判不了不等于违规（I19 同一条纪律）；
-//   - 仓库里查无此物 ⇒ 那不是路径断言，是散文里的斜杠
-//     （"Name/Brief/Effect/Frequency" 这种标识符列表在中文技术写作里天天出现；
-//     2026-10-19 一次真实提交三条全被它打死，fold 因此 NoOp、蓝图文件从未出现）。
-//     "凭空写一个路径"由 `where` 锚点复核兜住，不靠这道。
+// When fs is present, two additional **gatekeepers that only tighten false positives, never loosen true positives**:
+//   - Ownership first asks "which patches does it actually point to in the repo" (including short paths and bare filenames, see prosepath.go);
+//     if the same name appears in multiple patches and any matches, **no decision** — undecided != violation (same I19 discipline);
+//   - Not found in repo ⇒ not a path assertion, just a slash in prose
+//     ("Name/Brief/Effect/Frequency" identifier lists appear daily in Chinese technical writing;
+//     2026-10-19 one real commit had three killed by this, fold became NoOp, blueprint file never appeared).
+//     "Making up a path" is caught by `where` anchor review, not this gate.
 func foreignPath(claim, module string, snap *Snapshot, fs *AnchorChecker) (string, bool) {
 	if snap == nil {
 		return "", false
@@ -390,7 +390,7 @@ func foreignPath(claim, module string, snap *Snapshot, fs *AnchorChecker) (strin
 		owners := fs.ownersOf(snap, tok)
 		if len(owners) > 0 {
 			if len(owners) > 1 {
-				continue // 多处同名：判不了，不谎称验过
+				continue // multiple owners: undecided, don't pretend verified
 			}
 			if owners[0] == module || neighbors[owners[0]] {
 				continue
@@ -398,16 +398,17 @@ func foreignPath(claim, module string, snap *Snapshot, fs *AnchorChecker) (strin
 			return tok, true
 		}
 		if !fs.existsUnderRoot(tok) {
-			continue // 不是路径断言
+			continue // not a path assertion
 		}
 		return tok, true
 	}
 	return "", false
 }
 
-// belongsToPatch 收"token 与这片有直接字面关系"的三种写法：本片本身、本片的目录、
-// 本片的祖先目录。它必须在归属判定之前跑 —— "internal" 这类祖先会被 ModuleOf 上溯到根片，
-// 而根片并不是这条论断的归属。
+// belongsToPatch collects three forms of "token has direct literal relationship with this patch": the patch itself,
+// the patch's directory, and the patch's ancestor directories. It must run before ownership determination —
+// ancestors like "internal" would be traced by ModuleOf to the root patch, but the root patch is not the
+// ownership for this claim.
 func belongsToPatch(tok, module string, neighbors map[string]bool) bool {
 	if tok == module || strings.HasPrefix(tok, module+"/") || strings.HasPrefix(module, tok+"/") {
 		return true
@@ -420,7 +421,7 @@ func belongsToPatch(tok, module string, neighbors map[string]bool) bool {
 	return false
 }
 
-// neighborSet 是一片模块的直接出/入边对端（§4.3 的派生事实里"邻居"这一项）。
+// neighborSet is a module's direct out/in edge counterparts (the "neighbors" item in §4.3 derived facts).
 func neighborSet(snap *Snapshot, module string) map[string]bool {
 	out := map[string]bool{}
 	leaf, ok := snap.moduleByDir(module)
@@ -436,8 +437,8 @@ func neighborSet(snap *Snapshot, module string) map[string]bool {
 	return out
 }
 
-// pathTokens 从一句论断里挑出"路径样 token"。分隔按空白与常见包裹标点，
-// 并剥掉 `:line` / `:symbol` 后缀 —— 判归属用的是文件本身。
+// pathTokens extracts "path-like tokens" from a claim. Split on whitespace and common wrapping punctuation,
+// and strip `:line` / `:symbol` suffixes — ownership judgment uses the file itself.
 func pathTokens(claim string) []string {
 	fields := strings.FieldsFunc(claim, func(r rune) bool {
 		switch r {
