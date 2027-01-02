@@ -438,7 +438,6 @@
 | internal/agents/executor_test.go | 681 | 0 | - |
 | internal/agents/executor_tool_heartbeat_test.go | 161 | 0 | - |
 | internal/agents/exit_payload_test.go | 304 | 0 | - |
-| internal/agents/exitpolicy/exitpolicy.go | 55 | 0 | - |
 | internal/agents/exitpolicy/exitpolicy_test.go | 112 | 0 | - |
 | internal/agents/git_checkpoint_test.go | 355 | 0 | - |
 | internal/agents/injection_test.go | 140 | 0 | - |
@@ -451,7 +450,6 @@
 | internal/agents/planner_panic_test.go | 59 | 0 | - |
 | internal/agents/planner_terminate_test.go | 252 | 0 | - |
 | internal/agents/plasma_fixture_test.go | 456 | 0 | - |
-| internal/agents/plasma_load.go | 285 | 0 | - |
 | internal/agents/plasma_meta_test.go | 324 | 0 | - |
 | internal/agents/prompt_export_test.go | 65 | 0 | - |
 | internal/agents/ptc_e2e_test.go | 547 | 0 | - |
@@ -460,11 +458,9 @@
 | internal/agents/read_artifact_tool.go | 478 | 0 | - |
 | internal/agents/read_artifact_tool_test.go | 309 | 0 | - |
 | internal/agents/registry_gate_test.go | 399 | 0 | - |
-| internal/agents/result.go | 256 | 0 | - |
 | internal/agents/result_handoff_test.go | 190 | 0 | - |
 | internal/agents/result_test.go | 275 | 0 | - |
 | internal/agents/result_wiring_test.go | 57 | 0 | - |
-| internal/agents/resume.go | 244 | 0 | - |
 | internal/agents/resume_degrade_test.go | 427 | 0 | - |
 | internal/agents/resume_delegation.go | 540 | 0 | - |
 | internal/agents/resume_test.go | 289 | 0 | - |
@@ -517,7 +513,6 @@
 | internal/blueprint/gc_test.go | 219 | 0 | - |
 | internal/blueprint/guard_test.go | 125 | 0 | - |
 | internal/blueprint/index_test.go | 187 | 0 | - |
-| internal/blueprint/merge.go | 463 | 0 | - |
 | internal/blueprint/prose_test.go | 173 | 0 | - |
 | internal/blueprint/scan_golden_test.go | 312 | 0 | - |
 | internal/blueprint/scan_test.go | 299 | 0 | - |
@@ -605,7 +600,6 @@
 | internal/llm/stream_watchdog_test.go | 444 | 0 | - |
 | internal/llm/tool_arguments_test.go | 262 | 0 | - |
 | internal/llm/toolargs_progress_test.go | 297 | 0 | - |
-| internal/llm/tracing.go | 265 | 0 | - |
 | internal/llm/tracing_content_test.go | 295 | 0 | 前缀", k, v) |
 | internal/llm/tracing_reasoning_test.go | 79 | 0 | - |
 | internal/llm/tracing_test.go | 407 | 0 | - |
@@ -618,7 +612,6 @@
 | internal/memory/context_test.go | 56 | 0 | - |
 | internal/memory/memory.go | 434 | 0 | - |
 | internal/memory/memory_test.go | 155 | 0 | - |
-| internal/memory/rollout_checkpoint.go | 222 | 0 | - |
 | internal/memory/rollout_compaction_test.go | 154 | 0 | - |
 | internal/memory/rollout_reader.go | 922 | 0 | - |
 | internal/memory/rollout_reader_test.go | 1067 | 0 | - |
@@ -643,19 +636,16 @@
 | internal/messaging/message_event.go | 200 | 0 | - |
 | internal/messaging/publisher_trace_test.go | 102 | 0 | - |
 | internal/models/autoupdate_test.go | 277 | 0 | - |
-| internal/models/catalog.go | 328 | 0 | - |
 | internal/models/catalog_test.go | 266 | 0 | - |
 | internal/models/score_test.go | 112 | 0 | - |
 | internal/pause/gate_test.go | 286 | 0 | - |
 | internal/plasma/compile_test.go | 275 | 0 | - |
 | internal/plasma/consistency_test.go | 184 | 0 | - |
 | internal/plasma/contract_py_test.go | 199 | 0 | - |
-| internal/plasma/diag.go | 208 | 0 | - |
 | internal/plasma/elaborate_test.go | 232 | 0 | - |
 | internal/plasma/fixture.go | 302 | 0 | - |
 | internal/plasma/fixture_test.go | 338 | 0 | - |
 | internal/plasma/golden_test.go | 297 | 0 | - |
-| internal/plasma/link.go | 246 | 0 | - |
 | internal/plasma/link_test.go | 111 | 0 | - |
 | internal/plasma/main_test.go | 19 | 0 | - |
 | internal/plasma/manifest_test.go | 160 | 0 | - |
@@ -665,7 +655,6 @@
 | internal/plasma/report_test.go | 86 | 0 | - |
 | internal/plasma/store_test.go | 326 | 0 | - |
 | internal/plasma/telemetry_test.go | 63 | 0 | - |
-| internal/plasma/workdir.go | 334 | 0 | - |
 | internal/plasma/workdir_test.go | 360 | 0 | - |
 | internal/projectid/projectid_test.go | 48 | 0 | - |
 | internal/protocol/agent_events.go | 427 | 0 | - |
@@ -675,7 +664,6 @@
 | internal/ptc/edit_test.go | 148 | 0 | - |
 | internal/ptc/helpers_test.go | 137 | 0 | - |
 | internal/ptc/manifest_test.go | 68 | 0 | - |
-| internal/ptc/paths.go | 458 | 0 | - |
 | internal/ptc/paths_test.go | 267 | 0 | - |
 | internal/ptc/run_test.go | 234 | 0 | - |
 | internal/ptc/sandbox_darwin_test.go | 100 | 0 | - |
@@ -697,7 +685,6 @@
 | internal/telemetry/genai/content_test.go | 387 | 0 | 前缀", attr, uri) |
 | internal/telemetry/genai/genai.go | 327 | 0 | - |
 | internal/telemetry/genai/genai_test.go | 478 | 0 | - |
-| internal/telemetry/genai/pin.go | 152 | 0 | - |
 | internal/telemetry/helpers_test.go | 28 | 0 | - |
 | internal/telemetry/meter_test.go | 83 | 0 | - |
 | internal/telemetry/metric_otlp_test.go | 356 | 0 | - |
@@ -791,7 +778,6 @@
 | internal/tui/mcp_status_test.go | 38 | 0 | - |
 | internal/tui/setup.go | 545 | 0 | - |
 | internal/tui/setup_render.go | 464 | 0 | - |
-| internal/tui/setup_screens.go | 899 | 0 | - |
 | internal/tui/setup_test.go | 1120 | 0 | - |
 | internal/tui/slash_skill_test.go | 226 | 0 | - |
 | internal/tui/submit_clear_test.go | 122 | 0 | - |
@@ -858,10 +844,8 @@
 | internal/tui/tui_token_test.go | 942 | 0 | - |
 | internal/tui/tui_toolargs_progress_test.go | 178 | 0 | - |
 | internal/tui/tui_update_commands.go | 702 | 0 | - |
-| internal/tui/tui_update_keys.go | 1035 | 0 | - |
 | internal/tui/tui_update_tasks.go | 1394 | 0 | - |
 | internal/tui/tui_view_layout_test.go | 102 | 0 | - |
-| internal/tui/types.go | 186 | 0 | - |
 | internal/tui/types_test.go | 94 | 0 | - |
 | internal/util/atomic_agreement_test.go | 144 | 0 | - |
 | internal/util/atomic_test.go | 192 | 0 | - |
@@ -961,7 +945,6 @@
 - `internal/agents/executor_test.go`
 - `internal/agents/executor_tool_heartbeat_test.go`
 - `internal/agents/exit_payload_test.go`
-- `internal/agents/exitpolicy/exitpolicy.go`
 - `internal/agents/exitpolicy/exitpolicy_test.go`
 - `internal/agents/git_checkpoint_test.go`
 - `internal/agents/injection_test.go`
@@ -974,7 +957,6 @@
 - `internal/agents/planner_panic_test.go`
 - `internal/agents/planner_terminate_test.go`
 - `internal/agents/plasma_fixture_test.go`
-- `internal/agents/plasma_load.go`
 - `internal/agents/plasma_meta_test.go`
 - `internal/agents/prompt_export_test.go`
 - `internal/agents/ptc_e2e_test.go`
@@ -983,11 +965,9 @@
 - `internal/agents/read_artifact_tool.go`
 - `internal/agents/read_artifact_tool_test.go`
 - `internal/agents/registry_gate_test.go`
-- `internal/agents/result.go`
 - `internal/agents/result_handoff_test.go`
 - `internal/agents/result_test.go`
 - `internal/agents/result_wiring_test.go`
-- `internal/agents/resume.go`
 - `internal/agents/resume_degrade_test.go`
 - `internal/agents/resume_delegation.go`
 - `internal/agents/resume_test.go`
@@ -1040,7 +1020,6 @@
 - `internal/blueprint/gc_test.go`
 - `internal/blueprint/guard_test.go`
 - `internal/blueprint/index_test.go`
-- `internal/blueprint/merge.go`
 - `internal/blueprint/prose_test.go`
 - `internal/blueprint/scan_golden_test.go`
 - `internal/blueprint/scan_test.go`
@@ -1128,7 +1107,6 @@
 - `internal/llm/stream_watchdog_test.go`
 - `internal/llm/tool_arguments_test.go`
 - `internal/llm/toolargs_progress_test.go`
-- `internal/llm/tracing.go`
 - `internal/llm/tracing_content_test.go`
 - `internal/llm/tracing_reasoning_test.go`
 - `internal/llm/tracing_test.go`
@@ -1141,7 +1119,6 @@
 - `internal/memory/context_test.go`
 - `internal/memory/memory.go`
 - `internal/memory/memory_test.go`
-- `internal/memory/rollout_checkpoint.go`
 - `internal/memory/rollout_compaction_test.go`
 - `internal/memory/rollout_reader.go`
 - `internal/memory/rollout_reader_test.go`
@@ -1166,19 +1143,16 @@
 - `internal/messaging/message_event.go`
 - `internal/messaging/publisher_trace_test.go`
 - `internal/models/autoupdate_test.go`
-- `internal/models/catalog.go`
 - `internal/models/catalog_test.go`
 - `internal/models/score_test.go`
 - `internal/pause/gate_test.go`
 - `internal/plasma/compile_test.go`
 - `internal/plasma/consistency_test.go`
 - `internal/plasma/contract_py_test.go`
-- `internal/plasma/diag.go`
 - `internal/plasma/elaborate_test.go`
 - `internal/plasma/fixture.go`
 - `internal/plasma/fixture_test.go`
 - `internal/plasma/golden_test.go`
-- `internal/plasma/link.go`
 - `internal/plasma/link_test.go`
 - `internal/plasma/main_test.go`
 - `internal/plasma/manifest_test.go`
@@ -1188,7 +1162,6 @@
 - `internal/plasma/report_test.go`
 - `internal/plasma/store_test.go`
 - `internal/plasma/telemetry_test.go`
-- `internal/plasma/workdir.go`
 - `internal/plasma/workdir_test.go`
 - `internal/projectid/projectid_test.go`
 - `internal/protocol/agent_events.go`
@@ -1198,7 +1171,6 @@
 - `internal/ptc/edit_test.go`
 - `internal/ptc/helpers_test.go`
 - `internal/ptc/manifest_test.go`
-- `internal/ptc/paths.go`
 - `internal/ptc/paths_test.go`
 - `internal/ptc/run_test.go`
 - `internal/ptc/sandbox_darwin_test.go`
@@ -1220,7 +1192,6 @@
 - `internal/telemetry/genai/content_test.go`
 - `internal/telemetry/genai/genai.go`
 - `internal/telemetry/genai/genai_test.go`
-- `internal/telemetry/genai/pin.go`
 - `internal/telemetry/helpers_test.go`
 - `internal/telemetry/meter_test.go`
 - `internal/telemetry/metric_otlp_test.go`
@@ -1314,7 +1285,6 @@
 - `internal/tui/mcp_status_test.go`
 - `internal/tui/setup.go`
 - `internal/tui/setup_render.go`
-- `internal/tui/setup_screens.go`
 - `internal/tui/setup_test.go`
 - `internal/tui/slash_skill_test.go`
 - `internal/tui/submit_clear_test.go`
@@ -1381,10 +1351,8 @@
 - `internal/tui/tui_token_test.go`
 - `internal/tui/tui_toolargs_progress_test.go`
 - `internal/tui/tui_update_commands.go`
-- `internal/tui/tui_update_keys.go`
 - `internal/tui/tui_update_tasks.go`
 - `internal/tui/tui_view_layout_test.go`
-- `internal/tui/types.go`
 - `internal/tui/types_test.go`
 - `internal/util/atomic_agreement_test.go`
 - `internal/util/atomic_test.go`
