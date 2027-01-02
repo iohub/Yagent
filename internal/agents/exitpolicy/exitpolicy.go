@@ -1,48 +1,54 @@
-// Package exitpolicy 是「这次工具调用是否应当终止循环」的唯一判定点。
+// Package exitpolicy is the single decision point for "should this tool call terminate the loop".
 //
-// 为什么存在：两个循环曾经各写一份同形判定——子 Agent 侧
+// Why it exists: two loops previously each had a copy of the same-shaped decision — sub-agent side
 // `cfg.StopOnFinish && tc.Function.Name == "agent_exit" && execErr == nil`
-// （internal/agents/executor.go），Director 侧
+// (internal/agents/executor.go), Director side
 // `tc.Function.Name == "agent_exit" && !out.failed`
-// （internal/agents/director/planner_run.go）。两份写法不一样（`execErr == nil` 对
-// `!out.failed`），一份加了执行成败、另一份起初没加，于是「改一处忘另一处」是必然结局，
-// 而漂移的表现不是报错，是**一次执行失败的 agent_exit 被冒领成任务完成**（交付静默丢失）。
-// 这与根 AGENTS.md §11 坑 33 / internal/agents/AGENTS.md 硬约束 1 是同一个病灶：
-// 两份同形实现必有一边漂走，所以判据只能有一份。闸门是
-// `TestTerminationDecisionIsNotInlinedInLoops`（internal/agents/termination_gate_test.go），
-// 它直接扫两个循环的源码，判定被内联回去就红。
+// (internal/agents/director/planner_run.go). The two forms differed (`execErr == nil` vs
+// `!out.failed`), one included execution success/failure while the other initially did not, so
+// "change one forget the other" was inevitable. The drift did not surface as an error but as
+// **a failed agent_exit execution being misclaimed as task completion** (silent delivery loss).
+// This is the same lesion as root AGENTS.md §11 gotcha 33 / internal/agents/AGENTS.md hard constraint 1:
+// two copy-pasted implementations will always diverge, so the criterion must exist in exactly one place.
+// The gate is `TestTerminationDecisionIsNotInlinedInLoops` (internal/agents/termination_gate_test.go),
+// which directly scans both loops' source and fails if the decision is inlined back.
 //
-// 什么不在这个包里（三条边界，都是刻意的）：
-//  1. **词表不在这里。**「这一轮结束的原因是什么」（子 Agent 的 classifyStop、Director 的
-//     StopKindOf）依然是两份同形实现，靠 TestStopKindClassifiersAgree 对齐——分层守卫
-//     （禁止 director import internal/agents）逼出来的，合并会引入循环依赖，见
-//     internal/agents/AGENTS.md 坑 18。本包只回答「要不要停」，不回答「为什么停」。
-//  2. **按结果形态的事后判断不在这里。** agents/result.go 的 isAgentExitResult、
-//     blueprint_commit.go、blueprint_evidence.go、resume.go 的 isSuccessKind 判断的都是
-//     返回 JSON 的形状（`finished:true` + `reason` 键），用来决定「这轮跑完了吗、交付物取哪一段」，
-//     是事后分析而不是流程控制。把它们收进来会让「流程判据」和「内容判据」两种语义互相污染。
-//  3. **参数形状不在这里。** execFailed 是 bool 而不是 error：子 Agent 侧手上是 error
-//     （runToolCall 的第三个返回值），Director 侧手上只有 bool（plannerToolOutcome.failed，
-//     panic 由 recover 折叠成 true）。用 bool 让两侧表达同一个语义「这次执行失败了吗」，
-//     各自在调用点做一次 `!= nil` 归一，不必为一个参数引入哨兵错误。
-//     两侧口径本来也一致：**未注册的工具**在两边都返回 nil error（executor 的 found=false、
-//     Director runner 的 "Tool x not found" + nil error），所以「名字对上但工具没注册」在两边
-//     都算「执行没失败」——本批没有改变这一点，要改请先写测试。
+// What is NOT in this package (three boundaries, all deliberate):
+//  1. **The vocabulary is not here.** "Why did this turn end?" (sub-agent's classifyStop, Director's
+//     StopKindOf) remains two copy-pasted implementations, aligned by TestStopKindClassifiersAgree —
+//     forced by the layer guard (director must not import internal/agents); merging would introduce
+//     a circular dependency, see internal/agents/AGENTS.md gotcha 18. This package only answers
+//     "should it stop", not "why does it stop".
+//  2. **Post-hoc judgment by result shape is not here.** agents/result.go's isAgentExitResult,
+//     blueprint_commit.go, blueprint_evidence.go, resume.go's isSuccessKind all examine the
+//     returned JSON shape (`finished:true` + `reason` key) to decide "did this run finish, which
+//     segment is the deliverable" — this is post-hoc analysis, not flow control. Bringing them in
+//     would let "flow criterion" and "content criterion" pollute each other.
+//  3. **Parameter shape is not here.** execFailed is a bool, not an error: the sub-agent side holds
+//     an error (runToolCall's third return value), the Director side only has a bool
+//     (plannerToolOutcome.failed, panic collapsed to true by recover). A bool lets both sides
+//     express the same semantic "did this execution fail" with a single `!= nil` normalization at
+//     the call site, avoiding a sentinel error for one parameter.
+//     Both sides' semantics are already consistent: **unregistered tools** return nil error on both
+//     sides (executor's found=false, Director runner's "Tool x not found" + nil error), so "name
+//     matches but tool not registered" counts as "execution did not fail" on both sides — this
+//     batch does not change that; to change it, write a test first.
 //
-// 唯一的字面量来源是 toolspec.ExitToolName：本包不再自己写 "agent_exit"，
-// 工具注册（internal/tools/specs_flow.go）与判据比对的是同一个常量。
+// The sole literal source is toolspec.ExitToolName: this package no longer writes "agent_exit" itself;
+// tool registration (internal/tools/specs_flow.go) and the criterion comparison use the same constant.
 package exitpolicy
 
 import "yagent/internal/toolspec"
 
-// TerminateOnAgentExit 判定一次工具调用是否应当终止循环。
-// stopOnFinish 为 false 时一律不终止（子 Agent 可按 Agent 关掉该行为，见 ExecutorConfig.StopOnFinish）。
-// execFailed 表示这次工具执行是否失败：失败的那一次回执要交回模型、循环继续，由既有 MaxSteps 兜底。
+// TerminateOnAgentExit decides whether a tool call should terminate the loop.
+// When stopOnFinish is false it never terminates (sub-agent can disable via ExecutorConfig.StopOnFinish).
+// execFailed indicates whether this tool execution failed: a failed receipt goes back to the model,
+// the loop continues, and the existing MaxSteps acts as the fallback.
 func TerminateOnAgentExit(stopOnFinish bool, toolName string, execFailed bool) bool {
 	return stopOnFinish && Terminate(toolName, execFailed)
 }
 
-// Terminate 是 stopOnFinish 恒为真的等价形式，供没有该开关的调用方（Director）使用。
+// Terminate is the stopOnFinish-always-true equivalent, for callers without that switch (Director).
 func Terminate(toolName string, execFailed bool) bool {
 	return toolName == toolspec.ExitToolName && !execFailed
 }
