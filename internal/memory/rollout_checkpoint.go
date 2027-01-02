@@ -1,10 +1,10 @@
 package memory
 
-// rollout_checkpoint.go — 检查点的两个可计算部分：消息序列的指纹、工作区事实。
+// rollout_checkpoint.go — the two computable parts of a checkpoint: message sequence fingerprint, workspace facts.
 //
-// 这两件事必须在 memory 里，因为**写入端和重放端要用同一套规则**：指纹不一致就说明
-// 这份 rollout 与当时的会话对不上号，而"对不上号"唯一的判据是两边算法逐字节相同。
-// 规则放在任何一侧的包里，另一侧就只能抄 —— 抄的东西一定会漂。
+// These two things must be in memory because **writer and replay sides must use the same rules**: fingerprint mismatch means
+// this rollout doesn't match the session at the time, and "doesn't match" sole criterion is both sides' algorithms being byte-for-byte identical.
+// Rules placed in either package, the other side would have to copy — copied things always drift.
 
 import (
 	"context"
@@ -21,21 +21,21 @@ import (
 	"yagent/internal/llm"
 )
 
-// digestPrefix 是指纹输出的长度（sha256 hex 的前 16 个字符 = 64 bit）。
-// 用途是"同一份消息序列"的等价判据，不是抗碰撞签名 —— 64 bit 对这个目的足够，
-// 而完整 64 字符会让每条检查点白白大上一截。
+// digestPrefix is the fingerprint output length (first 16 chars of sha256 hex = 64 bit).
+// Purpose is "same message sequence" equivalence criterion, not collision-resistant signature — 64 bit is enough for this purpose,
+// while full 64 chars would make each checkpoint unnecessarily larger.
 const digestPrefix = 16
 
-// DigestMessages 按固定规则给一段消息序列算指纹。
+// DigestMessages computes a fingerprint for a message sequence per fixed rules.
 //
-// 规范化规则（改动它等于改 rollout 的契约，必须同时改 rollout_replay.go 的读侧）：
-// 每条消息取 role|content|tool_call_id|reasoning|排序后的 "name(args)" 工具调用列表，
-// 消息之间用 \x00 分隔。
+// Normalization rules (changing this equals changing rollout contract, must also update rollout_replay.go read side):
+// Each message takes role|content|tool_call_id|reasoning|sorted "name(args)" tool call list,
+// messages separated by \x00.
 //
-// 为什么把 Reasoning 也算进去：thinking 是要回灌给 provider 的（AGENTS.md §2.3），
-// 丢了它的"同一段对话"其实不是同一段 —— 指纹必须能察觉这件事。
-// 为什么不看 IsAnchored / TruncationMarker：那两个是进程内的压缩策略标记，
-// 不落盘，重放侧无从复现，算进去只会制造假降级。
+// Why include Reasoning: thinking is meant to be fed back to provider (AGENTS.md §2.3),
+// Losing it means "same conversation" isn't really the same — fingerprint must detect this.
+// Why not look at IsAnchored / TruncationMarker: those are in-process compression strategy markers,
+// not persisted, replay side can't reproduce, including them would only create false degradation.
 func DigestMessages(msgs []llm.Message) string {
 	var b strings.Builder
 	for i, m := range msgs {
@@ -54,12 +54,12 @@ func DigestMessages(msgs []llm.Message) string {
 	return hex.EncodeToString(sum[:])[:digestPrefix]
 }
 
-// CollectWorkspace 抓取停止那一刻的工作区事实。
+// CollectWorkspace captures workspace facts at the moment of stop.
 //
-// ctx 一律经 gitinfo 的 WithoutCancel 派生：这条探测发生在停止/取消路径上，
-// 直接拿死掉的 ctx 跑 git 会得到"干净"这个错误答案（§2 R6 —— 命令根本没跑起来，
-// 却被记成没改动）。探测失败记进 StatusError，让恢复侧看得见"这里不知道"，
-// 而不是把它压成 dirty=false。
+// ctx always derived via gitinfo's WithoutCancel: this probe runs on stop/cancel path,
+// using the dead ctx directly to run git would give "clean" as wrong answer (§2 R6 — command never ran,
+// yet recorded as no changes). Probe failure recorded in StatusError, so replay side can see "unknown here"
+// instead of collapsing it to dirty=false.
 func CollectWorkspace(ctx context.Context, dir string) WorkspaceState {
 	ws := WorkspaceState{Cwd: dir}
 	if dir == "" {
@@ -80,11 +80,11 @@ func CollectWorkspace(ctx context.Context, dir string) WorkspaceState {
 	return ws
 }
 
-// WorkspaceMatchesHead 判断"当前 HEAD 是否就是检查点记下那个提交"。
-// 恢复侧的判据 5（工作区变了就不能声称"我改过 X"）用它，而不是让调用点各自比字符串。
+// WorkspaceMatchesHead checks "whether current HEAD is the commit recorded in checkpoint".
+// Replay side's criterion 5 (can't claim "I modified X" if workspace changed) uses it, instead of letting each call site compare strings.
 //
-// 两边都空时返回 true：那不是"匹配"，而是"没有判据"。调用点必须把这种情况记进
-// Degraded —— 一次没有 git 身份的会话照样能重放，但用户有权知道这个校验没做。
+// Both empty returns true: that's not "match", it's "no basis". Call site must record this in
+// Degraded — a session with no git identity can still replay, but user has the right to know this check wasn't done.
 func WorkspaceMatchesHead(ws WorkspaceState, currentSHA string) bool {
 	if ws.GitSHA == "" && currentSHA == "" {
 		return true

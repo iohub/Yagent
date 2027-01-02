@@ -12,19 +12,19 @@ import (
 	"yagent/internal/util"
 )
 
-// 本文件是 trampoline 的**跨语言契约面**（设计稿 §6.3 + ADR-14）。
+// This file is the trampoline's **cross-language contract surface** (design draft §6.3 + ADR-14).
 //
-// 两个方向都只有一种实现：
-//   - Go 写 Python 读：req.json / manifest.json / llm_resp_NNN.json / diagnostics.json；
-//   - Python 写 Go 读：state.json（Python 私有，Go 不碰）/ llm_req_NNN.json / bundle.json。
+// Both directions have exactly one implementation:
+//   - Go writes Python reads: req.json / manifest.json / llm_resp_NNN.json / diagnostics.json;
+//   - Python writes Go reads: state.json (Python private, Go doesn't touch) / llm_req_NNN.json / bundle.json.
 //
-// 文件名与退出码都是契约的一部分：改一个名字必须同时改 Python zipapp（P10），
-// 而两侧不同步的表现不是崩溃，是"子进程 exit 0 但 Go 找不到产物"。
+// Filenames and exit codes are part of the contract: changing a name must also change Python zipapp (P10),
+// and out-of-sync between sides doesn't manifest as a crash, but as "subprocess exit 0 but Go can't find artifacts".
 //
-// 叶子约束：只 import stdlib + util。子进程由 Spawner 注入（接口在这里声明、实现留在 agents）。
+// Leaf constraint: only import stdlib + util. Subprocess injected by Spawner (interface declared here, implementation in agents).
 
-// 退出码契约（§6.3）。ExitSampling 是"我需要一次采样"的信号，不是协议错误：
-// 它必须与 ExitFailed 分开，否则 Go 侧无法区分"Python 要 LLM"与"Python 挂了"。
+// Exit code contract (§6.3). ExitSampling is "I need one sampling" signal, not a protocol error:
+// it must be separate from ExitFailed, otherwise Go side can't distinguish "Python wants LLM" from "Python crashed".
 const (
 	ExitOK       = 0
 	ExitFailed   = 1
@@ -33,10 +33,10 @@ const (
 	ExitSampling = 4
 )
 
-// workdirPrefix 让启动期 GC 只认自己创建的目录（同一 base 下可能有别的临时目录）。
+// workdirPrefix lets startup GC only recognize directories it created (same base may have other temp dirs).
 const workdirPrefix = "plasma-"
 
-// 契约文件名。改这些常量要同时改 Python；它们是唯一的跨语言常量来源。
+// Contract filenames. Changing these constants must also change Python; they are the sole cross-language constant source.
 const (
 	FileReq      = "req.json"
 	FileManifest = "manifest.json"
@@ -45,41 +45,41 @@ const (
 	FileBundle   = "bundle.json"
 )
 
-// SpawnStderrLimit 是 SpawnError 里携带的 stderr 尾部上限。
-// 不把 stderr 全量塞进 error：Python 的 traceback 可以有几十 KB，而它最终会进
-// 一条 tool 结果/一条日志 —— 截断到 2KB 既保留"最后出错在哪"，又不会撑爆上下文。
+// SpawnStderrLimit is the stderr tail cap carried in SpawnError.
+// Don't stuff full stderr into error: Python traceback can be tens of KB, and it ends up
+// in a tool result / log line — truncating to 2KB preserves "where it last failed" without blowing up context.
 const SpawnStderrLimit = 2048
 
-// Request 是 req.json 的内容（Go 写、Python 只读）。
-// Context 可空：不是每次委派都有额外上下文，宁可少一个键也不要写一个空串，
-// 否则 Python 侧无法区分"没有上下文"与"上下文是空字符串"。
+// Request is the content of req.json (Go writes, Python read-only).
+// Context optional: not every delegation has extra context, better omit the key than write an empty string,
+// otherwise Python side can't distinguish "no context" from "context is empty string".
 type Request struct {
 	Task    string `json:"task"`
 	Context string `json:"context,omitempty"`
 }
 
-// Workdir 是一次委派的唯一目录。并发两次 delegate_meta 得到两个不同目录（T8）。
+// Workdir is the unique directory for one delegation. Two concurrent delegate_meta calls get two different dirs (T8).
 type Workdir struct {
 	root string
 }
 
-// NewWorkdir 在 base 下建一个 0700 的唯一目录。
+// NewWorkdir creates a unique 0700 directory under base.
 //
-// base 为空时用 os.TempDir()：调用方（装配层）应当显式传配置值，
-// 但"没配"不该让整个生成能力消失 —— 与 workdir_ttl 的 0 语义分开（那个 0 = 不清理）。
+// When base is empty uses os.TempDir(): caller (assembly layer) should explicitly pass config value,
+// but "unconfigured" shouldn't kill the entire generation capability — separate from workdir_ttl's 0 semantics (that 0 = no cleanup).
 func NewWorkdir(base string) (*Workdir, error) {
 	if strings.TrimSpace(base) == "" {
 		base = os.TempDir()
 	}
 	if err := os.MkdirAll(base, 0o700); err != nil {
-		return nil, fmt.Errorf("plasma: 建 workdir 父目录 %s: %w", base, err)
+		return nil, fmt.Errorf("plasma: create workdir parent %s: %w", base, err)
 	}
 	root, err := os.MkdirTemp(base, workdirPrefix+"*")
 	if err != nil {
-		return nil, fmt.Errorf("plasma: 建 workdir: %w", err)
+		return nil, fmt.Errorf("plasma: create workdir: %w", err)
 	}
-	// MkdirTemp 的权限受 umask 影响（0700 &^ umask）；T8 要求 0700 是**事实**而不是
-	// "通常如此"，所以显式 chmod 一次。
+	// MkdirTemp permissions affected by umask (0700 &^ umask); T8 requires 0700 as a **fact** not
+	// "usually so", so explicitly chmod once.
 	if err := os.Chmod(root, 0o700); err != nil {
 		_ = os.RemoveAll(root)
 		return nil, fmt.Errorf("plasma: chmod workdir %s: %w", root, err)
@@ -87,12 +87,12 @@ func NewWorkdir(base string) (*Workdir, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		_ = os.RemoveAll(root)
-		return nil, fmt.Errorf("plasma: workdir 绝对路径: %w", err)
+		return nil, fmt.Errorf("plasma: workdir absolute path: %w", err)
 	}
 	return &Workdir{root: abs}, nil
 }
 
-// Path 返回目录绝对路径。nil 接收者返回空串（驱动器出错路径上仍要能安全格式化）。
+// Path returns directory absolute path. nil receiver returns empty string (formatter must still work safely on error path).
 func (w *Workdir) Path() string {
 	if w == nil {
 		return ""
@@ -100,7 +100,7 @@ func (w *Workdir) Path() string {
 	return w.root
 }
 
-// File 把契约文件名拼成绝对路径。
+// File joins contract filename to absolute path.
 func (w *Workdir) File(name string) string {
 	if w == nil {
 		return ""
@@ -108,64 +108,64 @@ func (w *Workdir) File(name string) string {
 	return filepath.Join(w.root, name)
 }
 
-// LLMReq / LLMResp 按**序号**对齐，不靠时间戳、不靠扫描目录顺序（§6.3）。
-// Python 与 Go 各自持有同一个 calls 计数器，所以两侧不需要共享任何状态。
+// LLMReq / LLMResp aligned by **sequence number**, not timestamps, not directory scan order (§6.3).
+// Python and Go each hold the same calls counter, so neither side needs to share any state.
 func (w *Workdir) LLMReq(n int) string  { return w.File(fmt.Sprintf("llm_req_%03d.json", n)) }
 func (w *Workdir) LLMResp(n int) string { return w.File(fmt.Sprintf("llm_resp_%03d.json", n)) }
 
-// DiagnosticsPath 是 diagnostics.json 的路径（--fix 轮 Python 读它）。
+// DiagnosticsPath is the diagnostics.json path (--fix round Python reads it).
 func (w *Workdir) DiagnosticsPath() string { return w.File(FileDiag) }
 
-// WriteReq 原子写 req.json。全部落盘走 util.AtomicWrite（I21：仓库唯一原子写内核）。
+// WriteReq atomically writes req.json. All persistence uses util.AtomicWrite (I21: repo's sole atomic write kernel).
 func (w *Workdir) WriteReq(task, contextNote string) error {
 	return w.writeJSON(FileReq, &Request{Task: task, Context: contextNote})
 }
 
-// WriteManifest 原子写 manifest.json（Python 侧唯一的只读能力/码表来源）。
+// WriteManifest atomically writes manifest.json (Python side's sole read-only capability/table source).
 func (w *Workdir) WriteManifest(m *Manifest) error {
 	if m == nil {
-		return fmt.Errorf("plasma: manifest 为 nil，拒绝写 %s", FileManifest)
+		return fmt.Errorf("plasma: manifest is nil, refusing to write %s", FileManifest)
 	}
 	return w.writeJSON(FileManifest, m)
 }
 
-// WriteDiagnostics 原子写编译诊断。Python 的 --fix 轮读它，所以键名必须是
-// diag.go 里那套 json tag（小写），不能依赖结构体字段名。
+// WriteDiagnostics atomically writes compilation diagnostics. Python's --fix round reads it, so key names must be
+// the json tags from diag.go (lowercase), can't rely on struct field names.
 func (w *Workdir) WriteDiagnostics(r *Report) error {
 	if r == nil {
-		return fmt.Errorf("plasma: report 为 nil，拒绝写 %s", FileDiag)
+		return fmt.Errorf("plasma: report is nil, refusing to write %s", FileDiag)
 	}
 	return w.writeJSON(FileDiag, r)
 }
 
-// ReadDiagnostics 读回诊断。Go 也读回做账：能在 Trace 里说清"上一轮为什么被拒"。
+// ReadDiagnostics reads back diagnostics. Go also reads back for accounting: can explain in Trace "why last round was rejected".
 func (w *Workdir) ReadDiagnostics() (*Report, error) {
 	raw, err := os.ReadFile(w.File(FileDiag))
 	if err != nil {
-		return nil, fmt.Errorf("plasma: 读 %s: %w", FileDiag, err)
+		return nil, fmt.Errorf("plasma: read %s: %w", FileDiag, err)
 	}
 	var r Report
 	if err := json.Unmarshal(raw, &r); err != nil {
-		return nil, fmt.Errorf("plasma: %s 不是合法诊断 JSON: %w", FileDiag, err)
+		return nil, fmt.Errorf("plasma: %s is not valid diagnostics JSON: %w", FileDiag, err)
 	}
 	return &r, nil
 }
 
-// ReadBundleRaw 读 Python 写的产物。返回原始字节而不是 *Bundle：
-// 解析是 Elaborate 的职责，plasma 的 Workdir 不该替它决定输入形态（最小 spec 或完整 IR）。
+// ReadBundleRaw reads Python-written artifact. Returns raw bytes not *Bundle:
+// parsing is Elaborate's job, plasma's Workdir shouldn't decide input shape for it (minimal spec or full IR).
 func (w *Workdir) ReadBundleRaw() ([]byte, error) {
 	raw, err := os.ReadFile(w.File(FileBundle))
 	if err != nil {
-		return nil, fmt.Errorf("plasma: 读 %s: %w", FileBundle, err)
+		return nil, fmt.Errorf("plasma: read %s: %w", FileBundle, err)
 	}
 	return raw, nil
 }
 
-// WriteBundleRaw 原子写产物。生产路径上由 Python 写；Go 侧提供它是为了
-// 假 Python（测试）与调试重放，保持"两条路径写同一个契约"。
+// WriteBundleRaw atomically writes artifact. Production path has Python write; Go provides it for
+// fake Python (tests) and debug replay, keeping "two paths write same contract".
 func (w *Workdir) WriteBundleRaw(raw []byte) error {
 	if len(raw) == 0 {
-		return fmt.Errorf("plasma: bundle 为空，拒绝写 %s", FileBundle)
+		return fmt.Errorf("plasma: bundle is empty, refusing to write %s", FileBundle)
 	}
 	return util.AtomicWrite(w.File(FileBundle), raw, util.AtomicWriteOptions{
 		DirPerm:  0o700,
@@ -174,10 +174,10 @@ func (w *Workdir) WriteBundleRaw(raw []byte) error {
 	})
 }
 
-// WriteLLMResp 原子写一次采样响应（Go 侧唯一写点，序号由调用方的 calls 计数器给出）。
+// WriteLLMResp atomically writes one sampling response (Go side's sole write point, sequence number from caller's calls counter).
 func (w *Workdir) WriteLLMResp(n int, raw []byte) error {
 	if len(raw) == 0 {
-		return fmt.Errorf("plasma: 采样响应为空，拒绝写 %s", filepath.Base(w.LLMResp(n)))
+		return fmt.Errorf("plasma: sampling response empty, refusing to write %s", filepath.Base(w.LLMResp(n)))
 	}
 	return util.AtomicWrite(w.LLMResp(n), raw, util.AtomicWriteOptions{
 		DirPerm:  0o700,
@@ -186,13 +186,13 @@ func (w *Workdir) WriteLLMResp(n int, raw []byte) error {
 	})
 }
 
-// Cleanup 幂等删除整个目录（不存在不算错：正常路径 defer 与启动期 GC 可能各删一次）。
+// Cleanup idempotently deletes entire directory (non-existent not an error: normal path defer and startup GC may each delete once).
 func (w *Workdir) Cleanup() error {
 	if w == nil || w.root == "" {
 		return nil
 	}
 	if err := os.RemoveAll(w.root); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("plasma: 清理 workdir %s: %w", w.root, err)
+		return fmt.Errorf("plasma: cleanup workdir %s: %w", w.root, err)
 	}
 	return nil
 }

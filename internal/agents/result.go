@@ -13,33 +13,33 @@ import (
 	"yagent/internal/llm"
 )
 
-// 本文件实现"委派返回物分级"基础设施（第二批次接线完成）：
-//   - FinalizeResult / FinalizeResultFull：统一构造函数，完整结果落盘为 artifact，
-//     生成分级摘要；
-//   - FormatForDirector：注入 Director 上下文的统一格式文本（格式单源）。
+// This file implements the "delegation return value tiering" infrastructure (second batch wiring complete):
+//   - FinalizeResult / FinalizeResultFull: unified constructors, full results persisted as artifacts,
+//     generating tiered summaries;
+//   - FormatForDirector: unified format text injected into Director context (single source of format).
 //
-// Text 字段语义（第二批次定案）：完整文本输出，供程序化消费（输出解析、
-// RepoSummary、错误消息）；LLM 上下文一律走 FormatForDirector（读
-// Summary/ArtifactRef），不依赖 Text。
+// Text field semantics (finalized in second batch): complete text output, for programmatic consumption
+// (output parsing, RepoSummary, error messages); LLM context always goes through FormatForDirector (reads
+// Summary/ArtifactRef), does not depend on Text.
 
-// projectPathProvider 返回当前项目路径（由 DirectorAgent.env.ProjectPath 提供）。
-// computeProjectID() 是 DirectorAgent 私有方法（director.go），包级函数无法访问，
-// 因此采用包级提供者注入：下一批次接线时由 DirectorAgent 调用 SetProjectPathProvider
-// 注入；未注入时返回空串（director.ComputeProjectID("") == "default"）。
+// projectPathProvider returns the current project path (provided by DirectorAgent.env.ProjectPath).
+// computeProjectID() is a DirectorAgent private method (director.go), package-level functions can't access it,
+// so we use package-level provider injection: next batch wiring will have DirectorAgent call SetProjectPathProvider
+// to inject; when not injected returns empty string (director.ComputeProjectID("") == "default").
 var (
 	projectPathMu   sync.RWMutex
 	projectPathFunc func() string
 )
 
-// SetProjectPathProvider 注入项目路径提供者（并发安全；nil 忽略）。
-// 由 DirectorAgent 构造函数调用：SetProjectPathProvider(directorAgent.env.ProjectPath)。
+// SetProjectPathProvider injects project path provider (concurrent-safe; nil ignored).
+// Called by DirectorAgent constructor: SetProjectPathProvider(directorAgent.env.ProjectPath).
 func SetProjectPathProvider(fn func() string) {
 	projectPathMu.Lock()
 	defer projectPathMu.Unlock()
 	projectPathFunc = fn
 }
 
-// currentProjectPath 返回当前项目路径（未注入时为空串）。
+// currentProjectPath returns the current project path (empty string when not injected).
 func currentProjectPath() string {
 	projectPathMu.RLock()
 	defer projectPathMu.RUnlock()
@@ -49,12 +49,12 @@ func currentProjectPath() string {
 	return projectPathFunc()
 }
 
-// deliverableText 返回本次委派真正的交付文本。
+// deliverableText returns the actual deliverable text for this delegation.
 //
-// 以 agent_exit 收尾的 Agent（Coding/Browser/DevOps/Chat 都设了 StopOnFinish），
-// ExecutorResult.Text 是 ExecuteAgentExit 返回的那一小段 JSON，
-// 真实的分析散在最后一条 assistant 消息里。不取回来的话，便签与 artifact 里
-// 就只剩一句 reason —— 下一个 Agent 只能重新委派一次才能拿回已有结论。
+// For agents ending with agent_exit (Coding/Browser/DevOps/Chat all set StopOnFinish),
+// ExecutorResult.Text is the small JSON segment returned by ExecuteAgentExit,
+// the real analysis is scattered in the last assistant message. Without retrieving it,
+// notes and artifacts would only have a single reason — the next Agent would have to redelegate to get back the existing conclusion.
 func deliverableText(exec ExecutorResult) string {
 	if !isAgentExitResult(exec.Text) {
 		return exec.Text
@@ -68,8 +68,8 @@ func deliverableText(exec ExecutorResult) string {
 	return exec.Text
 }
 
-// isAgentExitResult 认 ExecuteAgentExit 的返回形态（{"finished":true,"reason":"..."}）。
-// 判据要够窄：普通交付文本恰好是一段 JSON 并不罕见，误判会把摘要换成无关内容。
+// isAgentExitResult recognizes ExecuteAgentExit's return shape ({"finished":true,"reason":"..."}).
+// Criteria must be narrow: ordinary deliverable text happening to be a JSON segment is not rare, misjudgment would swap summary for irrelevant content.
 func isAgentExitResult(text string) bool {
 	trimmed := strings.TrimSpace(text)
 	if !strings.HasPrefix(trimmed, "{") {
@@ -87,11 +87,11 @@ func isAgentExitResult(text string) bool {
 	return hasReason
 }
 
-// collectHandoff 从 agent_exit 的返回值里提取结构化交接。
+// collectHandoff extracts structured handoff from agent_exit's return value.
 //
-// 返回值 JSON 的形状是 {"finished":true,"reason":"...","handoff":{...}}，与工具参数同构，
-// 所以解析器可以直接吃它——采集点因此只有本文件这一处，executor 不必认识 Handoff。
-// 非 agent_exit 收尾（纯文本回复、步数耗尽）返回 nil：宁可不结构化，也不编造一个假结论。
+// Return value JSON shape is {"finished":true,"reason":"...","handoff":{...}}, same structure as tool params,
+// so parser can directly consume it — collection point is therefore only here, executor doesn't need to know Handoff.
+// Non-agent_exit endings (plain text reply, step exhaustion) return nil: rather not structured than fabricate a fake conclusion.
 func collectHandoff(exec ExecutorResult, full string) *blackboard.Handoff {
 	if !isAgentExitResult(exec.Text) {
 		return nil
@@ -110,11 +110,11 @@ func reasonFromExitJSON(text string) string {
 	return probe.Reason
 }
 
-// FinalizeResult 统一构造函数：完整结果落盘为 artifact，生成分级摘要。
-// Save 失败时降级为全文摘要（信息完整性优先，绝不静默丢内容，不返回 error、不阻断委派）。
-// FinalizeResult 把执行结果分级（摘要 / artifact / 交付全文），并在**唯一一处**盖上
-// ADR-13 的执行指标。指标用包装而不是逐个 return 字面量赋值：FinalizeResult 有四个
-// 返回分支，漏一个就是"某些路径的 Steps 恒 0 且不报错"——正是 ADR-13 补偿控制要防的形状。
+// FinalizeResult unified constructor: full results persisted as artifact, generating tiered summaries.
+// On Save failure falls back to full-text summary (info integrity first, never silently drop content, no error returned, no delegation blocking).
+// FinalizeResult tiers execution results (summary / artifact / deliverable full text), and stamps
+// ADR-13 execution metrics at the **only place**. Metrics use wrapper not individual return literal assignments: FinalizeResult has four
+// return branches, missing one means "some paths have Steps always 0 and no error" — exactly the shape ADR-13 compensation control prevents.
 func FinalizeResult(agentName, task string, exec ExecutorResult) AgentResult {
 	r := finalizeResult(agentName, task, exec)
 	r.Steps, r.Usage, r.StopKind = exec.Steps, exec.Usage, exec.StopKind
@@ -126,11 +126,11 @@ func finalizeResult(agentName, task string, exec ExecutorResult) AgentResult {
 	mem := ConvertLLMHistoryToMemory(exec.History)
 	full := deliverableText(exec)
 	handoff := collectHandoff(exec, full)
-	// 蓝图提交与它的证据：采集点与 handoff 同处（executor 不认识蓝图，工具层只回显参数）。
-	// 没有提交时返回 nil，于是证据侧的那一遍 History 扫描根本不会发生。
+	// Blueprint submission and its evidence: collection point same as handoff (executor doesn't know blueprint, tool layer only echoes params).
+	// When no submission, returns nil, so evidence-side History scan never happens.
 	blueprintItems, evidenceFiles := collectBlueprintSubmission(exec)
 
-	// kill-switch 或没有任何文本：回退旧行为，不落盘。
+	// kill-switch or no text at all: fall back to old behavior, no persistence.
 	if artifact.Disabled() || full == "" {
 		return AgentResult{
 			Text:          exec.Text,
@@ -143,7 +143,7 @@ func finalizeResult(agentName, task string, exec ExecutorResult) AgentResult {
 		}
 	}
 
-	// 预算内：全文即摘要，零行为变化，不落盘。
+	// Within budget: full text is summary, zero behavior change, no persistence.
 	if artifact.EstTokens(full) <= artifact.DefaultBudgetTokens {
 		return AgentResult{
 			Text:          exec.Text,
@@ -156,14 +156,14 @@ func finalizeResult(agentName, task string, exec ExecutorResult) AgentResult {
 		}
 	}
 
-	// 超预算：先落盘**完整交付文本**拿 Ref（重构前存的是 exec.Text，
-	// 对 agent_exit 收尾的 Agent 那就是一小段退出 JSON）。
+	// Over budget: first persist **full deliverable text** to get Ref（重构前存的是 exec.Text，
+	// for agent_exit-ending agents that's just a small exit JSON).
 	projectID := director.ComputeProjectID(currentProjectPath())
 	store := artifact.DefaultStore()
-	// kind 只打来源标签，不改变任何写入语义（落盘失败仍走下面那条"降级为全文摘要"的路）。
+	// kind only stamps source label, doesn't change any write semantics (Save failure still goes down the "fallback to full-text summary" path).
 	ref, err := store.SaveWithKind(projectID, agentName, task, "", full, artifact.KindDelegateResult)
 	if err != nil {
-		// Save 失败：降级为全文摘要，不阻断委派。
+		// Save failed: fallback to full-text summary, don't block delegation.
 		return AgentResult{
 			Text:          exec.Text,
 			Summary:       full,
@@ -175,8 +175,8 @@ func finalizeResult(agentName, task string, exec ExecutorResult) AgentResult {
 		}
 	}
 
-	// 有合规 handoff 时摘要就是它——结论是字段，不再依赖"前缀里恰好有答案"。
-	// 否则逐字回落到 Reduce 前缀，最坏情况等于本次重构之前。
+	// With compliant handoff, summary is it — conclusion is a field, no longer relying on "prefix happens to have answer".
+	// Otherwise fall back verbatim to Reduce prefix, worst case equals pre-refactor.
 	summary := ""
 	if handoff != nil && handoff.Degraded == "" {
 		summary = handoff.Render(config.GlobalBlackboard().SummaryMaxRunes)
@@ -184,12 +184,12 @@ func finalizeResult(agentName, task string, exec ExecutorResult) AgentResult {
 	if summary == "" {
 		summary, _ = artifact.Reduce(full, ref.ID, artifact.DefaultBudgetTokens)
 	}
-	// 把摘要回写进 artifact（Load -> 改 Summary -> 覆盖写回同路径）。
-	// 失败仅影响 artifact 内 summary 元数据完整性，不影响返回值，不阻断委派。
+	// Write summary back into artifact（Load -> 改 Summary -> 覆盖写回同路径）。
+	// Failure only affects artifact internal summary metadata integrity, doesn't affect return value, doesn't block delegation.
 	_ = store.UpdateSummary(projectID, ref.ID, summary)
 
-	// Text 保持重构前的形态（超预算时是摘要），Full 变体再覆盖成 exec.Text；
-	// 需要交付全文的下游（便签正文）读 Deliverable。
+	// Text keeps pre-refactor shape（超预算时是摘要），Full 变体再覆盖成 exec.Text；
+	// downstream needing full deliverable (note body) reads Deliverable.
 	return AgentResult{
 		Text:          summary,
 		Summary:       summary,
@@ -202,20 +202,20 @@ func finalizeResult(agentName, task string, exec ExecutorResult) AgentResult {
 	}
 }
 
-// FinalizeResultFull 是 FinalizeResult 的 Full 变体：Text 恒为 exec.Text 完整输出，
-// 供依赖完整输出的程序化消费链路（输出解析、RepoSummary 等）；
-// Summary/ArtifactRef 分级逻辑与 FinalizeResult 完全相同（LLM 上下文仍走分级摘要）。
+// FinalizeResultFull is the Full variant of FinalizeResult: Text is always exec.Text complete output,
+// for programmatic consumption chains depending on complete output (output parsing, RepoSummary, etc.);
+// Summary/ArtifactRef tiering logic identical to FinalizeResult (LLM context still uses tiered summary).
 func FinalizeResultFull(agentName, task string, exec ExecutorResult) AgentResult {
 	r := FinalizeResult(agentName, task, exec)
 	r.Text = exec.Text
 	return r
 }
 
-// FormatForDirector 生成注入 Director 上下文的统一格式文本（两处消费点共用，格式单源）。
-//   - noteRef 为空且 unresolvedCount 为 0 时，输出与旧格式字节级一致；
-//   - noteRef 非空时，header 行追加 "note: {noteRef}"；
-//   - unresolvedCount > 0 时，header 行追加 "| unresolved refs: N"；
-//   - 有 ArtifactRef：头部 + artifact 元信息 + 摘要 + read_artifact 取回提示。
+// FormatForDirector generates the unified format text injected into Director context (two consumption points share, single source of format).
+//   - When noteRef is empty and unresolvedCount is 0, output byte-level identical to old format;
+//   - When noteRef non-empty, header line appends "note: {noteRef}";
+//   - When unresolvedCount > 0, header line appends "| unresolved refs: N";
+//   - With ArtifactRef: header + artifact metadata + summary + read_artifact retrieval hint.
 func FormatForDirector(toolName string, r AgentResult, noteRef string, unresolvedCount int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Sub-Agent Result: %s]", toolName)
@@ -232,8 +232,9 @@ func FormatForDirector(toolName string, r AgentResult, noteRef string, unresolve
 		return b.String()
 	}
 	fmt.Fprintf(&b, "artifact: %s (%d chars total)\n", r.ArtifactRef.ID, r.ArtifactRef.CharCount)
-	// TrimRight：Summary 尾部可能自带换行（Reduce 标记行 \n 结尾），
-	// 统一去除后接单空行，保证格式确定性、不产生多余空行。
+	// TrimRight: Summary may have trailing newline (Reduce marker ends with \n),
+// uniformly remove then append single blank line, ensuring format determinism, no extra blank lines.：Summary 尾部可能自带换行（Reduce 标记行 \n 结尾），
+	
 	b.WriteString(strings.TrimRight(r.Summary, "\n"))
 	b.WriteString("\n\n")
 	fmt.Fprintf(&b, "[Output truncated to fit context. Full result stored as artifact %s. Call read_artifact(id=\"%s\") if you need details beyond the summary above.]",

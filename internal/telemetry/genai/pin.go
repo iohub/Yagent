@@ -1,84 +1,84 @@
-// Package genai 是 yagent 内部可观测性模型到 OTel GenAI 语义约定的**唯一**翻译层
-// （设计文档 §5 的 internal/telemetry/genai）。
+// Package genai is the **only** translation layer from yagent's internal observability model to OTel GenAI semantic conventions
+// (design doc §5's internal/telemetry/genai).
 //
-// 纪律（硬约束，改任何代码前先看）：
-//   - 全仓唯一允许出现 GenAI 属性名字面量的业务代码位置是本包的 pin.go —— 语义约定
-//     v0.1.0 是 Development 版本、改名是既定风险，集中一处才能一次改完；
-//   - 只依赖 internal/telemetry 与标准库，**不得** import yagent/internal/llm
-//     （llm 之后会 import 本包做 TracingEngine，反向 import 会成环）；
-//   - 低基数：gen_ai.agent.name 只允许受控枚举（SanitizeAgentName），用户自定义名走
-//     gen_ai.agent.id；gen_ai.agent.invocation.root 只置 true、绝不置 false；
-//   - 全部 exported API panic-safe、nil-safe（传给 telemetry.Span 的方法本就 nil 安全）。
+// Discipline (hard constraints, read before any code change):
+//   - The only business code location in the entire repo allowed to contain GenAI attribute name literals is this package's pin.go — semantic convention
+//     v0.1.0 is Development version, renaming is a known risk, centralizing in one place enables one-shot fix;
+//   - Only depends on internal/telemetry and stdlib, **must not** import yagent/internal/llm
+//     (llm later imports this package for TracingEngine, reverse import would create cycle);
+//   - Low cardinality: gen_ai.agent.name only allows controlled enum (SanitizeAgentName), custom names go to
+//     gen_ai.agent.id; gen_ai.agent.invocation.root only set to true, never false;
+//   - All exported APIs panic-safe, nil-safe (methods passed to telemetry.Span are already nil-safe).
 package genai
 
 import "yagent/internal/telemetry"
 
-// SemconvVersion 锁定所对齐的 OTel GenAI 语义约定版本。
+// SemconvVersion locks the OTel GenAI semantic convention version being aligned to.
 const SemconvVersion = "0.1.0-dev"
 
 // ---------------------------------------------------------------------------
-// 属性名常量（附录 B 的映射表逐条落在这里；改拼写只改这一个文件）
+// Attribute name constants (Appendix B mapping table entries land here one by one; fix spelling only in this file)
 // ---------------------------------------------------------------------------
 
 const (
-	// AttrOperationName 是 span 的操作类别（invoke_agent / chat / execute_tool）。
+	// AttrOperationName is the span operation category (invoke_agent / chat / execute_tool).
 	AttrOperationName = "gen_ai.operation.name"
-	// AttrAgentName 是受控枚举的 agent 名（见 SanitizeAgentName）。
+	// AttrAgentName is the controlled enum agent name (see SanitizeAgentName).
 	AttrAgentName = "gen_ai.agent.name"
-	// AttrAgentID 承载 Custom Agent 的真实名字（不进指标标签，避免基数爆炸）。
+	// AttrAgentID carries the Custom Agent's real name (not in metric labels, avoids cardinality explosion).
 	AttrAgentID = "gen_ai.agent.id"
-	// AttrAgentDescription 是 agent 的静态描述（绝不写 task 文本）。
+	// AttrAgentDescription is the agent's static description (never write task text).
 	AttrAgentDescription = "gen_ai.agent.description"
-	// AttrAgentInvocationRoot 只在根 span 上置 true，非根不写该属性。
+	// AttrAgentInvocationRoot set to true only on root span, not written on non-root.
 	AttrAgentInvocationRoot = "gen_ai.agent.invocation.root"
-	// AttrConversationID 是一次 task 的坐标（task_id）。
+	// AttrConversationID is the coordinate for one task (task_id).
 	AttrConversationID = "gen_ai.conversation.id"
-	// AttrRequestModel 是真实模型名（chat span 与单模型 agent；Director 走路由不填）。
+	// AttrRequestModel is the actual model name (chat span and single-model agents; Director routes, doesn't fill).
 	AttrRequestModel = "gen_ai.request.model"
-	// AttrProviderName 是模型供应商名。
+	// AttrProviderName is the model provider name.
 	AttrProviderName = "gen_ai.provider.name"
-	// AttrResponseFinishReasons 是 finish reason 数组。
+	// AttrResponseFinishReasons is the finish reason array.
 	AttrResponseFinishReasons = "gen_ai.response.finish_reasons"
-	// AttrUsageInputTokens / AttrUsageOutputTokens 只在 usage 可用时才写（不可用省略，
-	// 绝不写 0 —— 0 会被后端当真实消耗进成本聚合，见设计文档 C.5）。
+	// AttrUsageInputTokens / AttrUsageOutputTokens only written when usage available (unavailable = omitted,
+	// never write 0 — 0 would be treated as real consumption in cost aggregation, see design doc C.5).
 	AttrUsageInputTokens  = "gen_ai.usage.input_tokens"
 	AttrUsageOutputTokens = "gen_ai.usage.output_tokens"
-	// AttrErrorType 是错误分类（Stable 字段）。
+	// AttrErrorType is the error classification (Stable field).
 	AttrErrorType = "error.type"
-	// AttrToolName 是工具名（execute_tool span 属性与指标标签）。
+	// AttrToolName is the tool name (execute_tool span attribute and metric标签）。
 	AttrToolName = "gen_ai.tool.name"
-	// 以下四个是 Opt-In 内容属性：只有内容档位 full 才填（默认 off）；
-	// ref 模式改填对应的 *_ref（artifact store 的引用 ID）；off 一律不采。
+	// The following four are Opt-In content attributes: only filled when content tier is full (default off);
+	// ref mode fills corresponding *_ref (artifact store reference ID); off collects nothing.
 	AttrInputMessages      = "gen_ai.input.messages"
 	AttrOutputMessages     = "gen_ai.output.messages"
 	AttrSystemInstructions = "gen_ai.system_instructions"
 	AttrToolDefinitions    = "gen_ai.tool.definitions"
-	// AttrPromptPrefix / AttrCompletionPrefix 是**扁平数组键**的公共前缀：完整键 =
-	// 前缀 + N + 后缀（gen_ai.prompt.0.role / gen_ai.completion.0.content）。
-	// 与上面四个「整段 JSON」属性并存：整段给 OTel 后端，扁平键给 agx（agx-tui，按
-	// OpenTelemetry GenAI 属性读时间线的工具）这类逐下标取值的查看器。仅 full 模式才写。
+	// AttrPromptPrefix / AttrCompletionPrefix are the **flat array keys** common prefix: full key =
+	// prefix + N + suffix (gen_ai.prompt.0.role / gen_ai.completion.0.content).
+	// Coexists with the four "whole JSON" attributes above: whole JSON for OTel backends, flat keys for agx (agx-tui, tools
+	// that read timelines via OpenTelemetry GenAI attributes) type per-index readers. Only written in full mode.
 	AttrPromptPrefix     = "gen_ai.prompt."
 	AttrCompletionPrefix = "gen_ai.completion."
-	// AttrRoleSuffix / AttrContentSuffix 是上面两个前缀的成员后缀。
+	// AttrRoleSuffix / AttrContentSuffix are the member suffixes for the two prefixes above.
 	AttrRoleSuffix    = ".role"
 	AttrContentSuffix = ".content"
-	// 三个工具调用内容属性（execute_tool span，仅 full 模式）：agx 靠它们在同一 span 里
-	// 成对渲染 tool_use + tool_result。arguments/result 超长会被截断，空值不写。
+	// Three tool call content attributes (execute_tool span, full mode only): agx uses them to pair-render
+	// tool_use + tool_result in same span. arguments/result truncated if too long, empty values not written.
 	AttrToolCallID        = "gen_ai.tool.call.id"
 	AttrToolCallArguments = "gen_ai.tool.call.arguments"
 	AttrToolCallResult    = "gen_ai.tool.call.result"
-	// AttrUsageCacheReadTokens / AttrUsageCacheCreationTokens 是 cache 命中的 token 数：
-	// 与 input/output 同一条纪律 —— 只有 provider 真报了（> 0）才写，绝不写 0。
+	// AttrUsageCacheReadTokens / AttrUsageCacheCreationTokens are cache hit token counts:
+	// same discipline as input/output — only write when provider actually reports (> 0), never write 0.
 	AttrUsageCacheReadTokens     = "gen_ai.usage.cache_read_tokens"
 	AttrUsageCacheCreationTokens = "gen_ai.usage.cache_creation_tokens"
-	// 四个内容引用属性（ContentRef 模式）。
+	// Four content reference attributes (ContentRef mode).
 	AttrInputMessagesRef      = "gen_ai.input.messages_ref"
 	AttrOutputMessagesRef     = "gen_ai.output.messages_ref"
 	AttrSystemInstructionsRef = "gen_ai.system_instructions_ref"
 	AttrToolDefinitionsRef    = "gen_ai.tool.definitions_ref"
-	// AttrResponseID 是 provider 侧的响应 ID（拿不到 span 引用时用它把评分挂回 trace）。
+	// AttrResponseID is provider-side response ID (use it to attach ratings back to trace when span reference unavailable).
 	AttrResponseID = "gen_ai.response.id"
-	// AttrTier 是 yagent 私有的路由档位标签（TierFast/Balanced/High，3 值低基数）。
+	// AttrTier is yagent's private routing tier label (TierFast/Balanced/High, 3-value low cardinality).
 	AttrTier = "yagent.tier"
 )
 

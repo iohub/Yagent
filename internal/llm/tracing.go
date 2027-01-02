@@ -13,26 +13,26 @@ import (
 	"yagent/internal/telemetry/genai"
 )
 
-// TracingEngine 是 LLM 层的 OTel 风格跟踪装饰器（设计文档 §7 埋点 #2 / §8）。
+// TracingEngine is the LLM layer's OTel-style tracing decorator (design doc §7 instrumentation #2 / §8).
 //
-// 形状照 LoggingEngine：同签名装饰 Engine。Engine 是全仓唯一的 LLM 汇点
-// （engine.go:244），装饰器加在这一层一次覆盖全部 provider，不必散在调用点。
+// Shape mirrors LoggingEngine: same signature decorates Engine. Engine is the repo's sole LLM convergence point
+// (engine.go:244), decorator added at this layer once covers all providers, no need to scatter at call sites.
 //
-// 装配层级固定为 LoggingEngine { TracingEngine { provider 引擎 } }（见 wrapEngine）：
-// Logging 在外保持既有日志口径与错误提升行为不变，Tracing 贴着真实调用层。
+// Assembly layering is fixed as LoggingEngine { TracingEngine { provider engine } } (see wrapEngine):
+// Logging on the outside preserves existing log caliber and error escalation behavior, Tracing sits against the real call layer.
 //
-// 纪律：
-//   - 旁路观测 —— 原样返回 inner 的 (resp, err)，绝不改写错误，遥测失败不影响业务
-//     （genai/telemetry 全部 panic-safe，span 可为 nil）；
-//   - 不写 0 值 usage 属性（Usage == nil → Available=false，属性整体省略）；
-//   - 不写 GenAI 属性名字面量：属性名/指标名/span 名一律走 internal/telemetry/genai 的常量与函数。
+// Discipline:
+//   - Sidecar observation — returns inner's (resp, err) unchanged, never rewrites errors, telemetry failure doesn't affect business
+//     (genai/telemetry all panic-safe, span can be nil);
+//   - Don't write zero-value usage attributes (Usage == nil → Available=false, attribute omitted entirely);
+//   - Don't write GenAI attribute name literals: attribute names/metric names/span names all go through internal/telemetry/genai constants and functions.
 type TracingEngine struct {
 	inner    Engine
-	provider string // 供应商名（genai.AttrProviderName 的值），如 "openai" / "anthropic"
+	provider string // provider name (value of genai.AttrProviderName), e.g. "openai" / "anthropic"
 }
 
-// NewTracingEngine 用 inner 构造带 chat span + 指标的 Engine。
-// provider 是低基数供应商名，写进 genai.AttrProviderName 属性。
+// NewTracingEngine constructs an Engine with chat span + metrics using inner.
+// provider is low-cardinality provider name, written into genai.AttrProviderName attribute.
 func NewTracingEngine(inner Engine, provider string) *TracingEngine {
 	return &TracingEngine{inner: inner, provider: provider}
 }
@@ -48,8 +48,8 @@ func (t *TracingEngine) GenerateContent(ctx context.Context, messages []Message,
 	ctx, span := genai.StartChat(ctx, model, t.provider)
 	defer span.End()
 
-	// TTFT：包一层 StreamHandler 记首片到达时刻。必须复制 opts —— 不能改调用者的
-	// *CallOptions（它可能与别的调用共享）。无流式时 ttft 保持 -1（不记该指标）。
+	// TTFT: wraps a StreamHandler to record first chunk arrival time. Must copy opts — can't modify caller's
+// *CallOptions (it may be shared with other calls). When no streaming, ttft stays -1 (metric not recorded).
 	callOpts := opts
 	ttft := -1.0
 	var once sync.Once
@@ -66,20 +66,20 @@ func (t *TracingEngine) GenerateContent(ctx context.Context, messages []Message,
 	resp, err := t.inner.GenerateContent(ctx, messages, tools, callOpts)
 	duration := time.Since(start)
 
-	// 与 StreamHandler 建立 happens-before：handler 若在别的 goroutine 上跑，
-	// 这一步保证下面能安全读到 ttft（已触发时是 no-op）。
+	// Establish happens-before with StreamHandler: if handler runs on another goroutine,
+// this step ensures we can safely read ttft below (no-op if already triggered).
 	once.Do(func() {})
 
 	usage := chatUsageOf(resp)
 	finishReasons := finishReasonsOf(resp)
 
-	// Opt-In 内容属性（设计文档 §9 / 附录 B 的 Opt-In 行）：默认档位是 off（不上报消息体），
-	// 显式写成 ref / full（[telemetry] content、TUI 设置项或 YAGENT_TELEMETRY_CONTENT）才采集正文
-	// → 正文（含 prompt.N / completion.N 扁平键）落进 span；off 时 attachChatContent 立刻返回，
-	// 连 JSON 序列化都不做。
+	// Opt-In content attributes (design doc §9 / Appendix B Opt-In rows): default tier is off (no message body reported),
+// explicitly written as ref / full ([telemetry] content, TUI setting, or YAGENT_TELEMETRY_CONTENT) collects body
+// → body (including prompt.N / completion.N flat keys) goes into span; off means attachChatContent returns immediately,
+// no JSON serialization at all.
 	attachChatContent(span, messages, tools, resp)
 
-	// 先给业务口径的 error.type，再 FinishChat（其 SetError 保留已设的分类并置 Status=error）。
+	// First set business-caliber error.type, then FinishChat (its SetError preserves already-set category and sets Status=error).
 	if err != nil {
 		span.SetErrorType(providerErrorType(err))
 	}
@@ -98,16 +98,16 @@ func (t *TracingEngine) Model() string {
 	return t.inner.Model()
 }
 
-// CloseIdleConnections 转发 inner（nil 判空）。
+// CloseIdleConnections forwards to inner (nil-checked).
 func (t *TracingEngine) CloseIdleConnections() {
 	if t.inner != nil {
 		t.inner.CloseIdleConnections()
 	}
 }
 
-// chatUsageOf 把 Response 的 TokenUsage 翻成 genai.ChatUsage。
-// Usage == nil → nil：不得写 0 值 usage 属性（0 会被后端当真实消耗进成本聚合）。
-// 输入口径优先用 TotalInputTokens（含缓存命中部分，见 engine.go 的字段注释）。
+// chatUsageOf converts Response's TokenUsage to genai.ChatUsage.
+// Usage == nil → nil: must not write zero-value usage attributes (0 would be treated as real consumption in cost aggregation).
+// Input caliber prefers TotalInputTokens (includes cache hits, see engine.go field comment).
 func chatUsageOf(resp *Response) *genai.ChatUsage {
 	if resp == nil || resp.Usage == nil {
 		return nil
@@ -127,7 +127,7 @@ func chatUsageOf(resp *Response) *genai.ChatUsage {
 	}
 }
 
-// finishReasonsOf 收集响应里非空的 finish reason（空串含义是"不知道为什么停"，不写）。
+// finishReasonsOf collects non-empty finish reasons from response (empty string means "don't know why stopped", not written).
 func finishReasonsOf(resp *Response) []string {
 	if resp == nil {
 		return nil
@@ -141,15 +141,15 @@ func finishReasonsOf(resp *Response) []string {
 	return out
 }
 
-// attachChatContent 按 telemetry.ContentModeValue()（默认 off）把这次 chat 调用的正文交给 genai 落进 span。
+// attachChatContent passes this chat call's body to genai for span persistence per telemetry.ContentModeValue() (default off).
 //
-// 序列化留在 llm 侧：genai 不能 import internal/llm（会成环），它只收已序列化好的字符串
-// 与两组扁平数组（prompt.N / completion.N 的 role+content）。
-// 内容开关 off 或 span 不在记录态时**直接返回** —— 既保证 off 时不落任何正文（设计文档
-// §11 内容泄露风险行），也不为不采的内容付 JSON 序列化与内存拷贝的代价
-// （遥测整体 off 时 span 不记录，序列化出来也没人消费）。
+// Serialization stays on llm side: genai can't import internal/llm (would create cycle), it only receives already-serialized strings
+// and two flat arrays (prompt.N / completion.N role+content).
+// Content switch off or span not recording → **returns immediately** — ensures off drops no body (design doc
+// §11 content leak risk row), and avoids JSON serialization + memory copy cost for uncollected content
+// (when telemetry overall off, span not recording, serialization would have no consumer anyway).
 //
-// 序列化失败一律忽略（该部分留空 → genai 不写对应属性）：遥测失败不得影响业务。
+// Serialization failures ignored silently (part left empty → genai doesn't write corresponding attribute): telemetry failure must not affect business.
 func attachChatContent(span *telemetry.Span, messages []Message, tools []ToolDef, resp *Response) {
 	if !span.IsRecording() || telemetry.ContentModeValue() == telemetry.ContentOff {
 		return
@@ -168,11 +168,11 @@ func attachChatContent(span *telemetry.Span, messages []Message, tools []ToolDef
 	})
 }
 
-// promptPairs 把输入消息摊成两个等长切片（prompt.N.role / .content 扁平键的取值，
-// 键名常量见 genai/pin.go）：
-// role 取 Role 原文（system / user / assistant / tool 照写 —— 按 GenAI 属性读的查看器
-// 自己会跳过非 user/assistant），content 取消息正文。两个切片同长、下标一一对应，
-// 于是 role 与 content 永远不会错位。
+// promptPairs flattens input messages into two equal-length slices (values for prompt.N.role / .content flat keys,
+// key name constants see genai/pin.go):
+// role takes Role verbatim (system / user / assistant / tool as-is — GenAI attribute readers themselves
+// skip non user/assistant), content takes message body. Both slices same length, indices correspond one-to-one,
+// Thus role and content never get misaligned.
 func promptPairs(messages []Message) (roles, contents []string) {
 	for _, m := range messages {
 		roles = append(roles, string(m.Role))
@@ -181,9 +181,9 @@ func promptPairs(messages []Message) (roles, contents []string) {
 	return roles, contents
 }
 
-// completionPairs 是 promptPairs 的另一侧（completion.N.* 扁平键）：role 固定 assistant
-// （这是模型回的那一侧）。Content 为空的 choice（只回了工具调用）照样占位，写不写由
-// genai 那边按"空正文跳过"决定。
+// completionPairs is the other side of promptPairs (completion.N.* flat keys): role fixed as assistant
+// (this is the model's response side). Choices with empty Content (only returned tool calls) still occupy slots, whether to write
+// decided by genai side per "skip empty body".
 func completionPairs(resp *Response) (roles, contents []string) {
 	for _, c := range choicesOf(resp) {
 		roles = append(roles, string(RoleAssistant))
@@ -192,8 +192,8 @@ func completionPairs(resp *Response) (roles, contents []string) {
 	return roles, contents
 }
 
-// jsonSliceString 把一个切片序列化成 JSON 字符串；空切片 / nil / 序列化失败都返回 ""
-// （= 该部分不存在，与 genai.ChatContent 的空串语义对齐）。
+// jsonSliceString serializes a slice to JSON string; empty slice / nil / serialization failure all return ""
+// (= part doesn't exist, aligned with genai.ChatContent empty string semantics).
 func jsonSliceString[T any](v []T) string {
 	if len(v) == 0 {
 		return ""
@@ -205,7 +205,7 @@ func jsonSliceString[T any](v []T) string {
 	return string(b)
 }
 
-// choicesOf 取响应里的 choices（resp 为 nil → nil）。
+// choicesOf gets choices from response (resp == nil → nil).
 func choicesOf(resp *Response) []Choice {
 	if resp == nil {
 		return nil
@@ -213,8 +213,8 @@ func choicesOf(resp *Response) []Choice {
 	return resp.Choices
 }
 
-// systemInstructionsOf 把 role == system 的消息内容拼成 system_instructions 属性值
-// （多条以空行分隔，纯文本可读）；没有 system 消息 → ""（不写该属性）。
+// systemInstructionsOf concatenates role == system message contents into system_instructions attribute value
+// (multiple separated by blank line, human-readable); no system messages → "" (attribute not written).
 func systemInstructionsOf(messages []Message) string {
 	var parts []string
 	for _, m := range messages {
@@ -225,12 +225,12 @@ func systemInstructionsOf(messages []Message) string {
 	return strings.Join(parts, "\n\n")
 }
 
-// agentNameOf 取调用方声明的 Agent 名并归一化成受控枚举（空 → "unknown"）。
+// agentNameOf gets caller-declared Agent name and normalizes to controlled enum (empty → "unknown").
 //
-// 归一化走 genai.NormalizeAgentName（与 internal/agents 的 executorAgentName 同一个入口）：
-// opts.AgentName 在子 Agent 路径上放的是**展示名**（"Coding-Agent"），只交给
-// SanitizeAgentName 会被归成 "custom"，于是 inference_calls 指标上所有内建子 Agent 的
-// LLM 轮次都被标成同一个 custom。
+// Normalization via genai.NormalizeAgentName (same entry as internal/agents executorAgentName):
+// opts.AgentName on sub-agent paths holds the **display name** ("Coding-Agent"), passing only to
+// SanitizeAgentName would collapse to "custom", causing all built-in sub-agent LLM rounds on inference_calls
+// metric to be labeled with the same custom.
 func agentNameOf(opts *CallOptions) string {
 	if opts == nil || opts.AgentName == "" {
 		return "unknown"
@@ -239,9 +239,9 @@ func agentNameOf(opts *CallOptions) string {
 	return name
 }
 
-// providerErrorType 把任意错误归一成低基数的 error.type 值（span 与 yagent.llm.retry.count
-// 标签共用）：provider 结构化错误的 type 优先、空则 code；再退回 ctx 语义
-// （timeout / canceled）；最后退到 Go 类型名。err 为 nil 返回 ""（不写该属性）。
+// providerErrorType normalizes any error to low-cardinality error.type value (shared by span and yagent.llm.retry.count
+// tags): provider structured error's type takes priority, empty falls to code; then ctx semantics
+// (timeout / canceled); finally falls back to Go type name. err == nil returns "" (attribute not written).
 func providerErrorType(err error) string {
 	if err == nil {
 		return ""
