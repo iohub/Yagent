@@ -148,7 +148,7 @@ type Skipped struct {
 	Reason string
 }
 
-// Loaded 是加载成功的一项。
+// Loaded is a successfully loaded item.
 type Loaded struct {
 	Plan *LinkPlan
 	Meta Meta
@@ -179,7 +179,7 @@ func LoadAll(s *Store, c *Compiler, max int) (loaded []Loaded, skipped []Skipped
 	for _, e := range picked {
 		keep[e.Name] = true
 	}
-	for _, e := range entries { // entries 已按 name
+	for _, e := range entries { // entries already sorted by name
 		if !keep[e.Name] {
 			continue
 		}

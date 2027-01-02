@@ -45,7 +45,7 @@ const (
 	AttrUsageOutputTokens = "gen_ai.usage.output_tokens"
 	// AttrErrorType is the error classification (Stable field).
 	AttrErrorType = "error.type"
-	// AttrToolName is the tool name (execute_tool span attribute and metric标签）。
+	// AttrToolName is the tool name (execute_tool span attribute and metric label).
 	AttrToolName = "gen_ai.tool.name"
 	// The following four are Opt-In content attributes: only filled when content tier is full (default off);
 	// ref mode fills corresponding *_ref (artifact store reference ID); off collects nothing.
@@ -83,30 +83,30 @@ const (
 )
 
 // ---------------------------------------------------------------------------
-// 指标名常量（设计文档 §8）
+// Metric name constants (design doc §8)
 // ---------------------------------------------------------------------------
 
 const (
-	// MetricOperationDuration 是 chat 调用耗时（秒），Histogram。
+	// MetricOperationDuration is chat call duration (seconds), Histogram.
 	MetricOperationDuration = "gen_ai.client.operation.duration"
-	// MetricTimeToFirstChunk 是流式首片延迟（秒），Histogram；无流式则跳过。
+	// MetricTimeToFirstChunk is streaming first-chunk latency (seconds), Histogram; skipped when no streaming.
 	MetricTimeToFirstChunk = "gen_ai.client.operation.time_to_first_chunk"
-	// 四个 token 用量 Histogram（只有 usage 可用时才记）。
+	// Four token usage Histograms (recorded only when usage available).
 	MetricUsageInputTokens           = "gen_ai.client.inference.usage.input_tokens"
 	MetricUsageOutputTokens          = "gen_ai.client.inference.usage.output_tokens"
 	MetricUsageCacheReadInputTokens  = "gen_ai.client.inference.usage.cache_read.input_tokens"
 	MetricUsageCacheWriteInputTokens = "gen_ai.client.inference.usage.cache_write.input_tokens"
-	// MetricUsageReasoningOutputTokens 是 reasoning（thinking）token 数 Histogram：
-	// 只有 provider 真报了（> 0）才记 —— 0 会被后端当真实消耗进成本聚合。
+	// MetricUsageReasoningOutputTokens is reasoning (thinking) token count Histogram:
+	// Only recorded when provider actually reports (> 0) — 0 would be treated as real consumption in cost aggregation.
 	MetricUsageReasoningOutputTokens = "gen_ai.client.inference.usage.reasoning.output_tokens"
-	// MetricInvokeAgentDuration 是 agent 调用耗时（秒），Histogram。
+	// MetricInvokeAgentDuration is agent call duration (seconds), Histogram.
 	MetricInvokeAgentDuration = "gen_ai.invoke_agent.duration"
-	// MetricInvokeAgentInferenceCalls / MetricInvokeAgentToolCalls 是每次 task 的计数。
+	// MetricInvokeAgentInferenceCalls / MetricInvokeAgentToolCalls are per-task counts.
 	MetricInvokeAgentInferenceCalls = "gen_ai.invoke_agent.inference_calls"
 	MetricInvokeAgentToolCalls      = "gen_ai.invoke_agent.tool_calls"
-	// MetricExecuteToolDuration 是工具调用耗时（秒），Histogram，标签 tool.name。
+	// MetricExecuteToolDuration is tool call duration (seconds), Histogram, labeled with tool.name.
 	MetricExecuteToolDuration = "gen_ai.execute_tool.duration"
-	// 以下五个是 yagent 私有指标（不进规范）。
+	// The following five are yagent private metrics (not in spec).
 	MetricLLMRetryCount           = "yagent.llm.retry.count"
 	MetricContextCompactionCount  = "yagent.context.compaction.count"
 	MetricCircuitBreakerOpenCount = "yagent.circuit_breaker.open.count"
@@ -116,28 +116,28 @@ const (
 )
 
 // ---------------------------------------------------------------------------
-// operation 名与 span 名构造函数
+// operation name and span name constructors
 // ---------------------------------------------------------------------------
 
 const (
-	// OperationInvokeAgent / OperationChat / OperationExecuteTool 是三种核心 span 的类别。
+	// OperationInvokeAgent / OperationChat / OperationExecuteTool are the three core span categories.
 	OperationInvokeAgent = "invoke_agent"
 	OperationChat        = "chat"
 	OperationExecuteTool = "execute_tool"
 )
 
-// SpanNameInvokeAgent 返回 "invoke_agent <agent>"。
+// SpanNameInvokeAgent returns "invoke_agent <agent>".
 func SpanNameInvokeAgent(agent string) string { return OperationInvokeAgent + " " + agent }
 
-// SpanNameChat 返回 "chat <model>"。
+// SpanNameChat returns "chat <model>".
 func SpanNameChat(model string) string { return OperationChat + " " + model }
 
-// SpanNameExecuteTool 返回 "execute_tool <tool>"。
+// SpanNameExecuteTool returns "execute_tool <tool>".
 func SpanNameExecuteTool(tool string) string { return OperationExecuteTool + " " + tool }
 
-// init 把本包的属性名里允许做**指标标签**的那些键注册进 telemetry 的低基数白名单
-// （§8 允许的标签只有 operation / agent / tool / provider / model / error.type /
-// yagent.tier；GenAI 属性名字面量只能出现在本包，所以白名单由这一侧注入）。
+// init registers the keys from this package's attribute names that are allowed as **metric labels** into telemetry's low-cardinality allowlist
+// (§8 allows only operation / agent / tool / provider / model / error.type /
+// yagent.tier; GenAI attribute name literals may only appear in this package, so the allowlist is injected from this side).
 func init() {
 	telemetry.RegisterLabelKeys(
 		AttrOperationName,

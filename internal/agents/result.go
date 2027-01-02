@@ -156,7 +156,7 @@ func finalizeResult(agentName, task string, exec ExecutorResult) AgentResult {
 		}
 	}
 
-	// Over budget: first persist **full deliverable text** to get Ref（重构前存的是 exec.Text，
+	// Over budget: first persist **full deliverable text** to get Ref (pre-refactor stored exec.Text,
 	// for agent_exit-ending agents that's just a small exit JSON).
 	projectID := director.ComputeProjectID(currentProjectPath())
 	store := artifact.DefaultStore()
@@ -184,11 +184,11 @@ func finalizeResult(agentName, task string, exec ExecutorResult) AgentResult {
 	if summary == "" {
 		summary, _ = artifact.Reduce(full, ref.ID, artifact.DefaultBudgetTokens)
 	}
-	// Write summary back into artifact（Load -> 改 Summary -> 覆盖写回同路径）。
+	// Write summary back into artifact (Load -> Summary -> overwrite same path).
 	// Failure only affects artifact internal summary metadata integrity, doesn't affect return value, doesn't block delegation.
 	_ = store.UpdateSummary(projectID, ref.ID, summary)
 
-	// Text keeps pre-refactor shape（超预算时是摘要），Full 变体再覆盖成 exec.Text；
+	// Text keeps pre-refactor shape (summary when over budget), Full variant then overwrites with exec.Text;
 	// downstream needing full deliverable (note body) reads Deliverable.
 	return AgentResult{
 		Text:          summary,
@@ -233,8 +233,8 @@ func FormatForDirector(toolName string, r AgentResult, noteRef string, unresolve
 	}
 	fmt.Fprintf(&b, "artifact: %s (%d chars total)\n", r.ArtifactRef.ID, r.ArtifactRef.CharCount)
 	// TrimRight: Summary may have trailing newline (Reduce marker ends with \n),
-// uniformly remove then append single blank line, ensuring format determinism, no extra blank lines.：Summary 尾部可能自带换行（Reduce 标记行 \n 结尾），
-	
+	// uniformly remove then append single blank line, ensuring format determinism, no extra blank lines: Summary may have trailing newline (Reduce marker ends with \n),
+
 	b.WriteString(strings.TrimRight(r.Summary, "\n"))
 	b.WriteString("\n\n")
 	fmt.Fprintf(&b, "[Output truncated to fit context. Full result stored as artifact %s. Call read_artifact(id=\"%s\") if you need details beyond the summary above.]",
@@ -243,9 +243,9 @@ func FormatForDirector(toolName string, r AgentResult, noteRef string, unresolve
 	return b.String()
 }
 
-// appendBlueprintAccount 把 Repo 那一轮的蓝图账目附在交付之后。
-// 它必须在**返回值正文之外**：正文是交付物（会被便签、artifact、压缩各读一遍），
-// 而这一行是"写通道这次成了没有"，只对 Director 的决定有用，对谁都不是内容。
+// appendBlueprintAccount appends the Repo blueprint account for this round after the deliverable.
+// It must be **outside the return value body**: the body is the deliverable (read by notes, artifacts, compression),
+// whereas this line is "did the write channel succeed", only useful for Director's decision, not content for anyone.
 func appendBlueprintAccount(b *strings.Builder, r AgentResult) {
 	if r.BlueprintAccount == "" {
 		return

@@ -57,8 +57,8 @@ const (
 // Hardcoded hints (§4.4). ScriptMissing's sentence kept verbatim: after context compression the model only has this sentence to rely on.
 const (
 	scriptMissingHint = "/tmp may have been cleaned; recreate with ptc_write"
-	hintUnsafeRoot    = "脚本根 /tmp/ptc 下每一级都必须是本 uid 的 0700 真实目录（不能是符号链接）—— /tmp 有他人预置时请检查后重试"
-	hintUnsafeFile    = "脚本文件必须是本 uid 的普通文件（不能是符号链接、不能有硬链接）—— /tmp 有他人预置时请检查 /tmp/ptc"
+	hintUnsafeRoot    = "Every level under script root /tmp/ptc must be a real 0700 directory owned by this uid (no symlinks) — if /tmp has been pre-seeded by others, verify and retry"
+	hintUnsafeFile    = "Script file must be a regular file owned by this uid (no symlinks, no hardlinks) — if /tmp has been pre-seeded by others, verify /tmp/ptc"
 )
 
 // Error is internal/ptc's unified error carrier: Code is one of the above constants, Message is a one-line reason,
@@ -116,7 +116,7 @@ type Paths struct {
 	State   string // <Dir>/<name>.py.state.json
 	Lock    string // <Dir>/.lock
 	Stub    string // <Dir>/ptc.pyi
-	RealDir string // filepath.EvalSymlinks(Dir) 的结果（前缀断言用）
+	RealDir string // result of filepath.EvalSymlinks(Dir) (for prefix assertion)
 }
 
 // Resolve parses (projectPath, name) into a hardened-validated path set.

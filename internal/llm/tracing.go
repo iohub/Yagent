@@ -37,7 +37,7 @@ func NewTracingEngine(inner Engine, provider string) *TracingEngine {
 	return &TracingEngine{inner: inner, provider: provider}
 }
 
-// GenerateContent 包一层 chat {model} CLIENT span 与指标，业务语义与 inner 完全一致。
+// GenerateContent wraps a chat {model} CLIENT span and metrics, business semantics identical to inner.
 func (t *TracingEngine) GenerateContent(ctx context.Context, messages []Message, tools []ToolDef, opts *CallOptions) (*Response, error) {
 	if t.inner == nil {
 		return nil, fmt.Errorf("tracing engine: inner engine is nil")
@@ -49,7 +49,7 @@ func (t *TracingEngine) GenerateContent(ctx context.Context, messages []Message,
 	defer span.End()
 
 	// TTFT: wraps a StreamHandler to record first chunk arrival time. Must copy opts — can't modify caller's
-// *CallOptions (it may be shared with other calls). When no streaming, ttft stays -1 (metric not recorded).
+	// *CallOptions (it may be shared with other calls). When no streaming, ttft stays -1 (metric not recorded).
 	callOpts := opts
 	ttft := -1.0
 	var once sync.Once
@@ -67,16 +67,16 @@ func (t *TracingEngine) GenerateContent(ctx context.Context, messages []Message,
 	duration := time.Since(start)
 
 	// Establish happens-before with StreamHandler: if handler runs on another goroutine,
-// this step ensures we can safely read ttft below (no-op if already triggered).
+	// this step ensures we can safely read ttft below (no-op if already triggered).
 	once.Do(func() {})
 
 	usage := chatUsageOf(resp)
 	finishReasons := finishReasonsOf(resp)
 
 	// Opt-In content attributes (design doc §9 / Appendix B Opt-In rows): default tier is off (no message body reported),
-// explicitly written as ref / full ([telemetry] content, TUI setting, or YAGENT_TELEMETRY_CONTENT) collects body
-// → body (including prompt.N / completion.N flat keys) goes into span; off means attachChatContent returns immediately,
-// no JSON serialization at all.
+	// explicitly written as ref / full ([telemetry] content, TUI setting, or YAGENT_TELEMETRY_CONTENT) collects body
+	// → body (including prompt.N / completion.N flat keys) goes into span; off means attachChatContent returns immediately,
+	// no JSON serialization at all.
 	attachChatContent(span, messages, tools, resp)
 
 	// First set business-caliber error.type, then FinishChat (its SetError preserves already-set category and sets Status=error).
@@ -90,7 +90,7 @@ func (t *TracingEngine) GenerateContent(ctx context.Context, messages []Message,
 	return resp, err
 }
 
-// Model 转发 inner 的模型名（nil 判空返回 ""）。
+// Model forwards inner's model name (nil check returns "").
 func (t *TracingEngine) Model() string {
 	if t.inner == nil {
 		return ""
