@@ -1,7 +1,7 @@
-// 引导向导的八屏正文（docs/setup-wizard-ui-design.md §3、§4）。
+// Eight screen bodies of the setup wizard (docs/setup-wizard-ui-design.md §3, §4).
 //
-// 排版规则只有一条：所有宽度从 setupLayout 取，所有截断/列宽/滚动走 common 那份内核。
-// 屏幕自己算宽度 = 第二份实现 = 迟早漂走的那一份。
+// Layout rule is singular: all widths come from setupLayout; all truncation/column widths/scrolling use the common core.
+// Screen computing its own width = second implementation = the one that will inevitably drift.
 package tui
 
 import (
@@ -38,9 +38,9 @@ func (w *setupWizard) body(c setupColors, L setupLayout) []string {
 	return nil
 }
 
-// ── 通用小件 ──
+// ── Common small pieces ──
 
-// spinnerFrames 只在探测屏用；帧表是自己的一份（决策 DD）。
+// spinnerFrames only used on probe screen; frame table is its own copy (decision DD).
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 func (w *setupWizard) para(c setupColors, s string, width int, style lipgloss.Style) []string {
@@ -51,8 +51,8 @@ func (w *setupWizard) para(c setupColors, s string, width int, style lipgloss.St
 	return out
 }
 
-// screenHead 是一屏的标题行：粗体主张 + 斜体副标题（同一行放不下时副标题下沉）。
-// 两侧都过 wrapPlain：让 lipgloss 去折会让渲染行数比计数多，高度预算当场失效。
+// screenHead is a screen's title line: bold claim + italic subtitle (subtitle wraps to next line if it doesn't fit on one line).
+// Both sides go through wrapPlain: letting lipgloss wrap would make render line count exceed budget, breaking height budget.
 func (w *setupWizard) screenHead(c setupColors, title, sub string, L setupLayout) []string {
 	bold := lipgloss.NewStyle().Foreground(c.TextPrimary).Bold(true)
 	muted := lipgloss.NewStyle().Foreground(c.TextMuted).Italic(true)
@@ -74,8 +74,8 @@ func badge(c setupColors, text string, bg color.Color) string {
 	return common.BadgeStyle(c.ColorTokens, bg).Render(text)
 }
 
-// rowBadge 只给一枚徽章，优先级"这行现在不能直接用" > draft > default：
-// 两枚并排会把列推开，而首启最怕的恰恰是模板里那个 your-key 被当成已经配好了。
+// rowBadge gives at most one badge; priority "this row can't be used right now" > draft > default:
+// Two side-by-side would push columns apart, and first-run's worst fear is the template's your-key being treated as already configured.
 func rowBadge(c setupColors, issue string, queued, isDefault bool) string {
 	switch {
 	case issue != "":
@@ -88,7 +88,7 @@ func rowBadge(c setupColors, issue string, queued, isDefault bool) string {
 	return ""
 }
 
-// providerIssue 说的是"填了也不能用"：没有来源，或来源还是模板的占位符。
+// providerIssue means "filled but still unusable": no source, or source is still template placeholder.
 func providerIssue(d config.ProviderDraft) string {
 	switch {
 	case d.APIKey == "" && d.APIKeyEnv == "":
@@ -117,7 +117,7 @@ func (w *setupWizard) welcomeBody(c setupColors, L setupLayout) []string {
 	}
 	for _, s := range steps {
 		head := num.Render(s.n + " ")
-		// 预算 = 内容宽 - 前导两空格 - 编号那一列：少算一项就被 fitLines 剪成 "timeo…"。
+		// Budget = content width - leading two spaces - number column: miss one item and fitLines truncates to "timeo…".
 		lines := wrapPlain(s.what, L.contentW-4)
 		if len(lines) == 0 {
 			continue
@@ -136,17 +136,17 @@ func (w *setupWizard) welcomeBody(c setupColors, L setupLayout) []string {
 	return out
 }
 
-// ── 2 provider 列表 ──
+// ── 2 provider list ──
 
-// providerCols 是列表屏的列计划。BASE URL 是第一个被牺牲的列，KEY 是最后一个 ——
-// "这家有没有密钥"正是首启要看的那件事（旧版在 inner<64 时整列丢掉它）。
+// providerCols is the list screen's column plan. BASE URL is the first column sacrificed, KEY is the last —
+// "does this one have a key" is exactly what first-run needs to see (old version dropped the whole column when inner<64).
 type providerCols struct {
 	idx, name, model, url, key int
 	badge                      bool
 }
 
-// badgeCell 必须容得下徽章本身：BadgeStyle 有 Padding(0,1)，所以 "fix key"（7 列）
-// 实际占 9 列。按 8 预留的表现是 Width(8) 把徽章折成两行，整行跟着溢出卡片。
+// badgeCell must fit the badge itself: BadgeStyle has Padding(0,1), so "fix key" (7 cols)
+// actually takes 9 cols. Reserving 8 makes Width(8) wrap badge to two lines, whole line overflows card.
 const badgeCell = 10
 
 func providerColumns(cw int) providerCols {
@@ -159,9 +159,9 @@ func providerColumns(cw int) providerCols {
 	}
 	cols.badge = cw >= 46
 
-	// 分隔符数量必须等于真正拼出来的列数：providerRow 用单个空格连接
-	// marker / name / model / key / url / badge。按"每列前一个空格"算会少算一个
-	// （首列前面没有空格），表现就是整行比卡片内宽多 1~2 列，被 lipgloss 再折一行。
+	// Separator count must equal actual column count: providerRow joins with single space
+	// marker / name / model / key / url / badge. Counting "one space before each column" undercounts by one
+	// (no space before first column), resulting in whole line 1-2 cols wider than card inner width, lipgloss wraps again.
 	fixed := cols.idx + cols.name + cols.key
 	cells := 3
 	if cols.model > 0 {
@@ -172,8 +172,8 @@ func providerColumns(cw int) providerCols {
 		fixed += badgeCell
 		cells++
 	}
-	// BASE URL 是唯一可牺牲的列：它最长，而"这家有没有密钥"不能丢。
-	// cells 里含它自己那一个分隔符，剩下的宽度正好归它。
+	// BASE URL is the only sacrificial column: it's the longest, while "does this one have a key" cannot be dropped.
+	// cells includes its own one separator, remaining width goes to it.
 	if rest := cw - fixed - cells; rest >= 10 {
 		cols.url = rest
 	}
@@ -303,7 +303,7 @@ func (w *setupWizard) keyCell(r providerRow, width int) string {
 	return maskKey(r.draft)
 }
 
-// ── 3 provider 表单 ──
+// ── 3 provider form ──
 
 func (w *setupWizard) labelColWidth() int {
 	n := 0
@@ -315,15 +315,15 @@ func (w *setupWizard) labelColWidth() int {
 	return clampInt(n, 10, 16)
 }
 
-// fieldWidth 给 textarea 一个随面板收缩的宽度。骨架（标签列 + 1 空格 + `❯ ` 前缀 2 列）
-// 都要占位：少算一项的表现是整行越过面板，被 clipToFrame 剪出半个省略号。
+// fieldWidth gives textarea a width that shrinks with panel. Skeleton (label column + 1 space + `❯ ` prefix 2 cols)
+// all must reserve space: miss one and whole line goes past panel, clipped by clipToFrame into half ellipsis.
 func (w *setupWizard) fieldWidth() int {
 	L := w.layout(0)
 	n := L.contentW - w.labelColWidth() - 3
 	return clampInt(n, 12, 52)
 }
 
-// showHints 的阈值：提示是"这一格改了会怎样"，宁可整列不见也不能截成半句。
+// showHints threshold: hint is "what happens if I change this field", rather hide whole column than truncate to half sentence.
 func (w *setupWizard) formBody(c setupColors, L setupLayout) []string {
 	if w.presetOpen {
 		return w.presetBody(c, L)
@@ -366,8 +366,8 @@ func (w *setupWizard) formSub() string {
 	return fmt.Sprintf("%d required · %d optional", req, opt)
 }
 
-// formRowView 一行两态：字段本身，加上（仅焦点行）一句"这一格改了会怎样"。
-// 八行都写着就成了说明书，而用户此刻只关心手里这格。
+// formRowView one row two states: the field itself, plus (focus row only) one sentence "what happens if I change this field".
+// Writing on all eight rows makes a manual, but user only cares about the field in hand right now.
 func (w *setupWizard) formRowView(c setupColors, i int, L setupLayout) []string {
 	active := i == w.fieldIdx
 	labelStyle := lipgloss.NewStyle().Foreground(c.TextMuted)
@@ -392,14 +392,14 @@ func (w *setupWizard) formRowView(c setupColors, i int, L setupLayout) []string 
 	if hint == "" {
 		return out
 	}
-	// 焦点行的说明：缩进到字段那一列，读起来像这格的旁注而不是新的一行内容。
+	// Focus row hint: indent to field column, reads like a marginal note for that field, not a new line of content.
 	indent := strings.Repeat(" ", 2+w.labelColWidth()+1)
 	return append(out, indent+lipgloss.NewStyle().Foreground(c.TextMuted).Italic(true).
 		Render(truncate(hint, max(L.contentW-lipgloss.Width(indent), 8))))
 }
 
-// staticField 用与 textarea 相同的底色画一个"不可编辑的那一格"，
-// 这样遮罩态与焦点态之间只有文字变化，没有第二套视觉。
+// staticField uses same background as textarea to draw a "non-editable field",
+// so masked state and focus state differ only in text, not a second visual style.
 func (w *setupWizard) staticField(c setupColors, text string) string {
 	return lipgloss.NewStyle().
 		Background(lipgloss.Color("235")).
@@ -438,8 +438,8 @@ func (w *setupWizard) presetBody(c setupColors, L setupLayout) []string {
 		if i < 9 {
 			idx = fmt.Sprintf("%d", i+1)
 		}
-		// 游标 2 + 序号 2 + 名称 + 1 + URL = cw，一列都不能多：
-		// 超出卡片内宽的行会被 lipgloss 再折一次，行数预算当场失效。
+		// Cursor 2 + index 2 + name + 1 + URL = cw, not one column more:
+		// Lines exceeding card inner width get wrapped again by lipgloss, breaking line-count budget.
 		nameW := clampInt(cw*2/5, 14, 30)
 		urlW := cw - 2 - 2 - nameW - 1
 		row := marker + lipgloss.NewStyle().Foreground(c.TextMuted).Render(idx+" ") +
@@ -460,8 +460,8 @@ func (w *setupWizard) presetBody(c setupColors, L setupLayout) []string {
 	return append(out, "", cardStyle(c, L.contentW).Render(strings.Join(lines, "\n")))
 }
 
-// catalogHint 用内嵌模型目录给一行实况反馈：窗口多大、没收录会怎样。
-// 目录没收录就直说没收录 —— 进度条与压缩阈值都依赖这个数，猜不如说明。
+// catalogHint uses embedded model catalog for one-line live feedback: window size, what if not cataloged.
+// If not in catalog, say so — progress bar and compression threshold both depend on this number, better to state than guess.
 func (w *setupWizard) catalogHint(model string) string {
 	model = strings.TrimSpace(model)
 	if model == "" {
@@ -474,7 +474,7 @@ func (w *setupWizard) catalogHint(model string) string {
 		"and the compression threshold falls back to %d", model, compression.DefaultContextCompressionThreshold)
 }
 
-// ── 4 连通性探测 ──
+// ── 4 connectivity probe ──
 
 func (w *setupWizard) probeBody(c setupColors, L setupLayout) []string {
 	if w.probing {
@@ -490,12 +490,12 @@ func (w *setupWizard) probeBody(c setupColors, L setupLayout) []string {
 		return out
 	}
 	if w.probeErr != "" {
-		// 原文逐字（§6.2 要求"不做美化"），归类行只是追加的猜测，认不出就不给。
+		// Verbatim original (§6.2 requires "no beautification"), classification lines are appended guesses; if unrecognized, don't give.
 		head := lipgloss.NewStyle().Foreground(c.Danger).Bold(true).Render("× no answer")
 		body := wrapPlain(w.probeErr, L.contentW-2)
 		lines := append([]string{head, ""}, body...)
 		if advice := probeAdvice(w.probeErr); advice != "" {
-			// 归类行同样折进宽度：截成 "with…" 的建议没法照着做。
+			// Classification lines also wrap to width: advice truncated to "with…" can't be followed.
 			for _, a := range wrapPlain(advice, max(L.contentW-3, 12)) {
 				lines = append(lines, lipgloss.NewStyle().Foreground(c.Accent).Italic(true).Render("→ "+a))
 			}
@@ -521,8 +521,8 @@ func (w *setupWizard) elapsed() string {
 	return time.Since(w.probeStart).Round(time.Second).String()
 }
 
-// probeAdvice 只做四件事：把最常见的三种失败翻译成一个下一步。
-// 认不出来就闭嘴 —— 错误的建议比没有建议更贵。
+// probeAdvice does four things: translate three most common failures into one next step.
+// Unrecognized → shut up — wrong advice costs more than no advice.
 func probeAdvice(errText string) string {
 	low := strings.ToLower(errText)
 	switch {
@@ -539,7 +539,7 @@ func probeAdvice(errText string) string {
 	return ""
 }
 
-// ── 5 默认档 ──
+// ── 5 default provider ──
 
 func (w *setupWizard) defaultBody(c setupColors, L setupLayout) []string {
 	rows := w.effectiveProviders()
@@ -584,7 +584,7 @@ func (w *setupWizard) defaultBody(c setupColors, L setupLayout) []string {
 	return append(out, "", cardStyle(c, L.contentW).Render(strings.Join(lines, "\n")))
 }
 
-// ── 6 首启五项 ──
+// ── 6 first-run five choices ──
 
 func (w *setupWizard) firstRunBody(c setupColors, L setupLayout) []string {
 	out := w.screenHead(c, "First-run choices", "h/l cycles a row · nothing is written yet", L)
@@ -639,8 +639,8 @@ func valueColor(c setupColors, focused, changed bool) color.Color {
 	}
 }
 
-// firstRunDescription 里 autonomy 那一行按当前档位换措辞：
-// full yolo 会让工作区之外的一切确认消失，这句话不该只在提示栏里写一次。
+// In firstRunDescription, the autonomy line changes wording by current tier:
+// full yolo makes all confirmations outside workspace disappear; this sentence shouldn't only appear once in hint bar.
 func (w *setupWizard) firstRunDescription(i int) string {
 	if i == 1 && w.firstRunIdx[1] == 2 {
 		return "⚠ every prompt is removed, including paths outside the workspace"
@@ -648,15 +648,15 @@ func (w *setupWizard) firstRunDescription(i int) string {
 	return firstRunDescriptions[i]
 }
 
-// ── 7 摘要 ──
+// ── 7 summary ──
 
 type summaryLine struct {
 	sign   string
 	color  color.Color
 	what   string
 	detail string
-	note   string // op.note 原文：写失败时报的就是它，人话行不能替代它
-	// group 为真表示这是一节的小标题（PROVIDERS / DEFAULT / CHOICES），不带条目语义。
+	note   string // op.note verbatim: what's reported on write failure, human line cannot replace it
+	// group=true means this is a section sub-heading (PROVIDERS / DEFAULT / CHOICES), carries no entry semantics.
 	group bool
 }
 
@@ -707,13 +707,13 @@ func (s summaryLine) render(c setupColors, cw int) string {
 	if s.note == "" {
 		return line
 	}
-	// 人话行给用户看，note 行给用户和日志对账 —— 两者不可互相替代。
+	// Human line for user, note line for user+log reconciliation — the two are not interchangeable.
 	return line + "\n      " + lipgloss.NewStyle().Foreground(c.TextMuted).Italic(true).
 		Render(truncate(s.note, cw-6))
 }
 
-// summaryLines 把 op 队列翻译成人话 + old → new。判据全部来自账本，
-// 与 applyOps 真正会写的东西一一对应（多写一行、少写一行都是骗）。
+// summaryLines translates op queue to human + old → new. All criteria from ledger,
+// one-to-one with what applyOps actually writes (extra line or missing line = lying).
 func (w *setupWizard) summaryLines(c setupColors) []summaryLine {
 	var out []summaryLine
 	add := func(group string) {
@@ -791,13 +791,13 @@ func secretSummary(d config.ProviderDraft) string {
 	return maskSecret(d.APIKey)
 }
 
-// firstRunSummaryLines 五行各一条。三件事必须说清：改了什么（→ old → new）、
-// 没改什么（= x (unchanged)），以及 Lang 为空时 WriteFirstRun 根本不写那一行
-// （config/setup.go:282）—— 那里显示"不变"而不是假装归零。
+// firstRunSummaryLines five rows, one each. Three things must be clear: what changed (→ old → new),
+// what didn't change (= x (unchanged)), and when Lang is empty WriteFirstRun doesn't write that line at all
+// (config/setup.go:282) — there it shows "unchanged" not pretending zero.
 func (w *setupWizard) firstRunSummaryLines(c setupColors, d config.FirstRunDraft, note string) []summaryLine {
 	currents := w.firstRunCurrents()
-	// note 只在组内第一条"真的有账"的行上出现一次：五行共用一条 "write first-run choices"，
-	// 重复五遍只是把对账行变成噪音（摘要那头的测试仍然要求它出现）。
+	// note appears only once on first row in group that "actually has entries": five rows share one "write first-run choices",
+	// repeating five times just turns reconciliation line into noise (summary-side test still requires it to appear).
 	taken := false
 	pair := func(what, old, fresh string) summaryLine {
 		n := ""
@@ -822,8 +822,8 @@ func (w *setupWizard) firstRunSummaryLines(c setupColors, d config.FirstRunDraft
 	if d.BrowserEnabled {
 		browser = "enabled"
 	}
-	// language 先建，才能决定那条 note 归谁 —— 五行共用一条 "write first-run choices"，
-	// 出现两遍就又不是对账行了（摘要那头的测试钉住"恰好一次"）。
+	// language created first, so that note ownership is decided — five rows share one "write first-run choices",
+	// appearing twice breaks reconciliation (summary test pins "exactly once").
 	var lang summaryLine
 	if d.Lang == "" {
 		lang, taken = summaryLine{sign: "=", color: c.TextMuted, what: "language",
@@ -841,10 +841,10 @@ func (w *setupWizard) firstRunSummaryLines(c setupColors, d config.FirstRunDraft
 	return append([]summaryLine{lang}, out...)
 }
 
-// ── 键帽提示（底栏） ──
+// ── Keycap hints (bottom bar) ──
 
-// hints 必须是 "key desc · key desc" 形状：renderHintBar 按 " · " 切段、
-// 取首词做键帽。写成整句的地方，键帽就没了 —— 这条由 TestWizardHintsMatchHandledKeys 钉。
+// hints must be "key desc · key desc" shape: renderHintBar splits on " · ",
+// takes first word as keycap. Written as full sentence loses keycap — this pinned by TestWizardHintsMatchHandledKeys.
 func (w *setupWizard) hints() string {
 	switch w.step {
 	case stepWelcome:

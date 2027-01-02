@@ -16,8 +16,8 @@ func isModelTargetTool(target string) bool {
 }
 
 func (m *model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	// 提示行是一次性的：任何按键都会把它让位给这次操作自己的结果
-	// （包括新的 setInfoMsg），不需要定时器就能保证它不会赖在底部。
+	// Hint line is one-shot: any keystroke yields to this operation's own result
+	// (including new setInfoMsg), no timer needed to guarantee it won't linger at bottom.
 	if m.infoMsg != "" {
 		m.infoMsg = ""
 		m.invalidateFooterCache()
@@ -28,9 +28,9 @@ func (m *model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return model, cmd
 		}
 	}
-	// 求助面板优先于编辑/普通模式：焦点在选项列表时它吃掉所有按键（否则打 "hello"
-	// 里的 h/e/l/o 会误触直选、或漏进输入框留下一个没人打算发的答案草稿）。
-	// ctrl+c / ctrl+z 不在表里认领，仍然走下面的全局退出与挂起。
+	// Ask panel takes priority over edit/normal mode: when focus is on option list it consumes all keys (otherwise typing "hello"
+	// would mis-trigger direct-select or leak into input box leaving an unintended answer draft).
+	// ctrl+c / ctrl+z not claimed in table, still fall through to global quit and suspend below.
 	if handled, cmd := m.handleAskKey(msg.String()); handled {
 		return m, cmd
 	}
@@ -118,11 +118,11 @@ func (m *model) handleDialogStackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) 
 			if !confirmed || m.currentTask == nil || m.taskRunning {
 				return m, nil, true
 			}
-			// 选了"从 <agent> step <n> 继续"：这一轮先让被停住的那次委派接着做完，
-			// 而不是把任务描述再交给 Director 重想一遍。恢复本身不调模型，
-			// 所以点这个选项的代价是确定性的（§6.3）。
-			// 另一档（从 Director 继续）必须把这个指路牌清掉 —— 留着它，
-			// 下一次追问会以为用户还是"从子 Agent 继续"，于是又提交一遍同一份重放结果。
+			// Chose "resume from <agent> step <n>": this round lets the stopped delegation finish,
+			// instead of sending task description back to Director to rethink. Resume itself doesn't call model,
+			// so picking this option has deterministic cost (§6.3).
+			// Other tier (resume from Director) must clear this signpost — leaving it,
+			// next follow-up would think user still "resume from sub-agent", submitting same replay result again.
 			if choice != components.ResumeChoiceAgent {
 				m.resumedDelegationPath = ""
 			}
@@ -141,17 +141,17 @@ func (m *model) handleDialogStackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) 
 		}
 		if d.Selected != "" {
 			target := d.Selected
-			// 设置项：LLM 调用超时。弹出目标选择器后打开超时对话框，而非 provider 选择器。
+			// Setting: LLM call timeout. After target selector opens timeout dialog, not provider selector.
 			if target == timeoutTarget {
 				m.dialogStack.Pop()
 				return m, m.showTimeoutDialog(), true
 			}
-			// 设置项：压缩阈值（[compression] 两键）。同样必须早 return，别掉进 provider 选择器。
+			// Setting: compression threshold ([compression] two keys). Same — must early return, don't fall into provider selector.
 			if target == compressionTarget {
 				m.dialogStack.Pop()
 				return m, m.showCompressionDialog(), true
 			}
-			// 设置项：OTel trace 消息体上报档位（[telemetry] content）。同上必须早 return。
+			// Setting: OTel trace body reporting tier ([telemetry] content). Same — must early return.
 			if target == telemetryContentTarget {
 				m.dialogStack.Pop()
 				return m, m.showTelemetryContentDialog(), true
@@ -265,8 +265,8 @@ func (m *model) handleDialogStackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) 
 					})
 					m.appendLogEntry(&m.logEntries[len(m.logEntries)-1])
 				} else {
-					// 取实际生效的引擎，而不是配置里的默认 provider：SwitchProvider 只换
-					// Client.Engine，不动配置，所以 GetCurrentProviderInfo 会说回旧模型。
+					// Get actual effective engine, not config's default provider: SwitchProvider only swaps
+					// Client.Engine, doesn't touch config, so GetCurrentProviderInfo would report old model.
 					modelName := ""
 					if eng := m.assistant.GetClient().DefaultEngine(); eng != nil {
 						modelName = eng.Model()
@@ -319,7 +319,7 @@ func (m *model) handleDialogStackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) 
 		return m, nil, true
 
 	case *components.ProfileSelectDialog:
-		// 与 ModelSelectDialog 同一套形状：先让组件吃掉按键，看它是否给出了确认。
+		// Same shape as ModelSelectDialog: let component consume keys first, see if it yields confirmation.
 		_, cmd := d.Update(msg)
 		if cmd != nil {
 			return m, cmd, true
@@ -327,15 +327,15 @@ func (m *model) handleDialogStackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) 
 		if d.Confirmed && d.Selected != "" {
 			selected := d.Selected
 			m.dialogStack.Pop()
-			// 先出栈再落盘：applyProfileSelection 只写一个偏好文件 + 一条 infoMsg，
-			// 万一它 panic（不该发生），栈里也别留着一个已经用过的对话框。
+			// Pop first then persist: applyProfileSelection writes one pref file + one infoMsg,
+			// if it panics (shouldn't), stack shouldn't retain an already-used dialog.
 			m.applyProfileSelection(selected)
 			return m, nil, true
 		}
 		switch key {
 		case "enter", "esc", "q", "Q":
-			// 走到这里说明 enter 时列表为空（Confirmed 没置上），或用户取消。
-			// esc/q/Q 在 Update 里已经把 Selected 清空，这里只负责出栈。
+			// Reaching here means list was empty on enter (Confirmed not set), or user cancelled.
+			// esc/q/Q already cleared Selected in Update, this just handles pop.
 			d.Selected = ""
 			m.dialogStack.Pop()
 			return m, nil, true
@@ -362,7 +362,7 @@ func (m *model) handleDialogStackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) 
 				line := "Routing mode set to " + strings.ToUpper(mode)
 				switch {
 				case snap.Enabled:
-					// Tiers 索引：0=fast, 1=balanced, 2=high
+					// Tiers index: 0=fast, 1=balanced, 2=high
 					line += fmt.Sprintf(" — high: %s (%.1f) · balanced: %s (%.1f) · fast: %s (%.1f)",
 						snap.Tiers[2].Model, snap.Tiers[2].Score,
 						snap.Tiers[1].Model, snap.Tiers[1].Score,
@@ -396,7 +396,7 @@ func (m *model) handleDialogStackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) 
 		if cmd != nil {
 			return m, cmd, true
 		}
-		// 非空 Selected = 用户确认了预设：应用（Space 才持久化）后关闭。
+		// Non-empty Selected = user confirmed preset: apply (Space persists) then close.
 		if d.Selected != "" {
 			dur, err := time.ParseDuration(d.Selected)
 			if err == nil {
@@ -418,7 +418,7 @@ func (m *model) handleDialogStackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) 
 		if cmd != nil {
 			return m, cmd, true
 		}
-		// Saved = 用户按了 Enter：写回 config.toml（下次启动生效）后关闭。
+		// Saved = user pressed Enter: write back config.toml (effective next start) then close.
 		if d.Saved {
 			m.applyCompression(d.Threshold, d.KeepTokens)
 			m.dialogStack.Pop()
@@ -436,7 +436,7 @@ func (m *model) handleDialogStackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) 
 		if cmd != nil {
 			return m, cmd, true
 		}
-		// 非空 Selected = 用户确认了档位：应用（Space 才持久化）后关闭。
+		// Non-empty Selected = user confirmed tier: apply (Space persists) then close.
 		if d.Selected != "" {
 			m.applyTelemetryContent(d.Selected, d.Persist)
 			m.dialogStack.Pop()
@@ -467,9 +467,9 @@ func (m *model) handleDialogStackKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) 
 		return m, nil, true
 	}
 
-	// 信息面板（/skills、/mcp）按接口认领，不再往上面的类型 switch 里加 case：
-	// 漏一条 case 的后果不是编译错误，而是"这个面板进得去出不来"（Esc 连同滚动键
-	// 一起漏给编辑模式，覆盖层却还压在屏幕上）。面板是模态只读的，所以每一把键都归它。
+	// Info panels (/skills, /mcp) claimed by interface, no more cases added to type switch above:
+	// Missing a case doesn't cause compile error, but "panel can enter but not exit" (Esc along with scroll keys
+	// both leak to edit mode, overlay still pressed on screen). Panels are modal read-only, so every key belongs to them.
 	if panel, ok := top.(components.InfoPanel); ok {
 		if panel.HandleInfoKey(msg) {
 			m.dialogStack.Pop()
@@ -546,14 +546,14 @@ func (m *model) handleTabShortcut(key string) (bool, tea.Cmd) {
 	return false, nil
 }
 
-// handleCommandModeKey 处理 NORMAL（vim 普通模式）按键，分三层依次分派：
-// 命令行输入 → 全局快捷键 → 移动/跳转动作。
+// handleCommandModeKey handles NORMAL (vim normal mode) keys, dispatching in three layers:
+// command line input → global shortcuts → movement/jump actions.
 func (m *model) handleCommandModeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := translateKey(m.cmdKeyMap, msg.String())
 
-	// 命令行激活时按键优先归命令行。此时 commandBuffer 一定以 ":" 或 "/" 开头
-	// —— 只有这两个前缀才会开启命令行，其它可打印字符不再被悄悄吞进缓冲区
-	// （旧实现里在普通模式下随便打字都会攒进 buffer）。
+	// When command line active, keys go to command line first. At this point commandBuffer always starts with ":" or "/"
+	// — only these two prefixes open command line, other printable chars no longer silently absorbed into buffer
+	// (old implementation accumulated into buffer on any typing in normal mode).
 	if m.commandBuffer != "" {
 		if model, cmd, handled := m.handleCmdlineKey(key, msg); handled {
 			return model, cmd
@@ -567,10 +567,10 @@ func (m *model) handleCommandModeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
-	// 数字前缀："10j" 下滚 10 行，"5G" 跳到第 5 行。
+	// Numeric prefix: "10j" scroll down 10 lines, "5G" jump to line 5.
 	if len(key) == 1 && key[0] >= '0' && key[0] <= '9' {
 		if key[0] == '0' && m.pendingCount == "" {
-			return m, nil // 前导 0 既不是计数，这里也没有水平滚动语义，直接忽略
+			return m, nil // Leading 0 is neither a count nor has horizontal scroll semantics here, ignore directly
 		}
 		m.pendingCount += key
 		return m, nil
@@ -578,7 +578,7 @@ func (m *model) handleCommandModeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	count := m.takeCount()
 
-	// 双键动作
+	// Two-key actions
 	if m.lastKey != "" {
 		combo := m.lastKey + key
 		m.lastKey = ""
@@ -630,15 +630,15 @@ func (m *model) handleCommandModeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "enter":
-		// 空命令行 + 回车：回编辑模式，相当于 vim 里按回车继续输入。
+		// Empty command line + enter: back to edit mode, like pressing enter in vim to continue input.
 		return m, m.enterInsertMode()
 
 	case "esc":
 		return m, m.normalEscape()
 
 	default:
-		// 正文 viewport 不再自己吃按键：滚动游标是 body.top（绝对行号），
-		// 让它滚窗口内的那几行就会和索引对不上。滚轮在 handleMouseMsg 里处理。
+		// Body viewport no longer consumes keys itself: scroll cursor is body.top (absolute line number),
+		// letting it scroll those few lines in window would misalign with index. Scroll wheel handled in handleMouseMsg.
 		return m, nil
 	}
 
@@ -647,7 +647,7 @@ func (m *model) handleCommandModeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// takeCount 取出并清空数字前缀，无前缀时按 1 计。
+// takeCount extracts and clears numeric prefix, defaults to 1 when no prefix.
 func (m *model) takeCount() int {
 	if m.pendingCount == "" {
 		return 1
@@ -660,7 +660,7 @@ func (m *model) takeCount() int {
 	return n
 }
 
-// handleNormalGlobalKey 处理任何 NORMAL 状态下都可用的快捷键。
+// handleNormalGlobalKey handles shortcuts available in any NORMAL state.
 func (m *model) handleNormalGlobalKey(key string) (bool, tea.Cmd) {
 	switch key {
 	case "ctrl+c":
@@ -700,8 +700,8 @@ func (m *model) handleNormalGlobalKey(key string) (bool, tea.Cmd) {
 	return false, nil
 }
 
-// handleCmdlineKey 处理命令行内的按键。光标固定在行尾 —— 这是刻意的最小实现：
-// 命令行只承载短命令与搜索串，多行文本编辑交给编辑面板本身。
+// handleCmdlineKey handles keys inside command line. Cursor fixed at end — deliberate minimal impl:
+// command line only carries short commands and search strings, multi-line text editing left to edit panel itself.
 func (m *model) handleCmdlineKey(key string, msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	switch key {
 	case "enter":
@@ -721,19 +721,19 @@ func (m *model) handleCmdlineKey(key string, msg tea.KeyMsg) (tea.Model, tea.Cmd
 		return m, nil, true
 
 	case "backspace", "ctrl+h":
-		// 按 rune 退格：命令里含中文时按字节删会切坏半个字符。
+		// Backspace by rune: deleting by byte with Chinese in command would cut half a character.
 		r := []rune(m.commandBuffer)
 		if len(r) > 1 {
 			m.commandBuffer = string(r[:len(r)-1])
 		} else {
-			m.commandBuffer = "" // 只剩前缀时再退一次即关闭命令行
+			m.commandBuffer = "" // Only prefix left, one more backspace closes command line
 		}
 		m.resetCmdRecall()
 		m.invalidateFooterCache()
 		return m, nil, true
 
 	case "ctrl+u":
-		m.commandBuffer = m.commandBuffer[:1] // 只留 ":" 或 "/"
+		m.commandBuffer = m.commandBuffer[:1] // Keep only ":" or "/"
 		m.resetCmdRecall()
 		m.invalidateFooterCache()
 		return m, nil, true
@@ -762,7 +762,7 @@ func (m *model) resetCmdRecall() {
 	m.cmdDraft = ""
 }
 
-// pushCmdHistory 记录已执行的命令行，连续重复只留一条，超出上限丢弃最旧的。
+// pushCmdHistory records executed command lines, consecutive duplicates kept once, excess drops oldest.
 func (m *model) pushCmdHistory(cmd string) {
 	if cmd == "" || (len(m.cmdHistory) > 0 && m.cmdHistory[len(m.cmdHistory)-1] == cmd) {
 		return
@@ -774,15 +774,15 @@ func (m *model) pushCmdHistory(cmd string) {
 	}
 }
 
-// recallCmdHistory 在命令行历史中导航，dir=-1 往更早、+1 往更新；
-// 走到最新之后恢复用户开始导航前敲的半截命令。
+// recallCmdHistory navigates command history, dir=-1 older, +1 newer;
+// after reaching newest, restores half-typed command from before navigation started.
 func (m *model) recallCmdHistory(dir int) {
 	if len(m.cmdHistory) == 0 {
 		return
 	}
 	if !m.cmdRecalling {
 		m.cmdRecalling = true
-		m.cmdRecallIdx = len(m.cmdHistory) // 下一格就是"最新再往前"
+		m.cmdRecallIdx = len(m.cmdHistory) // Next slot is "newest then back"
 		m.cmdDraft = m.commandBuffer
 	}
 	m.cmdRecallIdx += dir
@@ -800,8 +800,8 @@ func (m *model) recallCmdHistory(dir int) {
 	m.invalidateFooterCache()
 }
 
-// normalEscape 是 NORMAL 模式下 Esc 的分层退出：
-// 先取消数字前缀，再清除搜索高亮，最后才谈任务取消确认。
+// normalEscape is layered Esc exit in NORMAL mode:
+// first cancel numeric prefix, then clear search highlight, only then task cancel confirmation.
 func (m *model) normalEscape() tea.Cmd {
 	m.lastKey = ""
 	if m.pendingCount != "" {
@@ -821,8 +821,8 @@ func (m *model) normalEscape() tea.Cmd {
 	return nil
 }
 
-// enterInsertMode 回到编辑（INSERT）模式。运行中也允许进入：提交本来就由
-// alt+s 那侧拦截，若在此处一并禁止，Esc 进 NORMAL 后会把自己关在外面。
+// enterInsertMode returns to edit (INSERT) mode. Allowed during run too: submit already intercepted
+// by alt+s side, if blocked here too, Esc into NORMAL would lock itself out.
 func (m *model) enterInsertMode() tea.Cmd {
 	m.commandMode = false
 	m.commandBuffer = ""
@@ -833,7 +833,7 @@ func (m *model) enterInsertMode() tea.Cmd {
 	return nil
 }
 
-// enterNormalMode 从编辑模式回到 NORMAL 模式（编辑模式下的 Esc）。
+// enterNormalMode returns from edit mode to NORMAL mode (Esc in edit mode).
 func (m *model) enterNormalMode() {
 	m.commandMode = true
 	m.commandBuffer = ""
@@ -843,7 +843,7 @@ func (m *model) enterNormalMode() {
 	m.invalidateFooterCache()
 }
 
-// toggleTimelineFullscreen 打开/关闭时间线全屏视图。
+// toggleTimelineFullscreen opens/closes timeline fullscreen view.
 func (m *model) toggleTimelineFullscreen() {
 	if m.timelineFullscreenMode {
 		m.ExitTimelineFullscreen()
@@ -863,7 +863,7 @@ func (m *model) toggleTimelineFullscreen() {
 	m.invalidateFooterCache()
 }
 
-// toggleHelpDialog 打开帮助对话框；已打开则关闭（"?"、":help"、ctrl+h 共用）。
+// toggleHelpDialog opens help dialog; if already open, closes it ("?", ":help", ctrl+h shared).
 func (m *model) toggleHelpDialog() tea.Cmd {
 	if m.dialogStack == nil {
 		m.dialogStack = components.NewDialogStack()
@@ -910,8 +910,8 @@ func (m *model) handleEditModeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		// 空闲时 Esc 回到 NORMAL 模式，与 vim 一致 —— 这是进入普通模式的
-		// 主路径，之前只有 ctrl+e 一条路，手上是 Esc 的人永远进不去。
+		// Idle Esc returns to NORMAL mode, vim-consistent — this is the main entry path
+		// to normal mode; previously only ctrl+e existed, Esc users could never enter.
 		m.enterNormalMode()
 		return m, nil
 
@@ -965,7 +965,7 @@ func (m *model) handleEditModeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "enter":
 		if item, ok := m.selectedCompletionItem(); ok {
-			// 收尾一律先清补全状态：下面每条分支都会离开补全界面。
+			// Cleanup always clears completion state first: every branch below leaves completion UI.
 			m.skillAutoComplete = false
 			m.skillSuggestions = nil
 			m.skillSuggestionIdx = 0

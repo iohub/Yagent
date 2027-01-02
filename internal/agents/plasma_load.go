@@ -14,46 +14,46 @@ import (
 	"yagent/internal/toolspec"
 )
 
-// 本文件是 P9b 的三件装配，全部围绕**已落盘的生成式 Agent**：
+// This file is the P9b three-piece assembly, all around **persisted generative Agents**:
 //
-//  1. 加载期（§6.5）：Director 构造期把 store 里的 Agent 装进 `metaHandler` + 工具面。
-//     加载期只跑阶段 1–3（`plasma.LoadLink`），不跑阶段 4（token 计数）——§6.1 明写。
-//  2. 升级批准回路（§6.6 / ADR-4）：越权 bundle 的 grade 上限是 provisional，首次委派
-//     必须经 `UserConfirmManager` 明示批准；批准**按 bundle hash** 写进 `meta.json`。
-//  3. 遥测坐标（ADR-6）：`plasmaAgentInfo` 是"这个 delegate 对应哪一份 bundle、什么档位"
-//     的唯一来源，`directorToolRunner.Call` 的汇聚点在写账本时读它。
+//  1. Load phase (§6.5): during Director construction, load store Agents into `metaHandler` + tool surface.
+//     Load phase only runs stages 1–3 (`plasma.LoadLink`), not stage 4 (token counting) — §6.1 states this explicitly.
+//  2. Escalation approval loop (§6.6 / ADR-4): escalated bundle's grade ceiling is provisional, first delegation
+//     must get explicit approval via `UserConfirmManager`; approval written to `meta.json` **by bundle hash**.
+//  3. Telemetry coordinates (ADR-6): `plasmaAgentInfo` is the sole source of "which bundle and what tier this delegate corresponds to",
+//     read by `directorToolRunner.Call` convergence point when writing ledger.
 //
-// 三条设计取向，缺一条都会变成静默缺陷：
-//   - **账目必须看得见**：拒载/省略/超预算各一行日志并点名（坑 43），不是 Debug；
-//   - **批准必须按 hash**：按 name 记会让一次批准被后续所有变异继承（ADR-4 / T7）；
-//   - **运行中不热替换**：`plasmaAgentInfo.Hash` 在加载时固定，一次委派用它到底；
-//     版本变更只在下一轮 Surface 重建（新进程/新 Run 的加载）生效。
+// Three design orientations, missing any becomes a silent defect:
+//   - **Accounts must be visible**: rejection/omission/over-budget each gets a log line with name (gotcha 43), not Debug;
+//   - **Approval must be by hash**: recording by name would let one approval be inherited by all subsequent mutations (ADR-4 / T7);
+//   - **No hot-swap at runtime**: `plasmaAgentInfo.Hash` fixed at load, one delegation uses it to the end;
+//     version changes only take effect on next round Surface rebuild (new process / new Run's load).
 
-// UserConfirmer 是升级批准用的窄接口。`*tools.UserConfirmManager` 天然实现它；
-// 窄接口的理由与 PlasmaGenerator 同：Director 只需要"问一句、拿回答"，
-// 不认识消息总线、request_id 与超时细节。
+// UserConfirmer is the narrow interface for escalation approval. `*tools.UserConfirmManager` naturally implements it;
+// Narrow interface rationale same as PlasmaGenerator: Director only needs "ask once, get answer",
+// doesn't know message bus, request_id, or timeout details.
 type UserConfirmer interface {
 	RequestConfirmation(ctx context.Context, question, options string, extra ...map[string]interface{}) (string, error)
 }
 
-// plasmaAgentInfo 是一个已加载 Agent 的坐标与档位（key = `CustomAgent.Name`）。
+// plasmaAgentInfo is coordinates and tier of a loaded Agent (key = `CustomAgent.Name`).
 //
-// Tools / Palette 是**当前生效**的工具面，不是 bundle 声明的原始清单：未批准时越权工具
-// 已被阶段 2 拒掉（不在 Tools 里）；批准后由 applyEscalation 换成重新复核过的版本。
-// 想"直接读 bundle.tools 装配"就会绕过升级门 —— 那正是 ADR-4 要修的那个洞。
+// Tools / Palette are the **currently effective** tool surface, not bundle's declared raw list: unapproved escalated tools
+// already rejected in stage 2 (not in Tools); after approval, applyEscalation swaps to re-validated version.
+// Trying to "directly read bundle.tools to assemble" would bypass the escalation gate — exactly the hole ADR-4 fixes.
 type plasmaAgentInfo struct {
 	Hash               string
 	Grade              plasma.Grade
 	EscalationRequired bool
 	EscalationApproved bool
-	// AutoDelegate 是按 `[plasma] auto_delegate_min_grade` 当场算出的准入结论。
-	// 它是**派生值**（grade + 批准态），存在这里只为让账目与判据读同一份结论。
+	// AutoDelegate is computed on the spot per `[plasma] auto_delegate_min_grade` for admission conclusion.
+	// It is a **derived value** (grade + approval state), stored here so ledger and criteria read the same conclusion.
 	AutoDelegate bool
 	Tools        []string
 	Palette      toolspec.Effect
 }
 
-// rememberPlasmaAgent 登记一个已加载 Agent 的坐标。plan 必须来自复核（Link/LoadLink）。
+// rememberPlasmaAgent registers coordinates of a loaded Agent. plan must come from validation (Link/LoadLink).
 func (a *DirectorAgent) rememberPlasmaAgent(plan *plasma.LinkPlan, meta plasma.Meta) {
 	if plan == nil || plan.Agent.Name == "" {
 		return
@@ -77,8 +77,8 @@ func (a *DirectorAgent) rememberPlasmaAgent(plan *plasma.LinkPlan, meta plasma.M
 	a.plasmaMu.Unlock()
 }
 
-// plasmaAgentInfoOf 返回某个 Agent 的坐标副本。ok=false 表示它不是 plasma 产物
-// （内建 Agent 或老路径注册的 CustomAgent）—— 调用方必须据此跳过升级门与 bundle 字段。
+// plasmaAgentInfoOf returns a copy of an Agent's coordinates. ok=false means it's not a plasma product
+// (built-in Agent or legacy-registered CustomAgent) — caller must use this to skip escalation gate and bundle fields.
 func (a *DirectorAgent) plasmaAgentInfoOf(name string) (plasmaAgentInfo, bool) {
 	a.plasmaMu.RLock()
 	defer a.plasmaMu.RUnlock()
@@ -95,21 +95,21 @@ func (a *DirectorAgent) storePlasmaAgentInfo(name string, info plasmaAgentInfo) 
 	a.plasmaAgents[name] = info
 }
 
-// loadPlasmaAgents 是加载期的唯一入口（§6.5）。在 Director 构造期调用一次。
+// loadPlasmaAgents is the sole entry point of load phase (§6.5). Called once during Director construction.
 //
-// 顺序即契约：**先**注册进 `metaHandler`（注册表），**再**注册进工具面（Surface.Add，
-// 由 registerCustomAgent 一次做完）。反过来会让"工具面有、注册表没有"的 Agent 在
-// `delegateTo` 里解析不到 —— 那是一次必然失败的委派。
+// Order is contract: **first** register into `metaHandler` (registry), **then** into tool surface (Surface.Add,
+// done in one go by registerCustomAgent). Reverse would make "tool surface has, registry lacks" Agent
+// unresolvable in `delegateTo` — a delegation that will inevitably fail.
 func (a *DirectorAgent) loadPlasmaAgents(max int) (loaded int) {
 	if !config.PlasmaEnabled() {
-		slog.Info("plasma: 加载期跳过（[plasma] enable=false 或 YAGENT_PLASMA=0）")
+		slog.Info("plasma: load phase skipped ([plasma] enable=false or YAGENT_PLASMA=0)")
 		return 0
 	}
 	if a.plasmaStore == nil {
-		// 装配层漏传 store 时**不**回落到 config.PlasmaStoreDir()：那会让单测把用户 home
-		// 里的 Agent 装进来（一次断言就依赖开发机的落盘状态）。这句话就是那条可执行提示。
-		slog.Warn("plasma: 加载期未装配 PlasmaStore，已落盘的 Agent 不会被加载",
-			"修复", "在 internal/app 给 DirectorAgentParams.PlasmaStore 传 plasma.NewStore(config.PlasmaStoreDir())")
+		// When assembly layer omits store, do **not** fall back to config.PlasmaStoreDir(): that would let unit tests
+		// load Agents from user's home (one assertion depending on dev machine's persisted state). This line is that executable hint.
+		slog.Warn("plasma: load phase PlasmaStore not assembled, persisted Agents will not be loaded",
+			"fix", "in internal/app pass plasma.NewStore(config.PlasmaStoreDir()) to DirectorAgentParams.PlasmaStore")
 		return 0
 	}
 	if max <= 0 {
@@ -129,56 +129,56 @@ func (a *DirectorAgent) loadPlasmaAgents(max int) (loaded int) {
 	loaded = len(names)
 	elapsed := time.Since(start)
 
-	// 加载期一行总账：条数、预算、耗时。耗时进日志的理由是 §9.2 的 25ms 预算 ——
-	// 没有这个数字，"加载期是不是阻塞了首帧"只能靠感觉。
-	slog.Info("plasma: 加载期完成", "loaded", loaded, "skipped", len(skipped),
+	// One-line load phase ledger: count, budget, latency. Latency in log because §9.2 has 25ms budget —
+	// without this number, "did load phase block first frame" is only a guess.
+	slog.Info("plasma: load phase complete", "loaded", loaded, "skipped", len(skipped),
 		"omitted", omitted, "budget", max, "load_ms", elapsed.Milliseconds(), "agents", names)
 	if elapsed > plasmaLoadBudget {
-		slog.Warn("plasma: 加载期超出预算（下一阶段应改为首轮惰性加载）",
+		slog.Warn("plasma: load phase over budget (next phase should switch to first-round lazy load)",
 			"load_ms", elapsed.Milliseconds(), "budget_ms", plasmaLoadBudget.Milliseconds())
 	}
 	for _, s := range skipped {
-		// 单项拒载一行，点名 name / hash / 原因（原因里带工具名与诊断码，见 plasma.LoadAll）。
-		slog.Warn("plasma: Agent 拒载", "agent", s.Name, "hash", shortHash(s.Hash),
-			"reason", s.Reason, "修复", "重新生成该 Agent，或删除/回滚 store 里那一份")
+		// One line per rejection, name / hash / reason (reason includes tool name and diagnostic code, see plasma.LoadAll).
+		slog.Warn("plasma: Agent rejected", "agent", s.Name, "hash", shortHash(s.Hash),
+			"reason", s.Reason, "fix", "regenerate that Agent, or delete/rollback that one in store")
 	}
 	if omitted > 0 {
-		// 省略账：少了几个 Agent 而没人说，与"它从来没存在过"无法区分。
-		slog.Warn("plasma: 加载预算截断（其余 Agent 未装载）",
-			"omitted", omitted, "budget", max, "修复", "调大 [plasma] max_loaded_agents，或清理低价值的旧 hash")
+		// Omission ledger: a few Agents missing and no one says, indistinguishable from "it never existed".
+		slog.Warn("plasma: load budget truncated (remaining Agents not loaded)",
+			"omitted", omitted, "budget", max, "fix", "increase [plasma] max_loaded_agents, or clean up low-value old hashes")
 	}
 	return loaded
 }
 
-// plasmaLoadBudget 是 §9.2 的加载延迟预算。超了**不**回滚行为，只留一行可见账目 ——
-// 静默变慢与静默变少一样难查。
+// plasmaLoadBudget is the §9.2 load latency budget. Exceeding does **not** roll back behavior, only leaves one visible ledger line —
+// silent slowdown is as hard to debug as silent reduction.
 const plasmaLoadBudget = 25 * time.Millisecond
 
-// registerLoadedPlasmaAgent 把一份 Loaded 装成一个可委派工具，并登记执行参数与坐标。
+// registerLoadedPlasmaAgent assembles a Loaded into a delegatable tool, and registers execution params and coordinates.
 func (a *DirectorAgent) registerLoadedPlasmaAgent(item plasma.Loaded) bool {
 	if item.Plan == nil {
 		return false
 	}
 	ca := customAgentFromPlan(item.Plan)
 	if !a.registerCustomAgent(ca) {
-		// 同名已注册：不覆盖（bundle 不可变，工具执行器也不能被悄悄换掉）。
-		slog.Warn("plasma: 加载期同名冲突，保留现有注册", "agent", ca.Name, "hash", shortHash(item.Plan.Hash))
+		// Same name already registered: don't overwrite (bundle immutable, tool executor also can't be silently swapped).
+		slog.Warn("plasma: load phase name conflict, keeping existing registration", "agent", ca.Name, "hash", shortHash(item.Plan.Hash))
 		return false
 	}
 	a.setExecutorConfig(ca.Name, item.Plan.Config)
 	a.rememberPlasmaAgent(item.Plan, item.Meta)
 	if item.Plan.EscalationRequired && !item.Plan.EscalationApproved {
-		// 升级门的第一处可见账目：它被装进来了，但能力是残缺的，首次委派要问用户。
-		slog.Info("plasma: 该 Agent 需要升级批准（首次委派会询问用户）",
+		// First visible ledger of escalation gate: it was loaded, but capabilities are partial, first delegation asks user.
+		slog.Info("plasma: this Agent needs escalation approval (first delegation will prompt user)",
 			"agent", ca.Name, "hash", shortHash(item.Plan.Hash), "grade", string(item.Plan.Grade))
 	}
 	return true
 }
 
-// ensureEscalationApproved 是升级门的**唯一**入口：需要批准而尚未批准时，现场问一次用户。
+// ensureEscalationApproved is the **sole** entry point of escalation gate: when approval needed but not yet approved, ask user on the spot.
 //
-// 返回 nil 表示"可以继续装配"。返回 error 表示这次委派必须收尾（不是崩溃）：调用方把
-// 错误文案原样交给模型，模型看到的是"需要用户批准写/shell 能力"，而不是一次匿名失败。
+// Returns nil means "can continue assembling". Returns error means this delegation must wrap up (not crash): caller passes
+// error message verbatim to model, model sees "needs user approval for write/shell capability", not an anonymous failure.
 func (a *DirectorAgent) ensureEscalationApproved(ctx context.Context, name string) error {
 	info, ok := a.plasmaAgentInfoOf(name)
 	if !ok || !info.EscalationRequired || info.EscalationApproved {
@@ -186,19 +186,19 @@ func (a *DirectorAgent) ensureEscalationApproved(ctx context.Context, name strin
 	}
 
 	if a.yoloMode() {
-		// YOLO 照旧绕过询问，但**不写** meta.json：用户批准与策略放行不是一件事，
-		// 把 YOLO 写成"用户批准过"会让下次非 YOLO 运行时静默放行。账本记 escalated=true。
-		slog.Warn("plasma: 升级能力在 YOLO 下放行（未写 meta.json 批准）",
+		// YOLO still bypasses prompt, but does **not** write meta.json: user approval and policy pass-through are different things,
+		// writing YOLO as "user approved" would let next non-YOLO run silently pass. Ledger records escalated=true.
+		slog.Warn("plasma: escalation capability passed in YOLO (no meta.json approval written)",
 			"agent", name, "hash", shortHash(info.Hash))
 		return a.applyEscalation(name, info, false)
 	}
 	if a.userConfirm == nil {
-		return fmt.Errorf("Agent %s 需要用户批准写/shell 能力，但本次运行没有装配用户确认通道；"+
-			"修复：在 internal/app 给 DirectorAgentParams.UserConfirm 传 globalCtx.UserConfirmMgr", name)
+		return fmt.Errorf("Agent %s needs user approval for write/shell capability, but this run has no user confirmation channel assembled; "+
+			"fix: in internal/app pass globalCtx.UserConfirmMgr to DirectorAgentParams.UserConfirm", name)
 	}
 
 	answer, err := a.userConfirm.RequestConfirmation(ctx,
-		fmt.Sprintf("plasma Agent %q 请求写/shell 能力（bundle %s）。批准按 bundle hash 记，新版本需重新批准。",
+		fmt.Sprintf("plasma Agent %q requests write/shell capability (bundle %s). Approval recorded by bundle hash, new version needs re-approval.",
 			name, shortHash(info.Hash)),
 		"yes/no",
 		map[string]interface{}{
@@ -208,61 +208,61 @@ func (a *DirectorAgent) ensureEscalationApproved(ctx context.Context, name strin
 			"reason":      "plasma escalation gate（ADR-4）",
 		})
 	if err != nil {
-		return fmt.Errorf("Agent %s 需要用户批准写/shell 能力，确认通道失败：%w", name, err)
+		return fmt.Errorf("Agent %s needs user approval for write/shell capability, confirmation channel failed: %w", name, err)
 	}
 	if !tools.IsAffirmativeAnswer(answer) {
-		return fmt.Errorf("Agent %s 需要用户批准写/shell 能力（用户未批准：%q）；"+
-			"批准按 bundle hash 记，批准后重新委派即可", name, strings.TrimSpace(answer))
+		return fmt.Errorf("Agent %s needs user approval for write/shell capability (user didn't approve: %q); "+
+			"approval recorded by bundle hash, re-delegate after approval", name, strings.TrimSpace(answer))
 	}
 	if err := a.plasmaStoreFor().ApproveEscalation(name, info.Hash); err != nil {
-		// 写不进 meta.json 就不放行：批准必须可复核、可跨进程复现，
-		// "这次先跑通"会让同一份 bundle 在重启后又变成不可用。
-		return fmt.Errorf("Agent %s 的升级批准写入失败（本次不放行）：%w", name, err)
+		// If can't write meta.json, don't pass: approval must be auditable, cross-process reproducible,
+		// "make it work this time" would make same bundle unavailable again after restart.
+		return fmt.Errorf("Agent %s escalation approval write failed (this time not passed): %w", name, err)
 	}
 	return a.applyEscalation(name, info, true)
 }
 
-// applyEscalation 用**批准位**重新复核同一份 hash，并把生效工具面换成复核结果。
+// applyEscalation re-validates the same hash with **approval bit**, and swaps effective tool surface to re-validation result.
 //
-// 为什么必须重新 Link：未批准时越权工具在阶段 2 就被拒了，`info.Tools` 里根本没有它们；
-// 只把 bool 翻成 true 会让"已批准"变成一个不影响装配的空话。
+// Why must re-Link: unapproved escalated tools rejected in stage 2, not in `info.Tools` at all;
+// just flipping bool to true would make "approved" a hollow word that doesn't affect assembly.
 //
-// 重新读的是 `info.Hash` 而不是 index 的当前值：一次委派保持加载时的版本（"运行中不热替换"）。
-// 版本变更只会在下一轮加载（新进程 / 新一轮 Run 的重建）生效。
+// Re-read uses `info.Hash` not index's current value: one delegation keeps load-time version ("no hot-swap at runtime").
+// Version changes only take effect on next load (new process / next Run's rebuild).
 func (a *DirectorAgent) applyEscalation(name string, info plasmaAgentInfo, metaRecorded bool) error {
 	store := a.plasmaStoreFor()
 	bundle, _, err := store.Load(name, info.Hash)
 	if err != nil {
-		return fmt.Errorf("Agent %s 的升级复核读取失败：%w", name, err)
+		return fmt.Errorf("Agent %s escalation re-validation read failed: %w", name, err)
 	}
 	approved := plasma.EscalationEffects(bundle, plasma.PlasmaPalette)
 	compiler := &plasma.Compiler{Palette: plasma.PlasmaPalette, EscalationApproved: approved}
 	plan, err := compiler.LoadLink(bundle, info.Hash)
 	if err != nil {
-		return fmt.Errorf("Agent %s 的升级复核失败（工具可能在注册表里被改名/删除）：%w", name, err)
+		return fmt.Errorf("Agent %s escalation re-validation failed (tool may have been renamed/deleted in registry): %w", name, err)
 	}
 
 	info.EscalationApproved = true
 	info.Tools = append([]string(nil), plan.Agent.Tools...)
 	info.Palette = plan.Profile.Palette
-	info.Grade = plan.Grade // 批准不改档位：verified 仍要 5b 的行为夹具证据
+	info.Grade = plan.Grade // approval doesn't change grade: verified still needs 5b behavioral fixture evidence
 	info.AutoDelegate = plasma.CanAutoDelegate(plan.Grade, info.EscalationRequired, true,
 		plasma.NormalizeMinGrade(config.GlobalPlasma().AutoDelegateMinGrade))
 	a.storePlasmaAgentInfo(name, info)
 
-	slog.Warn("plasma: 升级已放行", "agent", name, "hash", shortHash(info.Hash),
+	slog.Warn("plasma: escalation passed", "agent", name, "hash", shortHash(info.Hash),
 		"escalation_bits", approved.Names(), "tools", info.Tools,
 		"meta_recorded", metaRecorded, "grade", string(info.Grade), "auto_delegate", info.AutoDelegate)
 	return nil
 }
 
-// yoloMode 读 YOLO 判据。env 可能为 nil（CLI/测试的部分路径），nil 一律按"非 YOLO"处理：
-// 把"没装配"当成"全放行"是最危险的一种默认值。
+// yoloMode reads YOLO criteria. env may be nil (CLI/test partial paths), nil always treated as "non-YOLO":
+// Treating "not assembled" as "all pass" is the most dangerous default.
 func (a *DirectorAgent) yoloMode() bool {
 	return a.env != nil && a.env.FullYoloMode()
 }
 
-// shortHash 把 64 位 hash 截成前 12 位，给日志与用户提示用（全文进 telemetry）。
+// shortHash truncates 64-char hash to first 12 chars, for logs and user prompts (full goes to telemetry).
 func shortHash(h string) string {
 	h = strings.TrimSpace(h)
 	if len(h) <= 12 {
@@ -271,9 +271,9 @@ func shortHash(h string) string {
 	return h[:12]
 }
 
-// clipCatalogLine 按 rune 截断一行目录描述。limit<=0 = 不裁剪（`[plasma]
-// catalog_line_chars` 的显式 0 就是这个意思，与"没写"取默认 120 严格区分）。
-// 返回 (文本, 是否真的截断)：省略账要的是"有几行被截断"，而不是"截了几次"。
+// clipCatalogLine truncates a catalog description line by rune. limit<=0 = no truncate (explicit 0 of `[plasma]
+// catalog_line_chars` means this, strictly distinct from "not written" defaulting to 120).
+// Returns (text, whether actually truncated): omission ledger wants "how many lines truncated", not "how many times truncated".
 func clipCatalogLine(s string, limit int) (string, bool) {
 	s = strings.TrimSpace(s)
 	if limit <= 0 || utf8.RuneCountInString(s) <= limit {

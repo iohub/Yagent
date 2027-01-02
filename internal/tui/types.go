@@ -62,55 +62,55 @@ func (e *ToolEntry) SetCanceled() {
 	e.Status = ToolStatusCanceled
 }
 
-// TimelineKind 表示时间條目目的種類
+// TimelineKind represents the purpose category of a timeline entry.
 type TimelineKind int
 
 const (
-	TimelineKindTool         TimelineKind = iota // 工具調用
-	TimelineKindLLMCall                          // LLM 調用
-	TimelineKindThinking                         // Agent 思考内容
-	TimelineKindContextEvent                     // 上下文事件（壓縮、commit載等）
+	TimelineKindTool         TimelineKind = iota // tool call
+	TimelineKindLLMCall                          // LLM call
+	TimelineKindThinking                         // agent thinking
+	TimelineKindContextEvent                     // context event (compression, commit load, etc.)
 )
 
-// TimelineEntry表示時間線面板中的一個執行條目
+// TimelineEntry represents a single execution entry in the timeline panel.
 type TimelineEntry struct {
-	ID         string           // 工具調用 ID 或合成 ID
-	Kind       TimelineKind     // 條目種類
-	Timestamp  time.Time        // 事件發生時間
-	Status     ToolStatus       // 工具狀態
-	Name       string           // 名稱，如 \"read_file\", \"llm_call\"
-	Detail     string           // 仔細消息（檔案路徑、命令摘要等）
-	Duration   time.Duration    // 執行耗時（完成後設定）
-	IsError    bool             // 是否出錯
-	SubEntries []*TimelineEntry // 連續相同類型工具調用的子條目
-	// Agent 是产出这条的 Agent（事件 From）。空 = 该条来自不报身份的旧路径。
+	ID         string           // tool call ID or synthetic ID
+	Kind       TimelineKind     // entry kind
+	Timestamp  time.Time        // event timestamp
+	Status     ToolStatus       // tool status
+	Name       string           // name, e.g. "read_file", "llm_call"
+	Detail     string           // detail message (file path, command summary, etc.)
+	Duration   time.Duration    // execution duration (set on completion)
+	IsError    bool             // whether errored
+	SubEntries []*TimelineEntry // sub-entries for consecutive same-type tool calls
+	// Agent is the Agent that produced this entry (event From). Empty = entry from legacy path that does not report identity.
 	Agent string
-	// DelegationID 是这一条所属那轮委派的 tool_call_id（delegate_* 自己的 ID）。
-	// Director 自己的调用与委派条目本身都是空；子 Agent 的每一条都非空，
-	// 于是"这一轮里发生了什么"只能靠它归组 —— 子 Agent 的正文不进 Director 的记忆。
+	// DelegationID is the tool_call_id of the delegation round this entry belongs to (delegate_* own ID).
+	// Director's own calls and the delegation entry itself are empty; every sub-agent entry is non-empty,
+	// so "what happened in this round" can only be grouped by this — sub-agent body does not enter Director's memory.
 	DelegationID string
-	// ProgressBytes 是「模型正在生成长工具参数」的累计字节数
-	// （status_update + phase=tool_args）。只在 running 的 LLMCall 条目上非零；
-	// 渲染期据此追加「生成参数 128KB · 12.3s」——耗时也取渲染期时间，不落字段。
+	// ProgressBytes is the cumulative byte count of "model generating long tool arguments"
+	// (status_update + phase=tool_args). Non-zero only on running LLMCall entries;
+	// rendering appends "generating args 128KB · 12.3s" — duration also taken at render time, not stored.
 	ProgressBytes int
-	// ProgressPhase 是这条 running 条目收到的进度 phase
-	// （llm.ToolArgsProgressPhase / llm.DelegateQueueProgressPhase /
-	// llm.DelegateRunningProgressPhase）。渲染期由 formatTimelineProgress 据此选文案：
-	// 委派排队显示「等待委派槽 <耗时>」、委派在跑显示「委派执行中 agent=… 已运行 …」；
-	// 耗时一律取渲染期时间（100ms tick 免费刷新），不落字段 —— 委派执行那一支用
-	// ProgressSince 当起算点（拿到并发槽那一刻），心跳带的 running_ms 会把它校回真实值。
+	// ProgressPhase is the progress phase received by this running entry
+	// (llm.ToolArgsProgressPhase / llm.DelegateQueueProgressPhase /
+	// llm.DelegateRunningProgressPhase). Rendering uses formatTimelineProgress to pick copy:
+	// delegation queue shows "waiting for delegation slot <duration>", delegation running shows "delegation running agent=… elapsed …";
+	// duration always taken at render time (100ms tick free refresh), not stored — delegation execution side uses
+	// ProgressSince as start point (moment slot acquired), heartbeat's running_ms corrects it to real value.
 	ProgressPhase string
-	// ProgressAgent 是委派执行进度（delegate_running / delegate_started）的目标 Agent 名：
-	// 时间线上那条工具行的 Agent 永远是 director，要显示「委派执行中 agent=devops」
-	// 只能靠 payload 这一份。
+	// ProgressAgent is the target Agent name in delegation progress (delegate_running / delegate_started):
+	// timeline tool row's Agent is always director; to show "delegation running agent=devops"
+	// can only rely on this payload field.
 	ProgressAgent string
-	// ProgressSince 是「委派执行中」的起算时刻（拿到并发槽那一刻）。零值 = 没有起算点，
-	// 此时渲染不显示「已运行 …」（而不是拿零时间去算出一个 5 万分钟的假耗时）。
+	// ProgressSince is the start time of "delegation running" (moment slot acquired). Zero = no start point,
+	// then rendering does not show "elapsed …" (instead of computing a fake 50,000-minute duration from zero time).
 	ProgressSince time.Time
 }
 
-// IsMergeableTool判定該工具是否可以被合併到前一條同類條目中。
-// 目前只合併 read_file, list_dir, search_by_regex 這三類檔案操作工具。
+// IsMergeableTool determines whether the tool can be merged into the previous same-type entry.
+// Currently only merges read_file, list_dir, search_by_regex — three categories of file operation tools.
 func IsMergeableTool(name string) bool {
 	switch name {
 	case "read_file", "list_dir", "search_by_regex", "semantic_search":
@@ -119,16 +119,16 @@ func IsMergeableTool(name string) bool {
 	return false
 }
 
-// MergedCount返回合併組的總條目數（自身 + 所有子條目）。
-// 如果沒有子條目，返回 1。
+// MergedCount returns the total entry count of the merge group (self + all sub-entries).
+// If no sub-entries, returns 1.
 func (e *TimelineEntry) MergedCount() int {
 	return 1 + len(e.SubEntries)
 }
 
-// EffectiveStatus返回合併組的有效狀態。
-// 如果沒有子條目，返回自身狀態。
-// 如果有子條目：任一子條目為 Running 則整體 Running；
-// 任一為 Error 則整體 Error；全部 Success 則整體 Success。
+// EffectiveStatus returns the effective status of the merge group.
+// If no sub-entries, returns own status.
+// If there are sub-entries: any sub-entry Running means overall Running;
+// any Error means overall Error; all Success means overall Success.
 func (e *TimelineEntry) EffectiveStatus() ToolStatus {
 	if len(e.SubEntries) == 0 {
 		return e.Status
@@ -160,26 +160,26 @@ func (e *TimelineEntry) EffectiveStatus() ToolStatus {
 	return e.Status
 }
 
-// ThinklinkEntry 表示 thinklink 全屏视图中的条目
-// （用户原始输入 / 各 Agent 的 Thought & Plan 块）。
+// ThinklinkEntry represents an entry in the thinklink full-screen view
+// (user raw input / each Agent's Thought & Plan blocks).
 type ThinklinkEntry struct {
-	ID        string    // 条目唯一标识（后端 thinklink.Store 生成）
-	Kind      string    // "user_input" 或 "thought_plan"
-	Agent     string    // 产出该条目的 Agent（"Director" / "Coding-Agent" / "Browser-Agent"…）；旧 rollout 恢复时为空
-	Content   string    // 用户原始输入 或 Thought & Plan 块原文
-	Timestamp time.Time // 记录时间
-	Step      int       // 记录发生时该 Agent 的步数（无则为 0）
-	// RolloutOrdinal 是这条 entry 在其来源 rollout 文件里是第几条 thinklink_entry（0-based）——
-	// fork（全屏按 b）靠它定位切点行，memory.ReadRolloutMemoryToThinklink 停在同一行上。
-	// 只有 /resume 从 RolloutInfo.ThinklinkEntries 转换出来的条目带有效值（= 该条的下标）；
-	// 实时事件与从消息块重建的条目一律 -1。
+	ID        string    // unique entry ID (generated by backend thinklink.Store)
+	Kind      string    // "user_input" or "thought_plan"
+	Agent     string    // Agent that produced this entry ("Director" / "Coding-Agent" / "Browser-Agent"…); empty for legacy rollout restore
+	Content   string    // user raw input or Thought & Plan block raw text
+	Timestamp time.Time // record timestamp
+	Step      int       // step count of that Agent when recorded (0 if none)
+	// RolloutOrdinal is the index of this entry in its source rollout file (0-based) —
+	// fork (fullscreen press b) uses it to locate the cut line, memory.ReadRolloutMemoryToThinklink stops at same line.
+	// Only /resume entries converted from RolloutInfo.ThinklinkEntries carry valid values (= this entry's index);
+	// real-time events and entries rebuilt from message blocks are all -1.
 	RolloutOrdinal int
-	// MemCut 是「按内存快照切」的 fork 切点：源 memory 快照的前 MemCut 条消息即该节点之前的
-	// 上下文（>0 才有效；0 = 没有内存切点，如实时事件与 /resume 的 rollout 条目）。
-	// 只有 applyRestoredMemory 从消息块重建的条目带值（:hist 载入的会话没有 rollout 文件，
-	// 只能按消息边界切）：
-	//   - user_input：该 human 消息下标 + 1（含这条用户输入自己）；
-	//   - thought_plan：该 assistant 消息下标（不含这条 assistant 消息，与真实落盘序
-	//     thinklink_entry 先于同 step 的 assistant response_item 一致）。
+	// MemCut is the "cut by memory snapshot" fork cut point: first MemCut messages of source memory snapshot are the context before that node
+	// (>0 only valid; 0 = no memory cut point, e.g. real-time events and /resume rollout entries).
+	// Only entries rebuilt from message blocks by applyRestoredMemory carry values (:hist loaded sessions have no rollout file,
+	// can only cut at message boundaries):
+	//   - user_input: that human message index + 1 (including this user input itself);
+	//   - thought_plan: that assistant message index (excluding this assistant message, consistent with actual persisted sequence
+	//     thinklink_entry precedes assistant response_item of same step).
 	MemCut int
 }
