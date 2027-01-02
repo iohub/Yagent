@@ -205,19 +205,6 @@ Details: [docs/ptc-design.md](docs/ptc-design.md).
 - **Git checkpoints** — snapshot and roll back per coding sub-task.
 - **Forced delegation** — the Director cannot write files, and repository exploration goes through the Repo-Agent. Replying without delegating triggers a reminder, up to three times.
 
-## 🛡️ Guardrails, Recovery and Durability
-
-| Concern | How Yagent Handles It |
-|---------|-----------------------|
-| **Blast radius** | `WorkspaceGuard`: writing tools and `run_bash` must land inside the workspace; anything reaching outside needs authorization (persisted per session/project). `run_bash` carries **no command blacklist** — it combines the model's own `is_dangerous` flag with a check that any absolute path token pointing outside the workspace asks first. |
-| **Human in the loop** | `ask_user_for_help` with confirm / select / input — blocking authorization travels on a **critical bypass queue** that is never dropped, matched by `request_id`. |
-| **Escalation for autonomy** | `-y / --yolo` approves in-workspace operations; `-Y / --full-yolo` also removes `ask_user_for_help` entirely for unattended runs. |
-| **Steering mid-run** | Text submitted in the TUI input while a task is running is not swallowed — it enters the **steering mailbox** on the task ctx and is injected as a user message at the next step boundary (and mid-stream), ≤8000 runes per message. Over HTTP: `POST /api/steer_task`. Nothing is cancelled or restarted. |
-| **Pause / continue** | `:pause` / `:continue` in the TUI, or `POST /api/pause_task` / `POST /api/continue_task`. Pause is a gate at step boundaries, not a context cancellation, so continuing resumes exactly where it stopped. |
-| **LLM flakiness** | Exponential retry (≤30s) per step → weighted provider fallback → circuit breaker with reset timeout. |
-| **Stalled work** | **Activity-aware timeouts** instead of a fixed deadline: heartbeats from each running tool distinguish an idle agent from a slow one (the idle timeout is derived from `[llm] timeout` as `max(10m, timeout + 5m)`, plus `delegate_total_timeout`), and cancellation propagates into sub-agents. |
-| **Lost session** | **Synchronous rollout JSONL** is the source of truth: `/resume` rebuilds conversation memory (repairing tool-call pairing), thinklink entries, per-agent token totals, compression history, model & context window, and re-adopts the blackboard. Interrupted runs raise a dialog listing unfinished plan items and dangling tool calls, and offer to continue. When replay cannot be trusted (a delegation's rollout is missing or malformed) the fallback is an explicit **degraded handoff** — `status = degraded` carrying the reasons — never a silent error. |
-| **Size bombs** | 500 MB read cap, 1500 lines / 50 KB per `read_file`, `list_dir` capped at 200 entries, 10 MB shell output, tool-result budgets, artifact offloading for oversized deliverables. |
 
 ---
 

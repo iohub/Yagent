@@ -167,17 +167,6 @@ check_agents_md_size / check_test_hygiene — AGENTS.md 体积棘轮（防本文
 - **"两份同形实现"必须各自有输入进聚合测试**（如 `agents.classifyStop` 与 `director.StopKindOf`）：加词表值时**先给聚合测试喂一个新输入**，再让两边实现去追它，否则只有一边漂走时测试是绿的。Director 是**门面 + 子包**；`toolbatch` 是无业务依赖的叶子包，不要往里加业务。
 ### 9.3 新增一个工具
 ① `internal/tools/` 实现执行器 → ② `internal/toolspec/schemas.json` 加 name/description/JSON Schema → ③ 实现旁 `toolspec.MustRegister(Spec{Effect, Frequency, Mutates, Serial, NeedsAuth, PathParams, Trunc, Display, Brief, Build})`（并发/授权/截断/展示**全部派生**）→ ④ 让它进某个画像的工具面（优先靠能力标签自动匹配；只有委派类工具才写 `Audience`），**先看清 diff** 再 `-update` golden → ⑤ 需要 LLM 的工具用 `client.GetToolEngine("<name>")` + `[llm.tools] <name>` → ⑥ 补 `internal/tools/*_test.go`，涉及循环则补 `agents` 的执行循环测试。**MCP 外部工具走另一条通道**（运行期构造 Spec、不进 schemas.json / 全局注册表 / golden），判据见 §5.3。
-## 10. Director 行为准则
-
-1. **禁止幻觉** — 不编造文件名/函数名/代码；不确定就委派 Repo。
-2. **编码分离** — 不向用户输出代码块，所有修改经 `delegate_coding`。
-3. **逐步执行** — 一次委派一个子任务，验证后再继续。
-4. **强制委派** — 仓库探索走 `delegate_repo`；文件写走 Coding；Director 自己只用只读工具。
-5. **禁止长驻进程** — 用 `go build` / 测试验证，不起 dev server。
-6. **并行执行** — 只读工具与独立只读委派可以并行（由 `toolbatch` 调度）。
-7. **思考先于行动** — 每次工具调用前给出 `<thought>` 块。
-
-`<thought>` 格式契约（`internal/thinklink/thoughtplan.go`）：定界符字面成对、每轮恰好一个块、置于工具调用之前；`goal`/`step`/`reason`/`plan` 是固定小写 key 各占一行（`current goal`/`reasoning` 等别名会被归一）；`Validate()` 要求 `goal` 与 `reason` 非空且**至多一条** `[>]`；状态标记 `[x]` / `[>]` / `[ ]`。字段**值**用 `[agent] lang` 的语言书写，key、标记、标签保持英文。该块同时是 TUI thinklink 面板的内容与 ultimate 压缩的重建原料；**解析失败不报错、只静默丢失**，所以格式必须严格遵守。目前 Director、Coding、Browser 的 prompt 强制该格式；Repo/Chat/DevOps 未要求。
 
 <!-- CODESEEK_INJECTION -->
 # Code exploration: use CodeSeek MCP tools first

@@ -203,20 +203,6 @@ Provider 选择是**三级覆盖：工具 → Agent → 全局**，所以可以�
 - **git 快照**——每个编码子任务可快照、可回滚。
 - **强制委派**——Director 不能写文件，仓库探索必须走 Repo-Agent；不委派就作答会被提醒，最多三次。
 
-## 🛡️ 安全护栏、容错与可恢复
-
-| 关注点 | Yagent 的做法 |
-|--------|----------------|
-| **爆炸半径** | `WorkspaceGuard`：写类工具与 `run_bash` 的路径必须落在工作区内，指向外部必须授权（按 session / 项目持久化）。`run_bash` **没有命令黑名单**——它把模型自报的 `is_dangerous` 与「任何指向工作区外的绝对路径 token 都要先问」这两条叠在一起用。 |
-| **人在回路** | `ask_user_for_help` 支持 confirm / select / input 三种交互；阻塞式授权走**关键旁路队列**，永不丢弃，按 `request_id` 配对。 |
-| **自治程度可调** | `-y / --yolo` 自动批准工作区内操作；`-Y / --full-yolo` 连 `ask_user_for_help` 一起移除，适合完全无人值守。 |
-| **运行中转向** | 任务运行期间在 TUI 输入框提交的话不会被吞掉——它进入挂在任务 ctx 上的 **steering 邮箱**，在下一个 step 边界（以及流式生成中途）被注入成一条 user 消息，单条上限 8000 rune。HTTP 侧是 `POST /api/steer_task`。既不取消也不重开。 |
-| **暂停 / 继续** | TUI 的 `:pause` / `:continue`，或 `POST /api/pause_task` / `POST /api/continue_task`。暂停是 step 边界上的闸门而不是取消 ctx，所以继续时在原地接着跑。 |
-| **LLM 抖动** | 每步指数退避重试（≤30s）→ 带权重的 provider 故障转移 → 熔断器 + 复位超时。 |
-| **任务卡死** | 用**活动感知超时**替代固定 deadline：每个在跑的工具发心跳，区分「闲着」和「很慢」（空闲超时由 `[llm] timeout` 推导 `max(10m, timeout + 5m)`，另有 `delegate_total_timeout`），取消信号会传播进子 Agent。 |
-| **会话丢失** | **同步写入的 rollout JSONL 是事实来源**：`/resume` 重建会话记忆（并修复工具调用配对）、thinklink 条目、各 Agent token 统计、压缩历史、模型与上下文窗口，并重新接管便签板。被打断的任务会弹窗列出未完成的 plan 项与悬空的工具调用，并询问是否续跑。当重放不可信（某次委派的 rollout 缺失或损坏）时，兜底是一张显式的 **degraded handoff**——`status = degraded` 并带上判据，绝不静默报错。 |
-| **体积炸弹** | 读取上限 500 MB、单次 `read_file` 1500 行 / 50 KB、`list_dir` 单次 200 条、shell 输出 10 MB、工具结果预算、超大交付物落盘卸载。 |
-
 ---
 
 ## 🖥️ 终端 UI
