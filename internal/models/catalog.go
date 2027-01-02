@@ -1,10 +1,10 @@
-// Package models 提供模型元数据目录（上下文窗口上限与基准成绩）。
+// Package models provides the model metadata catalog (context window limits and benchmark scores).
 //
-// 目录有两个来源：默认是内嵌的 dist/data/models.json（由 main 包通过 Load 注入，
-// embed.FS 只能声明在仓库根包）；本地存在 ~/.yagent/models.json（按周自动更新
-// 下载得到，见 autoupdate.go）时优先用 LoadFile 加载它。之后任意包可用
-// ContextWindow 按模型名查询上下文窗口上限，用于推导上下文压缩阈值与 TUI
-// 上下文用量进度条。未注入或模型未收录时查询返回 0，调用方据此回退到各自的默认值。
+// The catalog has two sources: the default is the embedded dist/data/models.json (injected by the main package via Load,
+// embed.FS can only be declared in the repo root); when a local ~/.yagent/models.json exists (updated weekly
+// via autoupdate.go), LoadFile is used to load it with priority. Any package can then use
+// ContextWindow to query the context window limit by model name, used to derive the context compression threshold and the TUI
+// context usage progress bar. If not injected or the model is not in the catalog, the query returns 0, and callers fall back to their own defaults.
 package models
 
 import (
@@ -19,21 +19,21 @@ import (
 	"sync"
 )
 
-// CatalogPath 是模型目录在注入的 fs.FS 中的路径。
+// CatalogPath is the path of the model catalog within the injected fs.FS.
 const CatalogPath = "dist/data/models.json"
 
-// fuzzyMinSimilarity 模糊匹配的最低相似度（0~1），低于此值视为目录未收录。
-// 0.6 可覆盖 "Qwen3.8-27B-GSQ-RCO" → "alibaba/qwen3.8-27b"（0.600）这类
-// 带厂商后缀的私有部署名，同时把无关字符串（实测 ≤0.45）挡在外面。
+// fuzzyMinSimilarity is the minimum similarity for fuzzy matching (0~1); below this value the model is considered not in the catalog.
+// 0.6 covers cases like "Qwen3.8-27B-GSQ-RCO" → "alibaba/qwen3.8-27b" (0.600),
+// i.e., private deployment names with vendor suffixes, while keeping unrelated strings (measured ≤0.45) out.
 const fuzzyMinSimilarity = 0.6
 
-// benchmark 是目录中单条基准成绩，score 兼容整数与浮点（如 18 与 86.6）。
+// benchmark is a single benchmark score in the catalog; score accepts both integers and floats (e.g., 18 and 86.6).
 type benchmark struct {
 	Name  string  `json:"name"`
 	Score float64 `json:"score"`
 }
 
-// entry 只解析目录中用得到的字段，其余（description/modalities/weights 等）忽略。
+// entry parses only the fields used from the catalog; the rest (description/modalities/weights etc.) are ignored.
 type entry struct {
 	Limit struct {
 		Context int `json:"context"`
@@ -41,28 +41,28 @@ type entry struct {
 	Benchmarks []benchmark `json:"benchmarks"`
 }
 
-// fuzzyItem 是模糊匹配索引项，按 id 字典序排列以保证并列时取舍确定。
+// fuzzyItem is a fuzzy match index entry, sorted by id lexicographically to ensure deterministic selection when tied.
 type fuzzyItem struct {
-	id   string // 完整 id（"org/model"，小写），用于日志
-	norm string // 归一化裸名（仅保留 a-z0-9）
+	id   string // full id ("org/model", lowercase), for logging
+	norm string // normalized bare name (a-z0-9 only)
 	ctx  int
 }
 
 var (
 	mu sync.RWMutex
-	// byID 以完整 id（"org/model"，小写）为键。
+	// byID uses the full id ("org/model", lowercase) as the key.
 	byID map[string]entry
-	// byBare 以去掉 org 前缀的裸模型名（小写）为键，
-	// 供配置里只写模型名（如 "qwen3-coder-plus"）、或 org 与目录不一致
-	// （如 "deepseek-ai/DeepSeek-V4-Flash" vs "deepseek/deepseek-v4-flash"）时匹配。
+	// byBare uses the bare model name without the org prefix (lowercase) as the key,
+	// for when the config only specifies the model name (e.g., "qwen3-coder-plus"), or when the org differs from the catalog
+	// (e.g., "deepseek-ai/DeepSeek-V4-Flash" vs "deepseek/deepseek-v4-flash") for matching.
 	byBare map[string]entry
-	// fuzzyIdx 供前两者都未命中时做相似度匹配。
+	// fuzzyIdx is used for similarity matching when both of the above miss.
 	fuzzyIdx []fuzzyItem
-	// fuzzyLogged 记录已告警过的查询名，避免每步重复输出。
+	// fuzzyLogged records queries that have already been warned, to avoid repeated output on every step.
 	fuzzyLogged sync.Map
 )
 
-// Load 从 fsys 读取内嵌目录 CatalogPath 并重建索引，可重复调用（后一次覆盖前一次）。
+// Load reads the embedded catalog at CatalogPath from fsys and rebuilds the index; repeatable (later calls override earlier ones).
 func Load(fsys fs.FS) error {
 	data, err := fs.ReadFile(fsys, CatalogPath)
 	if err != nil {
@@ -74,9 +74,9 @@ func Load(fsys fs.FS) error {
 	return nil
 }
 
-// LoadFile 从本地文件（通常是 ~/.yagent/models.json）读取目录并重建索引，
-// 可重复调用（后一次覆盖前一次）。读失败用 %w 包装，errors.Is(err, fs.ErrNotExist)
-// 可判断"本地没有副本"，调用方据此回退内嵌目录。
+// LoadFile reads the catalog from a local file (typically ~/.yagent/models.json) and rebuilds the index,
+// repeatable (later calls override earlier ones). Read failures are wrapped with %w; errors.Is(err, fs.ErrNotExist)
+// can be used to determine "no local copy", allowing the caller to fall back to the embedded catalog.
 func LoadFile(path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -88,9 +88,9 @@ func LoadFile(path string) error {
 	return nil
 }
 
-// ValidateBytes 只解析校验目录内容、不修改全局索引：能解码成对象且至少有一个
-// 有效条目才算有效（空对象 {} 与 JSON null 视为无效）。自动更新在写盘前用它
-// 把关，避免把一份坏目录覆盖到已有文件上。
+// ValidateBytes only parses and validates the catalog content without modifying the global index: it must decode to an object with at least one
+// valid entry to be considered valid (empty object {} and JSON null are treated as invalid). Auto-update uses it before writing to disk
+// as a gatekeeper, to avoid overwriting an existing file with a bad catalog.
 func ValidateBytes(data []byte) error {
 	idx, err := parseIndex(data)
 	if err != nil {
@@ -102,7 +102,7 @@ func ValidateBytes(data []byte) error {
 	return nil
 }
 
-// loadBytes 是"字节 → 索引"的内核：解析后整体替换全局索引（Load 与 LoadFile 共用）。
+// loadBytes is the "bytes → index" core: after parsing, it atomically replaces the global index (shared by Load and LoadFile).
 func loadBytes(data []byte) error {
 	idx, err := parseIndex(data)
 	if err != nil {
@@ -115,14 +115,14 @@ func loadBytes(data []byte) error {
 	return nil
 }
 
-// index 是一次解析的产物：三张索引表，等待整体替换进包级变量。
+// index is the product of one parse: three index tables, waiting to be atomically swapped into package-level variables.
 type index struct {
 	byID   map[string]entry
 	byBare map[string]entry
 	fuzzy  []fuzzyItem
 }
 
-// parseIndex 把目录字节解析成索引（纯函数，不碰全局状态）。
+// parseIndex parses the catalog bytes into an index (pure function, no global state touched).
 func parseIndex(data []byte) (*index, error) {
 	var raw map[string]entry
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -135,8 +135,8 @@ func parseIndex(data []byte) (*index, error) {
 			items = append(items, catalogItem{id: lower, e: e})
 		}
 	}
-	// 按 id 排序后再建索引：裸名冲突时字典序最小者胜出，
-	// 使查询结果与 map 遍历顺序无关。
+	// Build the index after sorting by id: when bare names conflict, the lexicographically smallest wins,
+	// making query results independent of map iteration order.
 	sort.Slice(items, func(i, j int) bool { return items[i].id < items[j].id })
 
 	idx := &index{
@@ -155,15 +155,15 @@ func parseIndex(data []byte) (*index, error) {
 	return idx, nil
 }
 
-// ContextWindow 返回模型的上下文窗口上限（token），匹配顺序：
+// ContextWindow returns the model's context window limit (tokens), with the following match order:
 //
-//  1. 完整 id（"org/model"）；
-//  2. 去掉 org 前缀的裸模型名；
-//  3. 归一化（小写、丢弃 a-z0-9 以外字符）后的相似度匹配，取最相似且不低于
-//     fuzzyMinSimilarity 的条目。
+//  1. Full id ("org/model");
+//  2. Bare model name without the org prefix;
+//  3. Similarity match after normalization (lowercase, drop non a-z0-9 chars), taking the most similar entry not below
+//     fuzzyMinSimilarity.
 //
-// 三步均大小写不敏感；目录未加载、模型未收录或该条目无上下文数据
-// （如 embedding 模型）时返回 0。
+// All three steps are case-insensitive; returns 0 if the catalog is not loaded, the model is not in the catalog, or the entry has no context data
+// (e.g., embedding models).
 func ContextWindow(model string) int {
 	key := strings.ToLower(strings.TrimSpace(model))
 	if key == "" {
@@ -181,17 +181,17 @@ func ContextWindow(model string) int {
 		return e.Limit.Context
 	}
 	if item, score, ok := fuzzyLookup(bare); ok {
-		// 相似度匹配可能选错模型（如 "gpt-5.4-turbo" 命中 "openai/gpt-4-turbo"），
-		// 首次命中时留一条线索便于排查阈值来源。
+		// Similarity matching may pick the wrong model (e.g., "gpt-5.4-turbo" matching "openai/gpt-4-turbo"),
+		// log a clue on first hit to help trace the threshold source.
 		warnFuzzyOnce(key, item.id, score)
 		return item.ctx
 	}
 	return 0
 }
 
-// resolveEntry 按 ContextWindow 相同的三级顺序（完整 id → 裸名 → 模糊）解析出
-// 目录条目，供 Benchmarks 等需要完整字段的调用方复用。模糊命中不额外告警
-// （告警只在 ContextWindow 路径触发一次即可）。
+// resolveEntry resolves the catalog entry using the same three-tier order as ContextWindow (full id → bare name → fuzzy),
+// for reuse by callers like Benchmarks that need the full fields. Fuzzy hits do not emit extra warnings
+// (the warning fires only once on the ContextWindow path).
 func resolveEntry(model string) (entry, bool) {
 	key := strings.ToLower(strings.TrimSpace(model))
 	if key == "" {
@@ -214,8 +214,8 @@ func resolveEntry(model string) (entry, bool) {
 	return entry{}, false
 }
 
-// Benchmarks 返回模型的基准成绩（name → score），未收录或无基准数据时返回空 map。
-// 同名基准出现多次时取最高分。
+// Benchmarks returns the model's benchmark scores (name → score); returns an empty map if not in the catalog or no benchmark data.
+// When the same benchmark appears multiple times, the highest score is taken.
 func Benchmarks(model string) map[string]float64 {
 	e, ok := resolveEntry(model)
 	if !ok || len(e.Benchmarks) == 0 {
@@ -234,9 +234,9 @@ func Benchmarks(model string) map[string]float64 {
 	return out
 }
 
-// fuzzyLookup 在归一化裸名上做 Levenshtein 相似度匹配，返回最优且不低于
-// fuzzyMinSimilarity 的条目。索引已按 id 排序且仅在严格更优时替换，
-// 因此相似度并列时固定取 id 字典序更小者。
+// fuzzyLookup performs Levenshtein similarity matching on normalized bare names, returning the best match not below
+// fuzzyMinSimilarity. The index is sorted by id and only replaced on strictly better scores,
+// so ties in similarity deterministically pick the lexicographically smaller id.
 func fuzzyLookup(bare string) (fuzzyItem, float64, bool) {
 	query := normalize(bare)
 	if query == "" || len(fuzzyIdx) == 0 {
@@ -266,7 +266,7 @@ func warnFuzzyOnce(query, matchedID string, score float64) {
 		"similarity", math.Round(score*1000)/1000)
 }
 
-// similarity 返回两个归一化字符串的相似度：1 - Levenshtein 距离 / 较长串长度。
+// similarity returns the similarity of two normalized strings: 1 - Levenshtein distance / longer string length.
 func similarity(a, b string) float64 {
 	if a == b {
 		return 1
@@ -278,7 +278,7 @@ func similarity(a, b string) float64 {
 	return 1 - float64(levenshtein(a, b))/float64(longer)
 }
 
-// levenshtein 计算编辑距离，单行滚动数组实现。
+// levenshtein computes the edit distance using a single-row rolling array.
 func levenshtein(a, b string) int {
 	prev := make([]int, len(b)+1)
 	cur := make([]int, len(b)+1)
@@ -299,8 +299,8 @@ func levenshtein(a, b string) int {
 	return prev[len(b)]
 }
 
-// normalize 丢弃 a-z0-9 以外的字符并转小写，
-// 使 "claude-sonnet-4.5" 与目录中的 "claude-sonnet-4-5" 可直接对齐。
+// normalize drops characters outside a-z0-9 and lowercases,
+// so "claude-sonnet-4.5" aligns with "claude-sonnet-4-5" in the catalog.
 func normalize(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -312,13 +312,13 @@ func normalize(s string) string {
 	return b.String()
 }
 
-// catalogItem 是建索引时的中间结构，id 已归一化为小写。
+// catalogItem is an intermediate struct for building the index, with id already normalized to lowercase.
 type catalogItem struct {
 	id string
 	e  entry
 }
 
-// bareName 去掉 "org/" 前缀，入参需已小写。
+// bareName strips the "org/" prefix; input must already be lowercase.
 func bareName(lowerID string) string {
 	if i := strings.LastIndexByte(lowerID, '/'); i >= 0 {
 		return lowerID[i+1:]
