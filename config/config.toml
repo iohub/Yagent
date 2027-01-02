@@ -12,12 +12,12 @@
 
 # ── [llm] ──────────────────────────────────────────────────────────────────
 [llm]
-use_provider = "aliyun"          # 生效 provider（工具 → Agent → 全局，这里是最后一级）
-timeout = "10m"                  # 单次 LLM 调用预算
-max_retries = 5                  # 单次调用的重试次数
-max_in_flight_requests = 8       # 同时在飞的 provider 调用上限；0 = 不限
-stream_idle_timeout = "90s"      # 流内静默看门狗（<1s 视为写错单位，按未配置处理）
-task_timeout = "30m"             # 单任务总预算（HTTP / TUI 执行入口共用）
+use_provider = "aliyun"          # Effective provider, resolved tool -> agent -> global (lowest tier)
+timeout = "10m"                  # Budget for a single LLM call
+max_retries = 5                  # Retry attempts per single call
+max_in_flight_requests = 8       # Cap on concurrent in-flight provider calls; 0 = unlimited
+stream_idle_timeout = "90s"      # In-stream silence watchdog (<1s is taken as a unit typo and ignored)
+task_timeout = "30m"             # Total budget for one task (shared by the HTTP and TUI entry points)
 
 # A provider is just base_url + api_key, so any OpenAI-compatible endpoint works.
 # There is no vendor-specific client here — "Bedrock" included.
@@ -86,17 +86,17 @@ baselines = { director = "high" }
 
 # ── Built-in codeseek MCP server ──────────────────────────────────────────
 [llm.codeseek]
-binary_path = ""                 # "" = 自动探测（内嵌二进制 / PATH）
+binary_path = ""                 # "" = auto-detect (embedded binary, then PATH)
 
 # ── [agent] ───────────────────────────────────────────────────────────────
 [agent]
 yolo_mode = "off"                   # off | workspace | full
-lang = ""                           # "" = 不注入语言指令
-tool_result_max_tokens = 4000        # 单条工具结果的写入侧预算；0 = 不设预算
-max_parallel_readonly_tools = 4      # 只读工具并发上限；1 = 全串行
-max_parallel_delegations = 2         # 并行委派上限
-delegate_total_timeout = "20m"       # 一次委派的总时长上限
-meta_retry_count = 5                 # Meta 非法 JSON 重试 + plasma 编译重生成
+lang = ""                           # "" = inject no language instruction
+tool_result_max_tokens = 4000        # Write-side budget for a single tool result; 0 = no budget
+max_parallel_readonly_tools = 4      # Concurrency cap for read-only tools; 1 = fully serial
+max_parallel_delegations = 2         # Cap on parallel delegations
+delegate_total_timeout = "20m"       # Wall-clock cap for one delegation
+meta_retry_count = 5                 # Retries for malformed Meta JSON plus plasma compile regeneration
 
 # Max steps per agent.  Unwritten agents take the built-in default.
 [agent.max_steps]
@@ -108,24 +108,24 @@ devops = 50
 browser = 200
 
 # ── [tools.*] ─────────────────────────────────────────────────────────────
-# deferred tool schema:冷工具默认只带一行摘要，用 load_tool 取完整声明。
+# Deferred tool schema: cold tools carry a one-line summary only; load_tool fetches the full declaration.
 [tools.deferred]
 enable = true
-budget_tokens = 2500             # 每步工具声明预算；0 = 取默认
+budget_tokens = 2500             # Per-step tool declaration budget; 0 = use the default
 
-# Python 策略脚本（ptc_* 工具）的总开关。
+# Master switch for Python strategy scripts (the ptc_* tools).
 [tools.ptc]
 enable = false
 python = "python3"
 
 # ── [compression] ─────────────────────────────────────────────────────────
-# off = 不压缩；soft = 只压缩工具结果；full = 工具结果 + 终极压缩两者都开。
+# off = no compression; soft = tool results only; full = both tool results and ultimate compression.
 [compression]
 level = "full"
-# 两项都能在 alt+m 模型设置面板的 compression 行里改：留空 = 删键 = 取默认，保存后下次启动生效。
-# 软阈值（token）：留空或删掉 = 自动取 min(模型目录窗口 × 0.75, 256000)。写 0 与不写同义。
+# Both keys are editable from the compression row of the alt+m model panel: blank or deleted = default; saved there, they take effect on the next start.
+# Soft threshold (tokens): blank or deleted = min(model catalog window × 0.75, 256000). Writing 0 is equivalent to omitting it.
 # context_compression_threshold = 256000
-# 截断后每条工具结果保留的 token 数：留空或删掉 = 代码默认 200。写 0 与不写同义。
+# Tokens kept per tool result after truncation: blank or deleted = code default 200. Writing 0 is equivalent to omitting it.
 # tool_result_keep_tokens = 200
 
 # ── [browser] ─────────────────────────────────────────────────────────────
@@ -134,7 +134,7 @@ enable = true
 binary_path = ""
 chrome_path = ""
 mode = "headless"                # headless | headed
-cdp_url = ""                     # 非空 = 接管一个已经在跑的 Chrome
+cdp_url = ""                     # Non-empty = take over an already running Chrome
 dialog_policy = "accept"         # accept | dismiss
 allowed_domains = []
 denied_domains = ["localhost", "127.0.0.1", "169.254.169.254"]
@@ -167,7 +167,7 @@ dirs = []                        # extra skill dirs (user-level and project .yag
 
 # ── [blackboard] ──────────────────────────────────────────────────────────
 [blackboard]
-index_max_notes = 12             # 0 = 关掉索引注入
+index_max_notes = 12             # 0 = disable index injection
 
 # ── [resume] ──────────────────────────────────────────────────────────────
 [resume]
@@ -176,12 +176,12 @@ enable = true
 # ── [blueprint] ───────────────────────────────────────────────────────────
 [blueprint]
 enable = true
-inject_into = ["director", "repo", "coding"]   # [] = 一处都不注入
+inject_into = ["director", "repo", "coding"]   # [] = inject nowhere
 
 # ── [plasma] ──────────────────────────────────────────────────────────────
 [plasma]
 enable = true
-python = ""                      # "" = PATH 上的 python3
+python = ""                      # "" = python3 found on PATH
 store = ""                       # "" = ~/.yagent/agents
 evolve_enable = false
 
